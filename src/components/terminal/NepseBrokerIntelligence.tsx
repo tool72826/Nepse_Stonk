@@ -1,0 +1,613 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+  Cell,
+  PieChart,
+  Pie
+} from 'recharts';
+import {
+  BrokerPerformance,
+  computeBrokerAnalytics,
+  NEPSE_BROKERS,
+  RECENT_FLOORSHEET_TRADES
+} from '../../data/floorsheetData';
+import {
+  TrendingUp,
+  TrendingDown,
+  Award,
+  PieChart as PieIcon,
+  BarChart3,
+  Filter,
+  ExternalLink,
+  X,
+  Building2,
+  Phone,
+  Globe,
+  MapPin,
+  Download,
+  Calendar,
+  Layers
+} from 'lucide-react';
+
+interface Props {
+  onSelectBrokerFilter?: (brokerNo: number) => void;
+}
+
+export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter }) => {
+  const [selectedMetric, setSelectedMetric] = useState<'total' | 'net' | 'trades' | 'share'>('total');
+  const [timeframe, setTimeframe] = useState<'TODAY' | '1W' | '1M' | 'YTD'>('TODAY');
+  const [inspectBrokerNo, setInspectBrokerNo] = useState<number | null>(null);
+
+  const analytics: BrokerPerformance[] = useMemo(() => {
+    // Apply timeframe multiplier simulation for depth
+    const mult = timeframe === '1W' ? 4.5 : timeframe === '1M' ? 18 : timeframe === 'YTD' ? 120 : 1;
+    const base = computeBrokerAnalytics(RECENT_FLOORSHEET_TRADES);
+    return base.map((b) => ({
+      ...b,
+      buyTurnover: b.buyTurnover * mult,
+      sellTurnover: b.sellTurnover * mult,
+      totalTurnover: b.totalTurnover * mult,
+      netTurnover: b.netTurnover * mult,
+      tradeCount: Math.round(b.tradeCount * mult)
+    }));
+  }, [timeframe]);
+
+  // Format data for Recharts
+  const totalMarketVolumeLakhs = useMemo(() => {
+    return analytics.reduce((acc, b) => acc + b.totalTurnover, 0) / 100000;
+  }, [analytics]);
+
+  const chartData = useMemo(() => {
+    return analytics.slice(0, 10).map((b) => {
+      const totalLakhs = Math.round((b.totalTurnover / 100000) * 10) / 10;
+      const sharePct = totalMarketVolumeLakhs > 0 ? Math.round(((totalLakhs / totalMarketVolumeLakhs) * 100) * 10) / 10 : 0;
+      return {
+        brokerNo: `#${b.brokerNo}`,
+        rawBrokerNo: b.brokerNo,
+        name: b.name.split(' ')[0],
+        fullName: b.name,
+        buyLakhs: Math.round((b.buyTurnover / 100000) * 10) / 10,
+        sellLakhs: Math.round((b.sellTurnover / 100000) * 10) / 10,
+        totalLakhs,
+        netLakhs: Math.round((b.netTurnover / 100000) * 10) / 10,
+        trades: b.tradeCount,
+        sharePct,
+        topBought: b.topBoughtSymbols.join(', ') || 'N/A',
+        topSold: b.topSoldSymbols.join(', ') || 'N/A'
+      };
+    });
+  }, [analytics, totalMarketVolumeLakhs]);
+
+  const marketSharePieData = useMemo(() => {
+    const top5 = analytics.slice(0, 5);
+    const otherVol = analytics.slice(5).reduce((acc, b) => acc + b.totalTurnover, 0);
+    const colors = ['#0284c7', '#10b981', '#a855f7', '#f59e0b', '#ec4899', '#64748b'];
+
+    const items = top5.map((b, i) => ({
+      name: `Broker #${b.brokerNo} (${b.name.split(' ')[0]})`,
+      value: Math.round((b.totalTurnover / 100000) * 10) / 10,
+      color: colors[i]
+    }));
+
+    if (otherVol > 0) {
+      items.push({
+        name: 'Other Broker Desks',
+        value: Math.round((otherVol / 100000) * 10) / 10,
+        color: colors[5]
+      });
+    }
+
+    return items;
+  }, [analytics]);
+
+  // Selected Broker Detail Object
+  const inspectedBroker = useMemo(() => {
+    if (!inspectBrokerNo) return null;
+    const meta = NEPSE_BROKERS[inspectBrokerNo];
+    const perf = analytics.find((b) => b.brokerNo === inspectBrokerNo);
+    
+    // Calculate counterparties
+    const counterpartiesMap: Record<number, number> = {};
+    RECENT_FLOORSHEET_TRADES.forEach((t) => {
+      if (t.buyerBroker === inspectBrokerNo) {
+        counterpartiesMap[t.sellerBroker] = (counterpartiesMap[t.sellerBroker] || 0) + t.amount;
+      } else if (t.sellerBroker === inspectBrokerNo) {
+        counterpartiesMap[t.buyerBroker] = (counterpartiesMap[t.buyerBroker] || 0) + t.amount;
+      }
+    });
+
+    const counterparties = Object.entries(counterpartiesMap)
+      .map(([bNo, amt]) => ({
+        brokerNo: Number(bNo),
+        name: NEPSE_BROKERS[Number(bNo)]?.name || `Broker #${bNo}`,
+        amountLakhs: Math.round((amt / 100000) * 10) / 10
+      }))
+      .sort((a, b) => b.amountLakhs - a.amountLakhs)
+      .slice(0, 4);
+
+    return {
+      meta,
+      perf,
+      counterparties
+    };
+  }, [inspectBrokerNo, analytics]);
+
+  const handleExportLeaderboard = () => {
+    const headers = ['Rank', 'BrokerNo', 'BrokerName', 'BuyVolumeLakhs', 'SellVolumeLakhs', 'TotalTurnoverLakhs', 'NetTurnoverLakhs', 'MatchedTrades', 'TopBought', 'TopSold'];
+    const rows = analytics.map((b, idx) => [
+      idx + 1,
+      b.brokerNo,
+      `"${b.name}"`,
+      (b.buyTurnover / 100000).toFixed(2),
+      (b.sellTurnover / 100000).toFixed(2),
+      (b.totalTurnover / 100000).toFixed(2),
+      (b.netTurnover / 100000).toFixed(2),
+      b.tradeCount,
+      `"${b.topBoughtSymbols.join(', ')}"`,
+      `"${b.topSoldSymbols.join(', ')}"`
+    ]);
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `nepse_broker_intelligence_leaderboard_${timeframe}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  return (
+    <div className="w-full space-y-4 font-sans text-stone-200">
+      {/* Top Controls & Timeframe Selector Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-stone-950/90 border border-stone-800 rounded-lg font-mono text-xs">
+        <div className="flex items-center gap-2">
+          <Award className="w-4 h-4 text-sky-400" />
+          <span className="font-bold text-white uppercase tracking-wider">NEPSE Floor Intelligence Desk</span>
+          <span className="text-stone-600">│</span>
+          <span className="text-stone-400">Institutional Counterparty &amp; Clearing Analytics</span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {/* Timeframe Selector */}
+          <div className="flex items-center gap-1 p-1 bg-stone-900 rounded border border-stone-800">
+            <Calendar className="w-3.5 h-3.5 text-stone-400 ml-1" />
+            {(['TODAY', '1W', '1M', 'YTD'] as const).map((tf) => (
+              <button
+                key={tf}
+                onClick={() => setTimeframe(tf)}
+                className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${
+                  timeframe === tf ? 'bg-sky-500 text-black' : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={handleExportLeaderboard}
+            className="px-2.5 py-1 rounded bg-stone-900 border border-stone-800 hover:border-stone-700 text-sky-400 hover:text-white flex items-center gap-1 text-xs transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Top Banner KPI Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div
+          onClick={() => setInspectBrokerNo(analytics[0]?.brokerNo || 58)}
+          className="p-3.5 bg-stone-950/80 border border-stone-800 hover:border-sky-500/50 rounded-lg cursor-pointer transition-colors group"
+        >
+          <div className="flex items-center justify-between text-stone-400 text-xs mb-1">
+            <span>Dominant Clearing Desk</span>
+            <Award className="w-4 h-4 text-sky-400" />
+          </div>
+          <div className="font-mono font-bold text-white text-base group-hover:text-sky-300">
+            Broker #{analytics[0]?.brokerNo || 58}
+          </div>
+          <div className="text-[11px] text-stone-400 truncate mt-0.5">
+            {analytics[0]?.name || 'Naasa Securities'}
+          </div>
+        </div>
+
+        <div className="p-3.5 bg-stone-950/80 border border-stone-800 rounded-lg">
+          <div className="flex items-center justify-between text-stone-400 text-xs mb-1">
+            <span>Total Floor Turnover</span>
+            <BarChart3 className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="font-mono font-bold text-emerald-400 text-base tabular-nums">
+            रू {(totalMarketVolumeLakhs / 100).toFixed(2)} Crore
+          </div>
+          <div className="text-[11px] text-stone-400 mt-0.5">Across {timeframe} active ledger</div>
+        </div>
+
+        <div className="p-3.5 bg-stone-950/80 border border-stone-800 rounded-lg">
+          <div className="flex items-center justify-between text-stone-400 text-xs mb-1">
+            <span>Top Net Accumulator</span>
+            <TrendingUp className="w-4 h-4 text-emerald-400" />
+          </div>
+          {(() => {
+            const topAcc = analytics.find((b) => b.netTurnover > 0);
+            return (
+              <>
+                <div
+                  onClick={() => topAcc && setInspectBrokerNo(topAcc.brokerNo)}
+                  className="font-mono font-bold text-emerald-400 text-base cursor-pointer hover:underline"
+                >
+                  Broker #{topAcc?.brokerNo || 58}
+                </div>
+                <div className="text-[11px] text-stone-400 mt-0.5">
+                  +रू {((topAcc?.netTurnover || 0) / 100000).toFixed(1)} L net buy
+                </div>
+              </>
+            );
+          })()}
+        </div>
+
+        <div className="p-3.5 bg-stone-950/80 border border-stone-800 rounded-lg">
+          <div className="flex items-center justify-between text-stone-400 text-xs mb-1">
+            <span>Top Net Distributor</span>
+            <TrendingDown className="w-4 h-4 text-rose-400" />
+          </div>
+          {(() => {
+            const topDist = analytics.find((b) => b.netTurnover < 0);
+            return (
+              <>
+                <div
+                  onClick={() => topDist && setInspectBrokerNo(topDist.brokerNo)}
+                  className="font-mono font-bold text-rose-400 text-base cursor-pointer hover:underline"
+                >
+                  Broker #{topDist?.brokerNo || 45}
+                </div>
+                <div className="text-[11px] text-stone-400 mt-0.5">
+                  -रू {(Math.abs(topDist?.netTurnover || 0) / 100000).toFixed(1)} L net sell
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      </div>
+
+      {/* Main Charts Split: Bar Chart Leaderboard + Pie Market Share */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left 8 Cols: Recharts Daily Volume Leaderboard Bar Chart */}
+        <div className="lg:col-span-8 p-4 bg-stone-950/80 border border-stone-800 rounded-lg space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
+            <div>
+              <h3 className="font-bold text-white text-sm flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-sky-400" />
+                <span>Broker Floor Volume Distribution</span>
+              </h3>
+              <p className="text-[11px] text-stone-400">
+                Turnover in Lakhs NPR across top active floor sheet clearing desks (Click bar to inspect desk profile)
+              </p>
+            </div>
+
+            {/* Metric toggle */}
+            <div className="flex items-center gap-1 p-1 bg-stone-900 rounded border border-stone-800 text-xs font-mono">
+              <button
+                onClick={() => setSelectedMetric('total')}
+                className={`px-2 py-0.5 rounded transition-colors ${
+                  selectedMetric === 'total'
+                    ? 'bg-sky-500 text-black font-bold'
+                    : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                Buy vs Sell
+              </button>
+              <button
+                onClick={() => setSelectedMetric('net')}
+                className={`px-2 py-0.5 rounded transition-colors ${
+                  selectedMetric === 'net'
+                    ? 'bg-emerald-500 text-black font-bold'
+                    : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                Net Stance
+              </button>
+              <button
+                onClick={() => setSelectedMetric('share')}
+                className={`px-2 py-0.5 rounded transition-colors ${
+                  selectedMetric === 'share'
+                    ? 'bg-amber-500 text-black font-bold'
+                    : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                Share %
+              </button>
+              <button
+                onClick={() => setSelectedMetric('trades')}
+                className={`px-2 py-0.5 rounded transition-colors ${
+                  selectedMetric === 'trades'
+                    ? 'bg-purple-500 text-black font-bold'
+                    : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                Trades
+              </button>
+            </div>
+          </div>
+
+          <div className="w-full h-[320px]">
+            <ResponsiveContainer width="100%" height="100%">
+              {selectedMetric === 'total' ? (
+                <BarChart
+                  data={chartData}
+                  margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+                  onClick={(e: any) => {
+                    if (e && e.activePayload && e.activePayload.length > 0) {
+                      setInspectBrokerNo(e.activePayload[0].payload.rawBrokerNo);
+                    }
+                  }}
+                >
+                  <XAxis dataKey="brokerNo" stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <YAxis stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
+                    formatter={(value: any, name: string) => [
+                      `रू ${value} Lakhs`,
+                      name === 'buyLakhs' ? 'Buy Volume' : 'Sell Volume'
+                    ]}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+                  <Bar dataKey="buyLakhs" name="Buy Volume (रू Lakhs)" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="sellLakhs" name="Sell Volume (रू Lakhs)" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              ) : selectedMetric === 'net' ? (
+                <BarChart
+                  data={chartData}
+                  margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+                  onClick={(e: any) => {
+                    if (e && e.activePayload && e.activePayload.length > 0) {
+                      setInspectBrokerNo(e.activePayload[0].payload.rawBrokerNo);
+                    }
+                  }}
+                >
+                  <XAxis dataKey="brokerNo" stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <YAxis stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
+                    formatter={(value: any) => [`रू ${value} Lakhs`, 'Net Accumulation']}
+                  />
+                  <Bar dataKey="netLakhs" name="Net Stance (Buy - Sell)" radius={[4, 4, 0, 0]}>
+                    {chartData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.netLakhs >= 0 ? '#10b981' : '#ef4444'} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              ) : selectedMetric === 'share' ? (
+                <BarChart
+                  data={chartData}
+                  margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+                  onClick={(e: any) => {
+                    if (e && e.activePayload && e.activePayload.length > 0) {
+                      setInspectBrokerNo(e.activePayload[0].payload.rawBrokerNo);
+                    }
+                  }}
+                >
+                  <XAxis dataKey="brokerNo" stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <YAxis stroke="#78716c" fontSize={11} fontFamily="monospace" unit="%" />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
+                    formatter={(value: any) => [`${value}%`, 'Market Volume Share']}
+                  />
+                  <Bar dataKey="sharePct" name="Floor Market Share %" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              ) : (
+                <BarChart
+                  data={chartData}
+                  margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+                  onClick={(e: any) => {
+                    if (e && e.activePayload && e.activePayload.length > 0) {
+                      setInspectBrokerNo(e.activePayload[0].payload.rawBrokerNo);
+                    }
+                  }}
+                >
+                  <XAxis dataKey="brokerNo" stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <YAxis stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
+                    formatter={(value: any) => [`${value} Matched Executions`, 'Trade Count']}
+                  />
+                  <Bar dataKey="trades" name="Matched Trades Count" fill="#a855f7" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              )}
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Right 4 Cols: Market Share Pie Chart */}
+        <div className="lg:col-span-4 p-4 bg-stone-950/80 border border-stone-800 rounded-lg flex flex-col justify-between space-y-3">
+          <div>
+            <h3 className="font-bold text-white text-sm flex items-center justify-between pb-2 border-b border-stone-800">
+              <span className="flex items-center gap-2">
+                <PieIcon className="w-4 h-4 text-purple-400" />
+                <span>Broker Volume Concentration</span>
+              </span>
+            </h3>
+            <div className="w-full h-[220px] mt-2">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={marketSharePieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    outerRadius={75}
+                    innerRadius={42}
+                    paddingAngle={3}
+                  >
+                    {marketSharePieData.map((entry, index) => (
+                      <Cell key={`pie-cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '11px' }}
+                    formatter={(val: any) => [`रू ${val} Lakhs`, 'Volume']}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 text-xs font-mono border-t border-stone-800/80 pt-2">
+            {marketSharePieData.slice(0, 4).map((item) => (
+              <div key={item.name} className="flex items-center justify-between text-[11px]">
+                <div className="flex items-center gap-1.5 truncate max-w-[200px]">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                  <span className="text-stone-300 truncate">{item.name}</span>
+                </div>
+                <span className="font-bold text-white">रू {item.value} L</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Broker Profile Modal / Drawer */}
+      {inspectedBroker && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-xl bg-stone-950 border border-stone-800 rounded-xl p-4 shadow-2xl space-y-4 font-sans text-stone-200">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-3 border-b border-stone-800">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-sky-500/10 border border-sky-500/30 rounded-lg">
+                  <Building2 className="w-5 h-5 text-sky-400" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-white text-base font-mono">
+                    Broker #{inspectedBroker.meta?.brokerNo || inspectBrokerNo} - {inspectedBroker.meta?.name || `Broker #${inspectBrokerNo}`}
+                  </h3>
+                  <p className="text-xs text-stone-400 font-mono">
+                    Licensed Member Stock Broker Firm • NEPSE Clearing Desk
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setInspectBrokerNo(null)}
+                className="p-1 rounded bg-stone-900 text-stone-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Meta Directory Info Grid */}
+            <div className="grid grid-cols-2 gap-2 text-xs font-mono bg-stone-900/60 p-3 rounded-lg border border-stone-800/80">
+              <div className="flex items-center gap-2 text-stone-300">
+                <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">{inspectedBroker.meta?.location || 'Kathmandu, Nepal'}</span>
+              </div>
+              <div className="flex items-center gap-2 text-stone-300">
+                <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">+977-1-422{(inspectedBroker.meta?.brokerNo || 58) * 100}</span>
+              </div>
+              <div className="flex items-center gap-2 text-sky-400">
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <a
+                  href={`https://tms${inspectedBroker.meta?.brokerNo || inspectBrokerNo}.nepalstock.com.np`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline hover:text-sky-300 flex items-center gap-1 truncate"
+                >
+                  <span>TMS Portal #{inspectedBroker.meta?.brokerNo || inspectBrokerNo}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="flex items-center gap-2 text-stone-300">
+                <Layers className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                <span>SEBON License #{100 + (inspectedBroker.meta?.brokerNo || 58)}</span>
+              </div>
+            </div>
+
+            {/* Trading Performance Stats */}
+            {inspectedBroker.perf && (
+              <div className="grid grid-cols-3 gap-2 font-mono text-xs text-center">
+                <div className="p-2.5 bg-stone-900/80 border border-stone-800 rounded">
+                  <span className="text-[10px] text-stone-400 uppercase">Buy Volume</span>
+                  <div className="font-bold text-emerald-400 text-sm mt-0.5">
+                    रू {((inspectedBroker.perf.buyTurnover || 0) / 100000).toFixed(1)} L
+                  </div>
+                </div>
+                <div className="p-2.5 bg-stone-900/80 border border-stone-800 rounded">
+                  <span className="text-[10px] text-stone-400 uppercase">Sell Volume</span>
+                  <div className="font-bold text-rose-400 text-sm mt-0.5">
+                    रू {((inspectedBroker.perf.sellTurnover || 0) / 100000).toFixed(1)} L
+                  </div>
+                </div>
+                <div className="p-2.5 bg-stone-900/80 border border-stone-800 rounded">
+                  <span className="text-[10px] text-stone-400 uppercase">Net Stance</span>
+                  <div className={`font-bold text-sm mt-0.5 ${inspectedBroker.perf.netTurnover >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {inspectedBroker.perf.netTurnover >= 0 ? '+' : ''}रू {((inspectedBroker.perf.netTurnover || 0) / 100000).toFixed(1)} L
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Top Accumulated vs Liquidated Stocks */}
+            <div className="grid grid-cols-2 gap-3 text-xs font-mono">
+              <div className="p-3 bg-emerald-950/20 border border-emerald-900/40 rounded-lg space-y-1.5">
+                <span className="font-bold text-emerald-400 flex items-center gap-1 text-[11px] uppercase">
+                  <TrendingUp className="w-3 h-3" /> Top Accumulated Stocks
+                </span>
+                <div className="space-y-1">
+                  {inspectedBroker.perf?.topBoughtSymbols.map((sym) => (
+                    <div key={sym} className="flex items-center justify-between text-stone-200 text-[11px]">
+                      <span className="font-bold text-white">{sym}</span>
+                      <span className="text-emerald-400 font-mono">Buyer Desk</span>
+                    </div>
+                  )) || <span className="text-stone-500">None</span>}
+                </div>
+              </div>
+
+              <div className="p-3 bg-rose-950/20 border border-rose-900/40 rounded-lg space-y-1.5">
+                <span className="font-bold text-rose-400 flex items-center gap-1 text-[11px] uppercase">
+                  <TrendingDown className="w-3 h-3" /> Top Liquidated Stocks
+                </span>
+                <div className="space-y-1">
+                  {inspectedBroker.perf?.topSoldSymbols.map((sym) => (
+                    <div key={sym} className="flex items-center justify-between text-stone-200 text-[11px]">
+                      <span className="font-bold text-white">{sym}</span>
+                      <span className="text-rose-400 font-mono">Seller Desk</span>
+                    </div>
+                  )) || <span className="text-stone-500">None</span>}
+                </div>
+              </div>
+            </div>
+
+            {/* Top Counterparties */}
+            <div className="space-y-1.5 font-mono text-xs">
+              <span className="text-stone-400 text-[11px] uppercase font-bold">Top Matched Counterparties</span>
+              <div className="space-y-1">
+                {inspectedBroker.counterparties.map((cp) => (
+                  <div key={cp.brokerNo} className="p-2 bg-stone-900/60 border border-stone-800 rounded flex items-center justify-between text-[11px]">
+                    <span className="text-stone-300">Broker #{cp.brokerNo} ({cp.name.split(' ')[0]})</span>
+                    <span className="font-bold text-white">रू {cp.amountLakhs} L matched</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-stone-800 text-right">
+              <button
+                onClick={() => setInspectBrokerNo(null)}
+                className="px-4 py-1.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs font-mono"
+              >
+                Close Dossier
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
