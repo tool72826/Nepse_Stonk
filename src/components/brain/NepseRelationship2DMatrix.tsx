@@ -16,6 +16,7 @@ import {
 import {
   Search,
   ArrowRight,
+  ArrowUpDown,
   ShieldCheck,
   Building2,
   Users,
@@ -53,11 +54,120 @@ export type ConglomerateCluster =
   | 'HYDRO_ENERGY'
   | 'BROKER_DESKS';
 
+// Nested Tiered Sub-View for Parent Entities, revealing direct holdings, subsidiaries, or affiliates
+const NestedEntityTier: React.FC<{
+  entity: EntityNode;
+  onSelectEntity: (id: string) => void;
+  onSelectStock?: (symbol: string) => void;
+}> = ({ entity, onSelectEntity, onSelectStock }) => {
+  const connections = useMemo(() => {
+    const res = getDirectConnections(entity.id);
+    return res ? res.edges : [];
+  }, [entity.id]);
+
+  const getSubEntityIcon = (type: EntityType) => {
+    switch (type) {
+      case 'stock':
+        return <Building2 className="w-3 h-3 text-sky-400" />;
+      case 'director':
+        return <Users className="w-3 h-3 text-amber-400" />;
+      case 'shareholder':
+        return <ShieldCheck className="w-3 h-3 text-emerald-400" />;
+      case 'broker':
+        return <TrendingUp className="w-3 h-3 text-purple-400" />;
+      case 'auditor':
+        return <FileText className="w-3 h-3 text-lime-400" />;
+      case 'subsidiary':
+        return <Layers className="w-3 h-3 text-pink-400" />;
+      default:
+        return <Briefcase className="w-3 h-3 text-stone-400" />;
+    }
+  };
+
+  return (
+    <div className="p-3.5 bg-stone-900/95 border-l-2 border-sky-400 rounded-r-lg space-y-2.5 font-mono text-xs shadow-inner">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 pb-2">
+        <div className="flex items-center gap-2">
+          {getSubEntityIcon(entity.type)}
+          <span className="text-sky-300 font-bold">{entity.label}</span>
+          {entity.sublabel && <span className="text-stone-400 text-[11px]">({entity.sublabel})</span>}
+          <span className="text-[9px] px-1.5 py-0.5 rounded bg-stone-800 text-stone-300 uppercase">
+            {entity.type}
+          </span>
+          {entity.sector && (
+            <span className="text-[9px] px-1.5 py-0.5 rounded bg-stone-800 text-stone-400">
+              {entity.sector}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {entity.symbol && onSelectStock && (
+            <button
+              onClick={() => onSelectStock(entity.symbol!)}
+              className="px-2 py-0.5 bg-sky-500/20 hover:bg-sky-500 hover:text-black border border-sky-500/40 text-sky-300 rounded text-[10px] font-bold transition-colors flex items-center gap-1"
+            >
+              <span>Stock Details</span>
+              <ExternalLink className="w-2.5 h-2.5" />
+            </button>
+          )}
+          <button
+            onClick={() => onSelectEntity(entity.id)}
+            className="px-2 py-0.5 bg-stone-800 hover:bg-stone-700 text-stone-200 rounded text-[10px] transition-colors"
+          >
+            Pivot Dossier to {entity.label}
+          </button>
+        </div>
+      </div>
+
+      <p className="text-[11px] text-stone-300 font-sans">{entity.details}</p>
+
+      {connections.length > 0 ? (
+        <div className="space-y-1.5 pt-1">
+          <div className="text-[10px] uppercase text-stone-400 font-bold flex items-center gap-1.5">
+            <CornerDownRight className="w-3 h-3 text-sky-400" />
+            <span>Direct Holdings, Subsidiaries &amp; Connected Affiliates ({connections.length}):</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {connections.map(({ neighbor, edge }) => {
+              const typeConfig = RELATIONSHIP_TYPES[edge.type];
+              return (
+                <div
+                  key={edge.id}
+                  onClick={() => onSelectEntity(neighbor.id)}
+                  className="p-2 bg-stone-950/70 hover:bg-stone-950 border border-stone-800/80 hover:border-stone-700 rounded transition-all cursor-pointer group flex flex-col justify-between space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-white group-hover:text-sky-300 text-[11px] truncate flex items-center gap-1.5">
+                      {getSubEntityIcon(neighbor.type)}
+                      <span>{neighbor.label}</span>
+                    </span>
+                    <span
+                      className="text-[9px] px-1 py-0.5 rounded font-bold shrink-0 ml-1"
+                      style={{ color: typeConfig.color, backgroundColor: `${typeConfig.color}20` }}
+                    >
+                      {edge.label}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-stone-400 font-sans line-clamp-2">
+                    {edge.description}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="text-[10px] text-stone-500 italic">No nested sub-entities recorded for this node.</div>
+      )}
+    </div>
+  );
+};
+
 export const NepseRelationship2DMatrix: React.FC<Props> = ({
   initialSelectedId = 'stock_NABIL',
   onSelectStock
 }) => {
-  // Default view is now Tabular Multi-Tier Dossier as requested by user
+  // Default view is Tabular Multi-Tier Dossier
   const [viewMode, setViewMode] = useState<'dossier' | 'starburst' | 'heatmap' | 'pathtracer'>('dossier');
   const [selectedEntityId, setSelectedEntityId] = useState<string>(initialSelectedId);
   const [searchQuery, setSearchQuery] = useState('');
@@ -65,6 +175,32 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
   const [selectedCluster, setSelectedCluster] = useState<ConglomerateCluster>('ALL');
   const [activeRelationFilter, setActiveRelationFilter] = useState<RelationType | 'ALL'>('ALL');
   const [showSecondDegree, setShowSecondDegree] = useState(true);
+
+  // Smart expandable nested rows state
+  const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(new Set());
+
+  const toggleRowExpanded = (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setExpandedRowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Dossier table sorting state
+  const [dossierSortField, setDossierSortField] = useState<'label' | 'role' | 'evidence'>('label');
+  const [dossierSortAsc, setDossierSortAsc] = useState<boolean>(true);
+
+  const handleDossierSort = (field: 'label' | 'role' | 'evidence') => {
+    if (dossierSortField === field) {
+      setDossierSortAsc(!dossierSortAsc);
+    } else {
+      setDossierSortField(field);
+      setDossierSortAsc(true);
+    }
+  };
 
   // Path tracer state
   const [pathSource, setPathSource] = useState<string>('stock_NABIL');
@@ -131,17 +267,36 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
     return res || { node: selectedNode, edges: [] };
   }, [selectedNode]);
 
-  // Group connections into distinct sub-headings
+  // Group and sort connections into distinct sub-headings
   const categorizedConnections = useMemo(() => {
     const edges = directConnectionsData.edges;
 
-    const bodEdges = edges.filter((e) => e.edge.type === 'bod');
-    const ownershipEdges = edges.filter((e) => e.edge.type === 'ownership');
-    const contractEdges = edges.filter((e) => e.edge.type === 'contract');
-    const debtEdges = edges.filter((e) => e.edge.type === 'debt_syndicate');
-    const brokerEdges = edges.filter((e) => e.edge.type === 'broker_flow');
-    const auditorEdges = edges.filter((e) => e.edge.type === 'auditor');
-    const subsidiaryEdges = edges.filter((e) => e.edge.type === 'subsidiary');
+    const sortList = (list: { edge: RelationshipEdge; neighbor: EntityNode }[]) => {
+      return [...list].sort((a, b) => {
+        let valA = '';
+        let valB = '';
+        if (dossierSortField === 'label') {
+          valA = a.neighbor.label;
+          valB = b.neighbor.label;
+        } else if (dossierSortField === 'role') {
+          valA = a.edge.label;
+          valB = b.edge.label;
+        } else {
+          valA = a.edge.evidence || '';
+          valB = b.edge.evidence || '';
+        }
+        const cmp = valA.localeCompare(valB);
+        return dossierSortAsc ? cmp : -cmp;
+      });
+    };
+
+    const bodEdges = sortList(edges.filter((e) => e.edge.type === 'bod'));
+    const ownershipEdges = sortList(edges.filter((e) => e.edge.type === 'ownership'));
+    const contractEdges = sortList(edges.filter((e) => e.edge.type === 'contract'));
+    const debtEdges = sortList(edges.filter((e) => e.edge.type === 'debt_syndicate'));
+    const brokerEdges = sortList(edges.filter((e) => e.edge.type === 'broker_flow'));
+    const auditorEdges = sortList(edges.filter((e) => e.edge.type === 'auditor'));
+    const subsidiaryEdges = sortList(edges.filter((e) => e.edge.type === 'subsidiary'));
 
     return {
       bod: bodEdges,
@@ -153,7 +308,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
       subsidiary: subsidiaryEdges,
       totalCount: edges.length
     };
-  }, [directConnectionsData]);
+  }, [directConnectionsData, dossierSortField, dossierSortAsc]);
 
   // 2nd-Degree Indirect Connections (Network Bridges)
   const secondDegreeConnections = useMemo(() => {
@@ -161,7 +316,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
     return getSecondDegreeConnections(selectedNode.id);
   }, [selectedNode]);
 
-  // Top 12 systemic nodes for heatmap
+  // Top systemic nodes for heatmap
   const topHeatmapNodes = useMemo(() => {
     return ENTITY_NODES.slice()
       .sort((a, b) => (centralityScores[b.id] || 0) - (centralityScores[a.id] || 0))
@@ -229,7 +384,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
     }
   };
 
-  // FOCUSED STARBURST CANVAS GRAPH (Strictly renders selectedNode at center + 1st-degree neighbors)
+  // FOCUSED STARBURST CANVAS GRAPH
   useEffect(() => {
     if (viewMode !== 'starburst' || !canvasRef.current) return;
     const canvas = canvasRef.current;
@@ -246,10 +401,8 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
     const neighbors = directConnectionsData.edges;
     const totalNeighbors = neighbors.length;
 
-    // Radius distance from center
     const orbitRadius = Math.min(width, height) * 0.38;
 
-    // Node layout mapping
     const nodePositions: {
       id: string;
       label: string;
@@ -326,11 +479,10 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Draw Edges (Center to Orbiting Nodes)
+      // Draw Edges
       nodePositions.forEach((pos) => {
         if (pos.isCenter) return;
 
-        // Line
         ctx.beginPath();
         ctx.moveTo(centerX, centerY);
         ctx.lineTo(pos.x, pos.y);
@@ -338,7 +490,6 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        // Animated Pulse Dot on Line
         const pulseProgress = (Math.sin(pulseTime * 2 + pos.x) + 1) / 2;
         const pulseX = centerX + (pos.x - centerX) * pulseProgress;
         const pulseY = centerY + (pos.y - centerY) * pulseProgress;
@@ -348,7 +499,6 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
         ctx.fillStyle = pos.color;
         ctx.fill();
 
-        // Edge Type Label halfway along the ray
         const midX = (centerX + pos.x) / 2;
         const midY = (centerY + pos.y) / 2;
         if (pos.edge) {
@@ -363,13 +513,11 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
       nodePositions.forEach((pos) => {
         if (pos.isCenter) return;
 
-        // Outer glow
         ctx.beginPath();
         ctx.arc(pos.x, pos.y, pos.radius + 4, 0, Math.PI * 2);
         ctx.fillStyle = `${pos.color}20`;
         ctx.fill();
 
-        // Main circle
         ctx.beginPath();
         ctx.arc(pos.x, pos.y, pos.radius, 0, Math.PI * 2);
         ctx.fillStyle = '#0a0d14';
@@ -378,17 +526,15 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Text label
         ctx.fillStyle = '#f1f5f9';
         ctx.font = '10px monospace';
         ctx.textAlign = 'center';
         ctx.fillText(pos.label, pos.x, pos.y + pos.radius + 14);
       });
 
-      // Draw Central Node (Highlight)
+      // Draw Central Node
       const centerNode = nodePositions[0];
       if (centerNode) {
-        // Multi-ring radar pulse
         const pulseSize = (Math.sin(pulseTime * 3) + 1) * 8;
         ctx.beginPath();
         ctx.arc(centerNode.x, centerNode.y, centerNode.radius + pulseSize, 0, Math.PI * 2);
@@ -420,7 +566,6 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
 
     render();
 
-    // Canvas click to select node
     const handleCanvasClick = (e: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
       const clickX = e.clientX - rect.left;
@@ -676,40 +821,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Board of Directors &amp; Executive Overlaps ({categorizedConnections.bod.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Shared governance and chairman appointments</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click row to reveal direct holdings &amp; affiliates</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Official / Director</th>
-                        <th className="py-2 px-3">Designation / Role</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Official / Director</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Designation / Role</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Institutional Scope &amp; Notes</th>
-                        <th className="py-2 px-3">Verification Source</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Verification Source</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.bod.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-amber-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.bod.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to expand sub-view"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-amber-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -726,40 +933,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Cross-Holdings &amp; Institutional Equity ({categorizedConnections.ownership.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Promoter stakes, sovereign funds, and parent stakes</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click parent company to reveal subsidiaries &amp; holdings</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Institutional Shareholder / Parent</th>
-                        <th className="py-2 px-3">Equity / Stake Classification</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Institutional Shareholder / Parent</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Equity / Stake Classification</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Investment Scope</th>
-                        <th className="py-2 px-3">Statutory Disclosure</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Statutory Disclosure</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.ownership.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-emerald-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.ownership.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to reveal subsidiaries & major holdings"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-emerald-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -776,40 +1045,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Consortium Debt &amp; Credit Facilities ({categorizedConnections.debt_syndicate.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Syndicated term loans, liquidity pools, and project debt</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click partner bank to reveal credit syndicate lines</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Lending Partner / Arranger</th>
-                        <th className="py-2 px-3">Facility Scope</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Lending Partner / Arranger</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Facility Scope</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Syndicate Details</th>
-                        <th className="py-2 px-3">Evidence Source</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Evidence Source</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.debt_syndicate.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-blue-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.debt_syndicate.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to reveal syndicated affiliates"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-blue-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -826,40 +1157,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Business Contracts, Supply Lines &amp; PPAs ({categorizedConnections.contract.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Power purchase agreements, material supply, telecom links</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click partner to reveal operational ties</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Commercial Partner</th>
-                        <th className="py-2 px-3">Agreement Type</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Commercial Partner</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Agreement Type</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Operational Scope</th>
-                        <th className="py-2 px-3">Contract Record</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Contract Record</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.contract.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-cyan-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.contract.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to reveal partner connections"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-cyan-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -876,40 +1269,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Broker Desk Floor Flow &amp; Accumulation ({categorizedConnections.broker_flow.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Primary clearing desks and block trading concentration</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click broker to reveal accumulation clusters</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Broker Floor Desk</th>
-                        <th className="py-2 px-3">Trading Role</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Broker Floor Desk</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Trading Role</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Floor Flow Analysis</th>
-                        <th className="py-2 px-3">NEPSE Tape Citation</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>NEPSE Tape Citation</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.broker_flow.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-purple-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.broker_flow.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to reveal broker desk connections"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-purple-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -926,40 +1381,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Statutory Auditors &amp; Compliance ({categorizedConnections.auditor.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Chartered accountants and regulatory sign-offs</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click auditor to reveal audit portfolio</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Auditor / Firm</th>
-                        <th className="py-2 px-3">Audit Scope</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Auditor / Firm</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Audit Scope</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Regulatory Audit Scope</th>
-                        <th className="py-2 px-3">ICAN Listing</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>ICAN Listing</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.auditor.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-lime-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.auditor.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to reveal audit connections"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-lime-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -976,40 +1493,102 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                       Subsidiaries &amp; Co-Founding SPVs ({categorizedConnections.subsidiary.length})
                     </h4>
                   </div>
-                  <span className="text-[10px] text-stone-400 font-mono">Operational project vehicles and asset subsidiaries</span>
+                  <span className="text-[10px] text-stone-400 font-mono">Click subsidiary to reveal project SPV structure</span>
                 </div>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs font-mono">
                     <thead className="bg-stone-900/60 text-stone-400 text-[10px] uppercase border-b border-stone-800">
                       <tr>
-                        <th className="py-2 px-3">Subsidiary / Arm</th>
-                        <th className="py-2 px-3">Role</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('label')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Subsidiary / Arm</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'label' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('role')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Role</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'role' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th className="py-2 px-3">Capital &amp; Governance Details</th>
-                        <th className="py-2 px-3">Source</th>
-                        <th className="py-2 px-3 text-right">Pivot</th>
+                        <th
+                          className="py-2 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleDossierSort('evidence')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Source</span>
+                            <ArrowUpDown className={`w-3 h-3 ${dossierSortField === 'evidence' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-900">
-                      {categorizedConnections.subsidiary.map(({ neighbor, edge }) => (
-                        <tr key={edge.id} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
-                            {getEntityIcon(neighbor.type)}
-                            <span>{neighbor.label}</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-pink-300 font-semibold">{edge.label}</td>
-                          <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
-                          <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
-                          <td className="py-2.5 px-3 text-right">
-                            <button
-                              onClick={() => setSelectedEntityId(neighbor.id)}
-                              className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-sky-400 text-[10px] transition-colors"
+                      {categorizedConnections.subsidiary.map(({ neighbor, edge }) => {
+                        const isExpanded = expandedRowIds.has(edge.id);
+                        return (
+                          <React.Fragment key={edge.id}>
+                            <tr
+                              onClick={() => toggleRowExpanded(edge.id)}
+                              className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                             >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-2.5 px-3 font-bold text-white flex items-center gap-2">
+                                <button
+                                  onClick={(e) => toggleRowExpanded(edge.id, e)}
+                                  className="p-1 rounded hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+                                  title="Click to reveal subsidiary connections"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-stone-500 group-hover:text-stone-300" />
+                                  )}
+                                </button>
+                                {getEntityIcon(neighbor.type)}
+                                <span className="group-hover:text-sky-300 transition-colors">{neighbor.label}</span>
+                              </td>
+                              <td className="py-2.5 px-3 text-pink-300 font-semibold">{edge.label}</td>
+                              <td className="py-2.5 px-3 text-stone-300 font-sans text-xs max-w-md">{edge.description}</td>
+                              <td className="py-2.5 px-3 text-stone-400 text-[11px]">{edge.evidence}</td>
+                              <td className="py-2.5 px-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    onClick={() => toggleRowExpanded(edge.id)}
+                                    className="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-[10px] transition-colors"
+                                  >
+                                    {isExpanded ? 'Collapse' : 'Sub-view'}
+                                  </button>
+                                  <button
+                                    onClick={() => setSelectedEntityId(neighbor.id)}
+                                    className="px-2 py-1 rounded bg-sky-950 hover:bg-sky-900 text-sky-300 text-[10px] font-bold border border-sky-800 transition-colors"
+                                  >
+                                    Pivot
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr key={`${edge.id}-subview`} className="bg-stone-950/90 border-b border-stone-800">
+                                <td colSpan={5} className="p-3 pl-8">
+                                  <NestedEntityTier
+                                    entity={neighbor}
+                                    onSelectEntity={setSelectedEntityId}
+                                    onSelectStock={onSelectStock}
+                                  />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

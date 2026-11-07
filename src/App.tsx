@@ -12,50 +12,46 @@ import {
   INITIAL_MARKET_SUMMARY,
   MarketSummary,
 } from './data/nepseData';
+import { useMarketSnapshot } from './services/marketDataService';
 import { LayoutMode, MetricMode } from './components/xr/layoutCalculator';
 import { Loader2, ArrowLeft, Info, Sparkles, RefreshCw } from 'lucide-react';
 import { spatialAudio } from './utils/spatialAudio';
 import { CentralBrainGraph } from './components/brain/CentralBrainGraph';
 import { CentralBrainQueryModal } from './components/brain/CentralBrainQueryModal';
 import { NepseTerminalView } from './components/terminal/NepseTerminalView';
+import {
+  ReportData,
+  DocumentFinding,
+  DeepInsight,
+  synthesizeReportForStock,
+  synthesizeReportForSymbol
+} from './services/reportSynthesisService';
 
-export interface DocumentFinding {
-  documentType?: string;
-  document_type?: string;
-  keyInsights?: string[];
-  key_insights?: string[];
-  date?: string;
-  sourceUrl?: string;
-  source_url?: string;
-}
-
-export interface DeepInsight {
-  category: string;
-  title: string;
-  description: string;
-  impact_score: number;
-}
-
-export interface ReportData {
-  verdict?: {
-    summary: string;
-    conviction_score: number;
-    key_takeaways: string[];
-  };
-  deep_insights?: DeepInsight[];
-  findings?: DocumentFinding[];
-  financial_charts?: {
-    stock_price_4m: { date: string; price: number }[];
-    financial_performance_4q: { quarter: string; revenue?: number; net_income?: number; distributions?: number }[];
-  };
-}
+export type { ReportData, DocumentFinding, DeepInsight };
 
 export default function App() {
-  // NEPSE Market State
-  const [stocks, setStocks] = useState<NepseStock[]>(NEPSE_STOCKS);
-  const [marketSummary, setMarketSummary] = useState<MarketSummary>(INITIAL_MARKET_SUMMARY);
+  // Centralized NEPSE Market Snapshot Service State
+  const {
+    snapshot,
+    stocks: activeSnapshotStocks,
+    marketSummary: activeMarketSummary,
+    asOfDate,
+    fullDate,
+    snapshotsCatalog,
+    selectSnapshot,
+    isCurrentSession
+  } = useMarketSnapshot();
+
+  const [stocks, setStocks] = useState<NepseStock[]>(activeSnapshotStocks);
+  const [marketSummary, setMarketSummary] = useState<MarketSummary>(activeMarketSummary);
   const [selectedStock, setSelectedStock] = useState<NepseStock | null>(null);
   const [tickerQuery, setTickerQuery] = useState('');
+
+  // Sync state whenever active snapshot changes
+  useEffect(() => {
+    setStocks(activeSnapshotStocks);
+    setMarketSummary(activeMarketSummary);
+  }, [activeSnapshotStocks, activeMarketSummary]);
 
   // 3D Scene Controls State
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('sector_city');
@@ -86,8 +82,9 @@ export default function App() {
   const [durationSecs, setDurationSecs] = useState<number>(0);
   const [startTime, setStartTime] = useState<number | null>(null);
 
-  // Periodic Simulated Market Ticks for Kathmandu Floor
+  // Periodic Simulated Market Ticks for Kathmandu Floor (only for current live session)
   useEffect(() => {
+    if (!isCurrentSession) return;
     const tickInterval = setInterval(() => {
       setStocks((prev) =>
         prev.map((s) => {
@@ -110,7 +107,7 @@ export default function App() {
     }, 4000);
 
     return () => clearInterval(tickInterval);
-  }, []);
+  }, [isCurrentSession]);
 
   // Agent Duration Timer
   useEffect(() => {
@@ -188,72 +185,24 @@ export default function App() {
     }
   };
 
-  // Generate an instant rich NEPSE report from stock dataset if user desires instant preview
+  // Generate an authentic synthesized NEPSE report from stock dataset
   const generateInstantNepseReport = (stock: NepseStock): ReportData => {
-    const isUp = stock.changePercent >= 0;
-    return {
-      verdict: {
-        summary: `${stock.name} (${stock.symbol}) is currently exhibiting a ${
-          isUp ? 'resilient upward' : 'consolidating'
-        } trajectory on the Nepal Stock Exchange. Capitalization stands at रू ${(
-          stock.marketCapCrores / 100
-        ).toFixed(2)} Arba with solid institutional participation in the ${stock.sector} sector. Fundamental disclosures reflect sound operational discipline amidst macroeconomic liquidity adjustments overseen by Nepal Rastra Bank.`,
-        conviction_score: isUp ? 84 : 68,
-        key_takeaways: [
-          ...stock.keyInsights,
-          `Traded volume reached ${stock.volume.toLocaleString()} shares with total turnover of रू ${(
-            stock.turnover / 10000000
-          ).toFixed(2)} Crores.`,
-          `Current P/E ratio is ${stock.peRatio.toFixed(1)}x against earnings per share of रू ${stock.eps.toFixed(1)}.`,
-        ],
-      },
-      deep_insights: [
-        {
-          category: 'Market Dominance',
-          title: `${stock.sector} Sector Leadership`,
-          description: `${stock.name} maintains a prominent position within the ${stock.sector} cluster, representing significant weighting on the NEPSE Index with robust retail and mutual fund holdings.`,
-          impact_score: 8,
-        },
-        {
-          category: 'Financial Health',
-          title: 'Balance Sheet & Capital Adequacy',
-          description: `With book value per share standing at रू ${stock.bookValue.toFixed(
-            1
-          )}, the company demonstrates substantial tangible equity buffers against systemic credit and interest rate volatility in Nepal.`,
-          impact_score: 9,
-        },
-        {
-          category: 'Macro Outlook',
-          title: 'Nepal Economic & Infrastructure Policy',
-          description: `Beneficiary of monetary policy easing, remittances crossing 1 Trillion NPR, and bilateral energy and trade agreements between Nepal, India, and Bangladesh.`,
-          impact_score: 7,
-        },
-      ],
-      findings: [
-        {
-          documentType: 'NEPSE Quarterly Statement (Q4 2024)',
-          keyInsights: [
-            `Audited annual net profit reached strong benchmarks with consistent margins.`,
-            `Management recommended dividend distribution composed of cash dividend and bonus shares.`,
-          ],
-          date: '2024-10-15',
-          sourceUrl: 'https://nepalstock.com.np',
-        },
-        {
-          documentType: 'Nepal Rastra Bank & Regulatory Directive',
-          keyInsights: [
-            `Compliance maintained across all prudential supervisory ratios.`,
-            `Credit to deposit ratio and liquidity coverage ratio comfortably within statutory ceiling.`,
-          ],
-          date: '2024-09-20',
-          sourceUrl: 'https://nrb.org.np',
-        },
-      ],
-      financial_charts: {
-        stock_price_4m: stock.historicalPrices,
-        financial_performance_4q: stock.quarterlyFinancials,
-      },
-    };
+    return synthesizeReportForStock(stock, asOfDate || 'Nov 6, 2026');
+  };
+
+  const handleViewReport = (symbol: string) => {
+    const sym = symbol.trim().toUpperCase();
+    setActiveTicker(sym);
+    const matched = stocks.find((s) => s.symbol === sym) || NEPSE_STOCKS.find((s) => s.symbol === sym);
+    if (matched) {
+      setSelectedStock(matched);
+      setReportData(synthesizeReportForStock(matched, asOfDate || 'Nov 6, 2026'));
+    } else {
+      const syn = synthesizeReportForSymbol(sym, asOfDate || 'Nov 6, 2026');
+      if (syn.stock) setSelectedStock(syn.stock);
+      setReportData(syn.report);
+    }
+    setActiveView('report');
   };
 
   const startAnalysis = async (targetSymbol: string) => {
@@ -402,17 +351,28 @@ export default function App() {
   };
 
   // If user is currently looking at the full report view
-  if (activeView === 'report' && reportData) {
+  if (activeView === 'report') {
+    const targetTicker = activeTicker || (selectedStock ? selectedStock.symbol : 'UPPER');
+    const matched = stocks.find((s) => s.symbol === targetTicker) || NEPSE_STOCKS.find((s) => s.symbol === targetTicker);
+    const currentReport =
+      reportData ||
+      (matched
+        ? synthesizeReportForStock(matched, asOfDate || 'Nov 6, 2026')
+        : synthesizeReportForSymbol(targetTicker, asOfDate || 'Nov 6, 2026').report);
     return (
       <div className="w-full h-screen bg-[#F6F4F0] flex flex-col overflow-hidden">
         <ReportTemplate
-          data={reportData}
-          ticker={activeTicker}
+          data={currentReport}
+          ticker={targetTicker}
           onClose={() => setActiveView('xr')}
           durationSecs={durationSecs}
           toolRuns={toolRuns}
           tokenCount={tokenCount}
-          documentCount={reportData.findings?.length || 2}
+          documentCount={currentReport.findings?.length || 3}
+          availableStocks={stocks}
+          onSelectTicker={(newTicker) => {
+            handleViewReport(newTicker);
+          }}
         />
       </div>
     );
@@ -432,6 +392,11 @@ export default function App() {
         hasReport={!!reportData}
         isAgentRunning={running}
         onOpenBrainQueryModal={() => setBrainQueryModalOpen(true)}
+        asOfDate={asOfDate}
+        activeSnapshotDate={fullDate}
+        snapshotsCatalog={snapshotsCatalog}
+        onSelectSnapshot={selectSnapshot}
+        isCurrentSession={isCurrentSession}
       />
 
       {/* 2. Main Interactive Viewport */}
@@ -467,6 +432,7 @@ export default function App() {
                 setSelectedGraphEntityId(`stock_${symbol}`);
                 setActiveView('brain');
               }}
+              onViewReport={handleViewReport}
             />
           )}
         </div>
@@ -542,6 +508,7 @@ export default function App() {
                 setSelectedGraphEntityId(`stock_${symbol}`);
                 setActiveView('brain');
               }}
+              onViewReport={handleViewReport}
             />
           )}
         </div>

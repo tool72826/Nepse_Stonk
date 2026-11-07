@@ -341,28 +341,39 @@ const CORE_PROMOTERS_AND_LEADERS: EntityNode[] = [
   }
 ];
 
-// Build full entity nodes dynamically covering ALL stocks in NEPSE_STOCKS
+// Build full entity nodes dynamically covering ALL stocks in NEPSE_STOCKS with unique IDs
 export const ENTITY_NODES: EntityNode[] = (() => {
-  const stockNodes: EntityNode[] = NEPSE_STOCKS.map((s) => {
+  const nodeMap = new Map<string, EntityNode>();
+
+  // Add promoters, state funds, auditors, broker desks first
+  for (const node of CORE_PROMOTERS_AND_LEADERS) {
+    nodeMap.set(node.id, node);
+  }
+
+  // Add stock nodes dynamically
+  NEPSE_STOCKS.forEach((s) => {
     let importance = 6;
     if (s.marketCapCrores > 10000) importance = 9;
     else if (s.marketCapCrores > 4000) importance = 8;
     else if (s.marketCapCrores > 1500) importance = 7;
 
-    return {
-      id: `stock_${s.symbol}`,
-      label: s.symbol,
-      sublabel: s.name,
-      type: 'stock',
-      symbol: s.symbol,
-      sector: s.sector,
-      importance,
-      details: s.description || `${s.name} listed on NEPSE in ${s.sector} sector with market cap of रू ${s.marketCapCrores} Crores.`,
-      evidenceSource: 'NEPSE Official Listing & Audited Disclosures'
-    };
+    const id = `stock_${s.symbol}`;
+    if (!nodeMap.has(id)) {
+      nodeMap.set(id, {
+        id,
+        label: s.symbol,
+        sublabel: s.name,
+        type: 'stock',
+        symbol: s.symbol,
+        sector: s.sector,
+        importance,
+        details: s.description || `${s.name} listed on NEPSE in ${s.sector} sector with market cap of रू ${s.marketCapCrores} Crores.`,
+        evidenceSource: 'NEPSE Official Listing & Audited Disclosures'
+      });
+    }
   });
 
-  return [...CORE_PROMOTERS_AND_LEADERS, ...stockNodes];
+  return Array.from(nodeMap.values());
 })();
 
 // Core hand-curated high value edges

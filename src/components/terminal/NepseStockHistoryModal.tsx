@@ -30,7 +30,8 @@ import {
   ShieldCheck,
   Download,
   Zap,
-  Activity
+  Activity,
+  FileText
 } from 'lucide-react';
 
 interface Props {
@@ -44,7 +45,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
   const [showInstitutionalFlow, setShowInstitutionalFlow] = useState<boolean>(true);
 
   const fullHistory: StockFullHistory = useMemo(() => {
-    return generateStockFullHistory(stock.symbol, stock.ltp, stock.high52w, stock.low52w);
+    return generateStockFullHistory(stock.symbol, stock.ltp, stock.high52w, stock.low52w, stock.dividendYield);
   }, [stock]);
 
   const activeChartData = useMemo(() => {
@@ -152,12 +153,25 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
 
           <div className="p-3 bg-stone-900/60 border border-stone-800 rounded-lg">
             <span className="text-[10px] text-stone-400 uppercase">Latest Dividend Payout</span>
-            <div className="font-bold text-amber-400 text-sm mt-0.5">
-              {fullHistory.corporateActions[0]?.totalDividendPercent || 15}% Total
-            </div>
-            <div className="text-[10px] text-stone-500">
-              Bonus {fullHistory.corporateActions[0]?.bonusSharePercent}% / Cash {fullHistory.corporateActions[0]?.cashDividendPercent}%
-            </div>
+            {fullHistory.corporateActions.length > 0 ? (
+              <>
+                <div className="font-bold text-amber-400 text-sm mt-0.5">
+                  {fullHistory.corporateActions[0].totalDividendPercent}% Total
+                </div>
+                <div className="text-[10px] text-stone-500">
+                  Bonus {fullHistory.corporateActions[0].bonusSharePercent}% / Cash {fullHistory.corporateActions[0].cashDividendPercent}%
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-bold text-stone-400 text-sm mt-0.5">
+                  0.00%
+                </div>
+                <div className="text-[10px] text-stone-500">
+                  No dividend declared
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -243,16 +257,35 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-800/80">
-                {fullHistory.corporateActions.map((c) => (
-                  <tr key={c.fiscalYear} className="hover:bg-stone-900/80 transition-colors">
-                    <td className="py-2.5 px-3 font-bold text-white">{c.fiscalYear} ({c.year})</td>
-                    <td className="py-2.5 px-3 text-right text-emerald-400 font-bold">{c.bonusSharePercent}%</td>
-                    <td className="py-2.5 px-3 text-right text-sky-400 font-bold">{c.cashDividendPercent}%</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-amber-400">{c.totalDividendPercent}%</td>
-                    <td className="py-2.5 px-3 text-stone-400">{c.bookClosureDate}</td>
-                    <td className="py-2.5 px-3 text-stone-400">{c.agmDate}</td>
+                {fullHistory.corporateActions.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-stone-400 font-sans">
+                      <div className="flex flex-col items-center justify-center space-y-2">
+                        <FileText className="w-8 h-8 text-stone-600" />
+                        <span className="text-sm font-semibold text-stone-300">
+                          No Dividend Distributions or Bonus Shares Recorded
+                        </span>
+                        <p className="text-xs text-stone-400 max-w-md">
+                          {stock.name} ({stock.symbol}) has not declared or distributed cash dividends or bonus shares to shareholders since listing on NEPSE.
+                        </p>
+                        <span className="text-[10px] text-stone-500 font-mono">
+                          Official NEPSE Listing Register • Status: 0% Historical Payout
+                        </span>
+                      </div>
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  fullHistory.corporateActions.map((c) => (
+                    <tr key={c.fiscalYear} className="hover:bg-stone-900/80 transition-colors">
+                      <td className="py-2.5 px-3 font-bold text-white">{c.fiscalYear} ({c.year})</td>
+                      <td className="py-2.5 px-3 text-right text-emerald-400 font-bold">{c.bonusSharePercent}%</td>
+                      <td className="py-2.5 px-3 text-right text-sky-400 font-bold">{c.cashDividendPercent}%</td>
+                      <td className="py-2.5 px-3 text-right font-bold text-amber-400">{c.totalDividendPercent}%</td>
+                      <td className="py-2.5 px-3 text-stone-400">{c.bookClosureDate}</td>
+                      <td className="py-2.5 px-3 text-stone-400">{c.agmDate}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

@@ -7,6 +7,8 @@ import { GoogleGenAI } from "@google/genai";
 
 import { createInteraction, streamInteraction } from "./server/lib/agentClient.ts";
 import { createInteraction as createInteractionPerseus, streamInteraction as streamInteractionPerseus } from "./server/lib/agentClientPerseus.ts";
+import { MarketSnapshotEngine } from "./server/services/marketSnapshotEngine.ts";
+import { DataValidationEngine } from "./server/services/dataValidationEngine.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
   let files: Array<{type: string, content: string, target: string}> = [];
@@ -209,6 +211,57 @@ Return ONLY valid JSON.`;
     } catch (error: any) {
       console.error("[Central Brain] Query Error:", error);
       res.status(500).json({ error: error.message || "Central Brain query failed." });
+    }
+  });
+
+  // Centralized Market Snapshot & Data Validation Endpoints
+  app.get("/api/market/snapshots", (req, res) => {
+    try {
+      const summaries = MarketSnapshotEngine.getAllSnapshotSummaries();
+      res.json({
+        totalEras: summaries.length,
+        asOfDate: "2026-11-06",
+        snapshots: summaries
+      });
+    } catch (e: any) {
+      console.error("[Market API] snapshots error:", e);
+      res.status(500).json({ error: e.message || "Failed to load snapshots." });
+    }
+  });
+
+  app.get("/api/market/snapshot", (req, res) => {
+    try {
+      const date = req.query.date as string | undefined;
+      const snapshot = MarketSnapshotEngine.getSnapshotByDate(date);
+      res.json(snapshot);
+    } catch (e: any) {
+      console.error("[Market API] snapshot error:", e);
+      res.status(500).json({ error: e.message || "Failed to load snapshot." });
+    }
+  });
+
+  app.get("/api/market/snapshot/current", (req, res) => {
+    try {
+      const current = MarketSnapshotEngine.getCurrentSnapshot();
+      res.json(current);
+    } catch (e: any) {
+      console.error("[Market API] current snapshot error:", e);
+      res.status(500).json({ error: e.message || "Failed to load current snapshot." });
+    }
+  });
+
+  app.get("/api/market/validate", (req, res) => {
+    try {
+      const audit = MarketSnapshotEngine.runFullValidationAudit();
+      res.json({
+        service: "NEPSE Data Validation Service Engine",
+        asOfDate: "2026-11-06",
+        auditTimestamp: new Date().toISOString(),
+        ...audit
+      });
+    } catch (e: any) {
+      console.error("[Market API] validation error:", e);
+      res.status(500).json({ error: e.message || "Validation audit failed." });
     }
   });
 

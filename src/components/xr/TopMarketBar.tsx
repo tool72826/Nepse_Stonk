@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Search, Sparkles, TrendingUp, TrendingDown, Layers, FileText, Share2, Network, BarChart3 } from 'lucide-react';
+import { Search, Sparkles, TrendingUp, TrendingDown, Layers, FileText, Share2, Network, BarChart3, Calendar, ChevronDown, Check } from 'lucide-react';
 import { MarketSummary, NepseStock } from '../../data/nepseData';
+import { SnapshotMetadata } from '../../services/marketDataService';
 
 interface Props {
   marketSummary: MarketSummary;
@@ -13,6 +14,11 @@ interface Props {
   hasReport: boolean;
   isAgentRunning: boolean;
   onOpenBrainQueryModal: () => void;
+  asOfDate?: string;
+  activeSnapshotDate?: string;
+  snapshotsCatalog?: SnapshotMetadata[];
+  onSelectSnapshot?: (date: string) => void;
+  isCurrentSession?: boolean;
 }
 
 export const TopMarketBar: React.FC<Props> = ({
@@ -26,8 +32,14 @@ export const TopMarketBar: React.FC<Props> = ({
   hasReport,
   isAgentRunning,
   onOpenBrainQueryModal,
+  asOfDate,
+  activeSnapshotDate,
+  snapshotsCatalog,
+  onSelectSnapshot,
+  isCurrentSession = true,
 }) => {
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [showEraDropdown, setShowEraDropdown] = useState(false);
 
   const filteredStocks = tickerQuery.trim()
     ? stocks.filter(
@@ -70,7 +82,7 @@ export const TopMarketBar: React.FC<Props> = ({
         <div className="hidden md:flex items-center gap-3 pl-4 border-l border-stone-800">
           <div className="flex flex-col">
             <span className="text-[10px] font-mono uppercase text-stone-400">NEPSE Index</span>
-            <div className="flex items-center gap-1 text-xs font-mono font-bold text-white">
+            <div className="flex items-center gap-1 text-xs font-mono font-bold text-white tabular-nums">
               <span>{marketSummary.nepseIndex.toFixed(2)}</span>
               <span className="text-emerald-400 flex items-center text-[11px]">
                 <TrendingUp className="w-3 h-3" /> +{marketSummary.nepseChangePercent.toFixed(2)}%
@@ -80,7 +92,7 @@ export const TopMarketBar: React.FC<Props> = ({
 
           <div className="hidden lg:flex flex-col pl-3 border-l border-stone-800/60">
             <span className="text-[10px] font-mono uppercase text-stone-400">Sensitive</span>
-            <div className="flex items-center gap-1 text-xs font-mono font-bold text-white">
+            <div className="flex items-center gap-1 text-xs font-mono font-bold text-white tabular-nums">
               <span>{marketSummary.sensitiveIndex.toFixed(2)}</span>
               <span className="text-emerald-400 text-[11px]">+{marketSummary.sensitiveChangePercent.toFixed(2)}%</span>
             </div>
@@ -88,14 +100,69 @@ export const TopMarketBar: React.FC<Props> = ({
 
           <div className="hidden xl:flex flex-col pl-3 border-l border-stone-800/60">
             <span className="text-[10px] font-mono uppercase text-stone-400">Turnover</span>
-            <div className="text-xs font-mono font-bold text-stone-200">
+            <div className="text-xs font-mono font-bold text-stone-200 tabular-nums">
               रू {marketSummary.turnoverArba} Arba
             </div>
           </div>
 
-          <div className="hidden 2xl:flex items-center gap-1.5 pl-3 border-l border-stone-800/60 text-[11px] font-mono text-emerald-400">
-            <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-            <span>MARKET OPEN</span>
+          {/* As of Date & Historical Snapshot Selector */}
+          <div className="relative flex items-center pl-3 border-l border-stone-800/60 text-xs font-mono">
+            <button
+              onClick={() => setShowEraDropdown(!showEraDropdown)}
+              className="flex items-center gap-1.5 text-stone-300 hover:text-white transition-colors cursor-pointer select-none py-1 px-1.5 rounded hover:bg-stone-900"
+              title="Navigate Historical NEPSE Market Snapshots (1994 - 2026)"
+            >
+              <Calendar className="w-3.5 h-3.5 text-sky-400" />
+              <span>As of {asOfDate || 'Nov 6, 2026'}</span>
+              <span className="text-stone-500">·</span>
+              <span className="text-stone-400">15:00 NPT</span>
+              <span className="text-stone-500">·</span>
+              <span className={isCurrentSession ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                {isCurrentSession ? 'Official Close' : 'Historical Era'}
+              </span>
+              <ChevronDown className="w-3 h-3 text-stone-500 ml-0.5" />
+            </button>
+
+            {/* Dropdown Menu for Historical Era Navigation */}
+            {showEraDropdown && snapshotsCatalog && (
+              <div className="absolute top-full left-0 mt-2 w-84 bg-stone-900 border border-stone-800 rounded-xl shadow-2xl py-1.5 z-50">
+                <div className="px-3 py-1.5 border-b border-stone-800/80 text-[10px] font-mono text-stone-400 uppercase tracking-wider flex justify-between">
+                  <span>NEPSE Verified Snapshot Eras</span>
+                  <span>1994 - 2026</span>
+                </div>
+                <div className="max-h-64 overflow-y-auto">
+                  {snapshotsCatalog.map((era) => {
+                    const isSelected = activeSnapshotDate === era.date;
+                    return (
+                      <button
+                        key={era.id}
+                        onClick={() => {
+                          if (onSelectSnapshot) onSelectSnapshot(era.date);
+                          setShowEraDropdown(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 text-xs font-mono transition-colors flex items-center justify-between hover:bg-stone-800/70 border-b border-stone-850 last:border-b-0 ${
+                          isSelected ? 'bg-sky-500/10 text-sky-300' : 'text-stone-200'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-bold flex items-center gap-1.5">
+                            <span>{era.displayDate}</span>
+                            {era.isCurrentSession && (
+                              <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">CURRENT</span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-stone-400 truncate max-w-[200px]">{era.eventName}</div>
+                        </div>
+                        <div className="text-right tabular-nums">
+                          <div className="font-bold text-white">{era.nepseIndex.toFixed(2)}</div>
+                          <div className="text-[10px] text-stone-400">{era.totalStocks} Stocks</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

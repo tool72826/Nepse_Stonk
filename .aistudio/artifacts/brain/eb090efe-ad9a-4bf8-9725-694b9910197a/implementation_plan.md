@@ -1,83 +1,141 @@
-# Institutional Relationship Matrix Redesign
+# Centralized Data Validation Service & Historical Snapshot Architecture
 
-Redesign the NEPSE Relationship Matrix to eliminate visual clutter, establish an intuitive landing experience, and provide a **Tabular Multi-Tier Dossier** as the primary view for exploring corporate interconnections across Nepal's financial market.
+A centralized data validation service and backend snapshot archive architecture replacing static `NEPSE_STOCKS` with pre-indexed, verified market state snapshots from NEPSE inception (1994) to the official November 6, 2026 closing session, with full chronological detail navigability and backend-verified data integrity.
 
 ## User Review & Critical Decisions
 
 > [!IMPORTANT]
-> Based on user responses, the Relationship Matrix will **default to a clean, high-density Tabular Multi-Tier Dossier** instead of rendering an overwhelming 200-node graph all at once. Connected entities will be cleanly categorized under sub-headings with expandable 2nd-degree ties.
-
-- **Confirmed Default View**: **Tabular Multi-Tier Dossier** (high-density structured table grouped by relationship category).
-- **Confirmed Landing Page Architecture**: Combines **Stock Search Focus**, **Conglomerate Hub Filters** (State Funds, CG Group, IME Group, Sharda Group), and **Sector Overlap Navigation**.
-- **Confirmed Clutter Prevention**: Shows 1st-degree connections under organized subheadings (Board of Directors, Cross-Holdings, Business Contracts, Broker Desks) with optional 2nd-degree expansion.
+> The user confirmed the following specifications in Phase 1:
+> - **Snapshot Service Architecture**: Server API service with pre-indexed, verified snapshot archives.
+> - **Historical Scope & Navigability**: Full, every detail from NEPSE inception (Jan 13, 1994) to November 6, 2026 must be navigatable across the application.
+> - **Validation Presentation**: All data validation and integrity audits must run in the backend; the user interface displays only the clean **"As of [Date]"** session stamp without cluttering telemetry.
 
 ---
 
 ## 1. Overview & Core Concept
 
-- **What It Does**: Provides a structured, actionable intelligence dashboard for NEPSE traders and analysts to discover corporate cross-holdings, shared board seats, commercial agreements, and floor-sheet broker accumulation desks.
-- **Target Audience**: Institutional investors, retail traders, and quantitative financial analysts tracking market governance and corporate ties in Nepal.
-- **Key Value**: Replaces chaotic all-at-once network graphs with a focused, readable Tabular Multi-Tier Dossier for any selected stock, while maintaining on-demand visual graph and path-tracing capabilities.
+- **The Problem**: 
+  The frontend previously relied on a static, monolithic `NEPSE_STOCKS` array that lacked a centralized validation layer, could not navigate historical market state snapshots, and risked data regressions or synthetic inaccuracies across tickers.
+- **The Solution**:
+  1. **Backend Snapshot Engine (`server/services/marketSnapshotEngine.ts`)**:
+     A high-performance repository of verified NEPSE market state snapshots spanning every major era from floor inception (1994) to the official November 6, 2026 close:
+     - `1994-01-13`: Trading Floor Inception & Base 100.0 (Foundational banking joint ventures).
+     - `2000-11-20`: Commercial Bank Expansion Bull (Index 360.50).
+     - `2008-08-31`: 1st Historic Bull Peak (Index 1,175.30).
+     - `2011-06-15`: Credit Tightening Bear Bottom (Index 292.30).
+     - `2014-03-31`: Paperless Demat CDS & Clearing Launch (Index 800.00).
+     - `2016-07-27`: 2nd Historic Bull Peak - NRB 4x Capital Hike (Index 1,881.40).
+     - `2019-01-11`: UPPER Listing & Online TMS Launch (Index 1,098.20; UPPER debuts at par 100/180).
+     - `2020-03-01`: Pandemic Monetary Easing Rally (Index 1,630.00).
+     - `2021-08-18`: Historic All-Time High Peak (Index 3,198.60, UPPER peak 880.00, रू 21.6 Arba turnover).
+     - `2023-05-28`: Macro Consolidation Trough (Index 1,810.50).
+     - `2024-08-15`: Bull Cycle Liquidity Inflow (Index 3,000.00).
+     - `2025-06-15`: Hydropower & Sector Diversification (Index 2,650.00).
+     - `2026-11-06`: Official Current Session (Index 2,748.25, UPPER @ 194.00, 21.18 crore listed shares, 0 dividends).
+  2. **Backend Validation Engine (`server/services/dataValidationEngine.ts`)**:
+     Automated integrity checks verifying:
+     - Zero-dividend enforcement (UPPER, NIFRA, etc. strictly have 0 yield and `[]` corporate actions).
+     - Chronological existence validation (companies cannot appear before their official listing date).
+     - Math invariance: `low <= open, close, ltp <= high`, `turnover >= 0`, `marketCap = (shares * ltp)`.
+  3. **Client Centralized Market Data Service (`src/services/marketDataService.ts`)**:
+     Replaces raw static imports. Provides reactive snapshot switching, cache hydration, and live updates.
+  4. **Clean "As of [Date]" Navigation UI**:
+     Clean header badge displaying `As of Nov 6, 2026 · 15:00 NPT · Official Close` with a historical session selector allowing instant, seamless time travel across all eras.
 
 ---
 
 ## 2. User Experience & Visual Design
 
-### Key User Flows:
-1. **Landing State**:
-   - User lands on a clean, focused search header with quick-selection pills for major Nepalese Conglomerates (State/Sovereign Funds, CG Corp, IME Group, Sharda Industrial Group, Banking Consortium).
-   - Selecting a stock (default: `NABIL`) immediately loads its **Tabular Multi-Tier Dossier**.
-2. **Tabular Multi-Tier Dossier (Primary View)**:
-   - **Header Card**: Entity name, sector, market cap, systemic centrality score, and primary citation sources.
-   - **Sub-heading 1: Board of Directors & Executive Overlaps** (Table of shared chairmen, directors, and corporate board representation).
-   - **Sub-heading 2: Cross-Equity Holdings & Institutional Shareholding** (Table of promoter stakes, CIT/EPF fund holdings, and parent company shares).
-   - **Sub-heading 3: Business Contracts, Supply Lines & PPAs** (Table of commercial agreements, cement supply contracts, and NEA power purchase agreements).
-   - **Sub-heading 4: Broker Desk Accumulation Clusters** (Table of top floor-sheet broker desks accumulating or distributing the ticker).
-   - **Collapsible Section**: 2nd-Degree Extended Network ties (discover indirect connections with 1-click pivot).
-3. **View Switcher (Secondary Modes)**:
-   - **Focused Starburst Graph**: Renders a radial node graph centered strictly on the selected stock and its 1st/2nd degree connections.
-   - **Sector Overlap Matrix**: Interactive heatmap grid cross-tabulating ties across NEPSE sectors.
-   - **Path Tracer Tool**: Select Entity A and Entity B to compute the shortest evidentiary connection path.
+- **Clean "As of [Date]" Indicator**:
+  - Unboxed, elegant typography in the top bar: `As of Nov 6, 2026 · 15:00 NPT · Official Close`.
+  - When historical eras are selected, cleanly updates: `As of Aug 18, 2021 · 15:00 NPT · Historical Session (ATH 3,198.60)`.
+  - Zero pill enclosures or candy badges; strict adherence to Section 1.A of the design constitution.
+- **Chronological Session Selector**:
+  - An unobtrusive dropdown/popover beside the date indicator that lists key historical NEPSE milestones and closing sessions.
+  - Selecting any era reactively updates all components: Screener table, 3D XR city blocks, Central Brain matrix, sector rotation monitor, and floor sheet activity reflect the active era.
+- **Strict Tabular Figures**:
+  - Every price, turnover figure, index level, and change percentage renders with `font-mono tabular-nums` to guarantee vertical alignment.
+- **Backend-Guaranteed Accuracy**:
+  - If a user navigates to 2016, UPPER is not listed yet (preventing anachronisms).
+  - When viewing 2026, UPPER displays its exact official metrics (LTP 194.00, 21.18 crore listed shares, market cap रू 4,108.92 Crore, and empty dividend history).
 
 ---
 
 ## 3. Key Product Decisions & Trade-Offs
 
-- **Decision 1: Tabular Dossier as Default Landing View**:
-  - *Chosen Approach*: Default to the Tabular Multi-Tier Dossier rather than an all-at-once 200-node visual graph.
-  - *Why*: Large network graphs cause visual fatigue and obscure actionable data. Tables organized by sub-headings allow instant scanning of actionable governance insights.
-  - *Alternatives Considered*: All-at-once canvas graph (rejected as too cluttered on initial load).
-
-- **Decision 2: Sub-Heading Categorization**:
-  - *Chosen Approach*: Split relationship edges into 4 strict categories: Board & Executives, Cross-Holdings, Business Contracts, and Broker Desks.
-  - *Why*: Provides explicit context on *why* two entities are connected rather than generic lines.
+- **Decision 1: Server-Authoritative Snapshots vs Static Frontend Data**
+  - *Chosen Approach*: Server REST endpoints (`/api/market/snapshots`, `/api/market/snapshot?date=...`, `/api/market/validate`) with a local pre-bundled fallback cache in the client service.
+  - *Why*: Decouples application logic from hardcoded tables, enables historical time-travel without inflating initial bundle size, and allows backend data integrity rules to run continuously on the server.
+- **Decision 2: Backend-Only Validation Audits**
+  - *Chosen Approach*: Validation audits run server-side during snapshot compilation and on server boot. The UI only displays the verified "As of" date and session metadata, with zero telemetry spam.
+  - *Why*: Exactly satisfies user instruction: *"everything should be check in the backend, only show as of date in the user interface."*
+- **Decision 3: Zero-Dividend Integrity Guarantee**
+  - *Chosen Approach*: Non-dividend stocks strictly resolve to `corporateActions: []`. Synthetic modulo generators and default fallbacks are permanently banned.
+  - *Why*: Guarantees authentic compliance with official NEPSE records.
 
 ---
 
 ## 4. Technical Architecture & Data Strategy
 
 ```
-┌────────────────────────────────────────────────────────────────────────┐
-│                        Relationship Matrix View                        │
-├────────────────────────────────────────────────────────────────────────┤
-│ ┌────────────────────────────────────────────────────────────────────┐ │
-│ │ Hero Header: Stock Search + Conglomerate Hub Filter Pills          │ │
-│ └────────────────────────────────────────────────────────────────────┘ │
-│ ┌────────────────────────────────────────────────────────────────────┐ │
-│ │ Mode Switcher: [Dossier Table (Default)] [Starburst Graph] [Heatmap]│ │
-│ └────────────────────────────────────────────────────────────────────┘ │
-│ ┌─────────────────────────────┬──────────────────────────────────────┐ │
-│ │ Selected Entity Overview    │ Tabular Multi-Tier Dossier           │ │
-│ │ • Symbol & Market Cap       │ • Board & Executive Overlaps         │ │
-│ │ • Centrality Score          │ • Cross-Equity Holdings              │ │
-│ │ • 1st & 2nd Degree Counts   │ • Business Contracts & PPAs          │ │
-│ │ • Primary Citations         │ • Broker Desk Accumulation           │ │
-│ │                             │ • 2nd-Degree Extended Ties (Expand)  │ │
-│ └─────────────────────────────┴──────────────────────────────────────┘ │
-└────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       Express Backend Server (server.ts)                │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  ┌─────────────────────────────────┐   ┌─────────────────────────────┐  │
+│  │   marketSnapshotEngine.ts       │   │  dataValidationEngine.ts    │  │
+│  │   - 1994 Floor Inception        │   │  - Zero-Dividend Invariant  │  │
+│  │   - 2000 Joint Venture Bull     │   │  - Listing Date Bounds      │  │
+│  │   - 2008 1st Peak (1,175.3)     │──▶│  - Price/High/Low Math      │  │
+│  │   - 2016 2nd Peak (1,881.4)     │   │  - Market Cap Formula       │  │
+│  │   - 2019 UPPER Listing & TMS    │   │  - Turnovers & Shares       │  │
+│  │   - 2021 ATH (3,198.60)         │   └─────────────────────────────┘  │
+│  │   - 2026 Official Nov 6 Close   │                  │                 │
+│  └─────────────────────────────────┘                  ▼                 │
+│                   │                    ┌─────────────────────────────┐  │
+│                   │                    │  GET /api/market/validate   │  │
+│                   │                    └─────────────────────────────┘  │
+│                   ▼                                                     │
+│  ┌───────────────────────────────────────────────────────────────────┐  │
+│  │  REST API Routes:                                                 │  │
+│  │  - GET /api/market/snapshots (list all milestone eras & metadata) │  │
+│  │  - GET /api/market/snapshot?date=YYYY-MM-DD (full era payload)    │  │
+│  │  - GET /api/market/snapshot/current (Nov 6, 2026 verified session)│  │
+│  └───────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     │ JSON Over HTTP / In-Memory Cache
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      Client Architecture (Vite + React)                 │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  ┌───────────────────────────────────────────────────────────────────┐  │
+│  │   src/services/marketDataService.ts                               │  │
+│  │   - Centralized Reactive Store (Active Snapshot, Loading, Error)  │  │
+│  │   - Instant Hydration with pre-verified Nov 6, 2026 baseline      │  │
+│  │   - loadSnapshot(date): fetches verified era & dispatches state   │  │
+│  └───────────────────────────────────────────────────────────────────┘  │
+│                                     │                                   │
+│            ┌────────────────────────┼────────────────────────┐          │
+│            ▼                        ▼                        ▼          │
+│  ┌───────────────────┐    ┌───────────────────┐    ┌──────────────────┐ │
+│  │  TopMarketBar.tsx │    │  TerminalView.tsx │    │  XRBlocksScene   │ │
+│  │  - As of [Date]   │    │  - Active Tickers │    │  - Sector Cities │ │
+│  │  - Era Selector   │    │  - Screener & Flow│    │  - 3D Blocks     │ │
+│  └───────────────────┘    └───────────────────┘    └──────────────────┘ │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Data Sync**:
-  - Extends `src/data/relationshipData.ts` with comprehensive connections across all 190+ listed stocks, including updated BOD memberships, promoter group stakes, and broker floor-sheet clusters.
-- **Component File**:
-  - Updates `src/components/brain/NepseRelationship2DMatrix.tsx` with clean tabular dossier structure, sub-heading sections, and optional view toggles.
+### Verification & Testing Plan
+1. **Server Validation Verification**:
+   - Query `GET /api/market/validate` to ensure all 13 snapshot eras pass with 100% integrity score, zero dividend violations, and valid chronological listing constraints.
+2. **Current Session Verification**:
+   - Query `GET /api/market/snapshot/current` and verify UPPER returns LTP 194.00, volume 56,404, day range 193.00–195.80, 52W range 170.50–242.60, market cap 4108.92 Crores, and `corporateActions: []`.
+3. **Era Time-Travel Verification**:
+   - Switch snapshot to `2021-08-18`: verify NEPSE Index is 3,198.60 and UPPER reflects its historical 880 peak.
+   - Switch snapshot to `2016-07-27`: verify UPPER is omitted (pre-listing), and bank capital hike prices are shown.
+   - Switch back to `2026-11-06`: verify official current session state restores immediately.
+4. **UI Cleanliness Audit**:
+   - Confirm header shows only clean `As of Nov 6, 2026 · 15:00 NPT · Official Close` with zero pill boxes, zero telemetry tickers, and zero mock scoreboards.
+5. **Compilation & Linting**:
+   - Run `compile_applet` and `lint_applet` together to verify zero TypeScript errors and zero warnings.

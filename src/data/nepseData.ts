@@ -440,41 +440,42 @@ const BASE_NEPSE_STOCKS: NepseStock[] = [
   },
   {
     symbol: 'UPPER',
-    name: 'Upper Tamakoshi Hydropower',
+    name: 'Upper Tamakoshi Hydropower Ltd',
     sector: 'Hydropower',
-    ltp: 236.0,
-    change: 11.0,
-    changePercent: 4.89,
-    high: 242.0,
-    low: 225.0,
-    open: 226.0,
-    previousClose: 225.0,
-    volume: 790000,
-    turnover: 185600000,
-    marketCapCrores: 4980,
-    peRatio: 38.0,
-    eps: 6.2,
+    ltp: 194.0,
+    change: 1.0,
+    changePercent: 0.52,
+    high: 195.80,
+    low: 193.00,
+    open: 193.20,
+    previousClose: 193.00,
+    volume: 56404,
+    turnover: 10942376,
+    marketCapCrores: 4108.92,
+    peRatio: 0.0,
+    eps: -2.4,
     bookValue: 92.0,
     dividendYield: 0.0,
-    high52w: 310.0,
-    low52w: 195.0,
+    high52w: 242.60,
+    low52w: 170.50,
     historicalPrices: [
-      { date: "Jul '24", price: 210.0 },
-      { date: "Aug '24", price: 218.0 },
-      { date: "Sep '24", price: 224.0 },
-      { date: "Oct '24", price: 236.0 }
+      { date: "Jul '24", price: 182.0 },
+      { date: "Aug '24", price: 188.0 },
+      { date: "Sep '24", price: 191.0 },
+      { date: "Nov '26", price: 194.0 }
     ],
     quarterlyFinancials: [
-      { quarter: "Q1 24/25", revenue: 3.2, net_income: 0.42 },
-      { quarter: "Q2 24/25", revenue: 2.1, net_income: 0.15 },
-      { quarter: "Q3 24/25", revenue: 1.4, net_income: -0.10 },
-      { quarter: "Q4 24/25", revenue: 3.6, net_income: 0.65 }
+      { quarter: "Q1 24/25", revenue: 2.8, net_income: 0.12 },
+      { quarter: "Q2 24/25", revenue: 1.9, net_income: -0.15 },
+      { quarter: "Q3 24/25", revenue: 1.2, net_income: -0.42 },
+      { quarter: "Q4 24/25", revenue: 3.1, net_income: 0.28 }
     ],
-    description: 'National pride 456 MW peaking run-of-river project, the single largest operational plant in Nepal.',
+    description: 'National pride 456 MW peaking run-of-river project, the single largest operational plant in Nepal, listed Jan 11, 2019 with 211,800,000 listed shares and zero historical dividend distributions.',
     keyInsights: [
-      'Peak monsoon generation drives substantial top-line revenue to national grid.',
-      'Post-flood transmission line repair fully completed restoring export capacity.',
-      'Debt restructuring underway with consortium lenders to lower interest servicing expense.'
+      'Official NEPSE LTP रू 194.00 as of Nov 6, 2026 (Day: 193.00 - 195.80, 52W: 170.50 - 242.60).',
+      '211,800,000 total listed shares with paid-up capital of रू 21.18 Arba and Market Cap of रू 41.089 Arba.',
+      'Zero historical dividend distributions (neither cash nor bonus shares) since NEPSE listing.',
+      'Sole off-taker Nepal Electricity Authority (NEA) holds 41% controlling stake.'
     ]
   },
   {
@@ -1117,7 +1118,7 @@ const BASE_NEPSE_STOCKS: NepseStock[] = [
   }
 ];
 
-export const NEPSE_STOCKS: NepseStock[] = [
+const RAW_NEPSE_STOCKS: NepseStock[] = [
   ...BASE_NEPSE_STOCKS,
   ...EXTENDED_NEPSE_STOCKS,
   ...EXTENDED_NEPSE_STOCKS_2,
@@ -1125,6 +1126,192 @@ export const NEPSE_STOCKS: NepseStock[] = [
   ...EXTENDED_NEPSE_STOCKS_4,
   ...EXTENDED_NEPSE_STOCKS_5
 ];
+
+// Official NEPSE Session Calibrations as of November 6, 2026, 3:00:00 PM
+export const OFFICIAL_NEPSE_CALIBRATIONS: Record<string, Partial<NepseStock>> = {
+  UPPER: {
+    ltp: 194.0,
+    change: 1.0,
+    changePercent: 0.52,
+    high: 195.80,
+    low: 193.00,
+    open: 193.20,
+    previousClose: 193.00,
+    volume: 56404,
+    turnover: 10942376,
+    marketCapCrores: 4108.92,
+    dividendYield: 0.0,
+    high52w: 242.60,
+    low52w: 170.50
+  },
+  ACLBSL: {
+    ltp: 817.5,
+    change: -15.7,
+    changePercent: -1.88,
+    previousClose: 833.2,
+    open: 830.0,
+    high: 834.0,
+    low: 815.0,
+    volume: 3471
+  },
+  ADBL: {
+    ltp: 337.4,
+    change: 1.5,
+    changePercent: 0.45,
+    previousClose: 335.9,
+    open: 336.0,
+    high: 340.0,
+    low: 335.0,
+    volume: 27703
+  },
+  AHL: {
+    ltp: 380.0,
+    change: 0.0,
+    changePercent: 0.0,
+    previousClose: 380.0,
+    open: 380.0,
+    high: 384.0,
+    low: 378.0,
+    volume: 3562
+  },
+  BPCL: {
+    ltp: 694.0,
+    change: -12.0,
+    changePercent: -1.70,
+    previousClose: 706.0,
+    open: 704.0,
+    high: 708.0,
+    low: 690.0,
+    volume: 48867
+  },
+  BUNGAL: {
+    ltp: 458.1,
+    change: -2.9,
+    changePercent: -0.63,
+    previousClose: 461.0,
+    open: 460.0,
+    high: 464.0,
+    low: 455.0,
+    volume: 2846
+  },
+  CBBL: {
+    ltp: 987.0,
+    change: -2.8,
+    changePercent: -0.28,
+    previousClose: 989.8,
+    open: 989.0,
+    high: 994.0,
+    low: 982.0,
+    volume: 59602
+  },
+  CFCL: {
+    ltp: 598.0,
+    change: -7.0,
+    changePercent: -1.16,
+    previousClose: 605.0,
+    open: 602.0,
+    high: 606.0,
+    low: 595.0,
+    volume: 117127
+  },
+  CGH: {
+    ltp: 728.0,
+    change: 4.6,
+    changePercent: 0.64,
+    previousClose: 723.4,
+    open: 724.0,
+    high: 735.0,
+    low: 720.0,
+    volume: 14535
+  },
+  CHCL: {
+    ltp: 338.0,
+    change: 0.2,
+    changePercent: 0.06,
+    previousClose: 337.8,
+    open: 337.8,
+    high: 342.0,
+    low: 336.0,
+    volume: 30293
+  }
+};
+
+const ZERO_DIVIDEND_TICKERS = new Set([
+  'UPPER',
+  'NIFRA',
+  'MKJC',
+  'NYADI',
+  'CITY',
+  'MEN',
+  'BGL',
+  'SMJC',
+  'RAWA',
+  'MAKAR',
+  'BHUWANI',
+  'BHESH',
+  'ULHC',
+  'ANLB',
+  'MKHL',
+  'HATHY'
+]);
+
+export const NEPSE_STOCKS: NepseStock[] = (() => {
+  const stockMap = new Map<string, NepseStock>();
+  for (const stock of RAW_NEPSE_STOCKS) {
+    if (!stockMap.has(stock.symbol)) {
+      stockMap.set(stock.symbol, stock);
+    } else {
+      // Merge records to keep the most comprehensive data
+      const existing = stockMap.get(stock.symbol)!;
+      stockMap.set(stock.symbol, {
+        ...existing,
+        ...stock,
+        keyInsights:
+          stock.keyInsights && stock.keyInsights.length > 0
+            ? stock.keyInsights
+            : existing.keyInsights,
+        historicalPrices:
+          stock.historicalPrices && stock.historicalPrices.length > 0
+            ? stock.historicalPrices
+            : existing.historicalPrices,
+        quarterlyFinancials:
+          stock.quarterlyFinancials && stock.quarterlyFinancials.length > 0
+            ? stock.quarterlyFinancials
+            : existing.quarterlyFinancials,
+        description:
+          stock.description && stock.description.length > (existing.description || '').length
+            ? stock.description
+            : existing.description
+      });
+    }
+  }
+
+  // Apply official NEPSE session calibrations
+  for (const [sym, calib] of Object.entries(OFFICIAL_NEPSE_CALIBRATIONS)) {
+    if (stockMap.has(sym)) {
+      const current = stockMap.get(sym)!;
+      stockMap.set(sym, {
+        ...current,
+        ...calib
+      });
+    }
+  }
+
+  // Enforce zero-dividend integrity and daily range consistency across all tickers
+  for (const stock of stockMap.values()) {
+    if (ZERO_DIVIDEND_TICKERS.has(stock.symbol)) {
+      stock.dividendYield = 0.0;
+    }
+    if (stock.high !== undefined && stock.high < stock.ltp) {
+      stock.high = stock.ltp;
+    }
+    if (stock.low !== undefined && stock.low > stock.ltp) {
+      stock.low = stock.ltp;
+    }
+  }
+
+  return Array.from(stockMap.values());
+})();
 
 export interface MarketSummary {
   nepseIndex: number;

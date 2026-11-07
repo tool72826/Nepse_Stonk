@@ -65,7 +65,9 @@ export const NepseTerminalView: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<TerminalTab>('screener');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSector, setSelectedSector] = useState<string>('ALL');
-  const [sortField, setSortField] = useState<'turnover' | 'changePercent' | 'ltp' | 'volume' | 'marketCapCrores'>('turnover');
+  const [sortField, setSortField] = useState<
+    'turnover' | 'changePercent' | 'ltp' | 'volume' | 'marketCapCrores' | 'symbol' | 'name' | 'sector'
+  >('turnover');
   const [sortAsc, setSortAsc] = useState(false);
 
   const [historyModalStock, setHistoryModalStock] = useState<NepseStock | null>(null);
@@ -110,7 +112,10 @@ export const NepseTerminalView: React.FC<Props> = ({
       })
       .sort((a, b) => {
         const factor = sortAsc ? 1 : -1;
-        return (a[sortField] - b[sortField]) * factor;
+        if (sortField === 'symbol' || sortField === 'name' || sortField === 'sector') {
+          return a[sortField].localeCompare(b[sortField]) * factor;
+        }
+        return ((a[sortField] as number) - (b[sortField] as number)) * factor;
       });
   }, [stocks, searchQuery, selectedSector, sortField, sortAsc]);
 
@@ -395,9 +400,33 @@ export const NepseTerminalView: React.FC<Props> = ({
                   <table className="w-full text-left text-xs">
                     <thead className="bg-stone-900/80 text-stone-400 uppercase text-[11px] font-mono tracking-wider border-b border-stone-800">
                       <tr>
-                        <th className="py-2.5 px-3">Symbol</th>
-                        <th className="py-2.5 px-3">Company Name</th>
-                        <th className="py-2.5 px-3">Sector</th>
+                        <th
+                          className="py-2.5 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleSort('symbol')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Symbol</span>
+                            <ArrowUpDown className={`w-3 h-3 ${sortField === 'symbol' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleSort('name')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Company Name</span>
+                            <ArrowUpDown className={`w-3 h-3 ${sortField === 'name' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 cursor-pointer hover:text-white"
+                          onClick={() => handleSort('sector')}
+                        >
+                          <div className="flex items-center gap-1">
+                            <span>Sector</span>
+                            <ArrowUpDown className={`w-3 h-3 ${sortField === 'sector' ? 'text-sky-400' : 'text-stone-500'}`} />
+                          </div>
+                        </th>
                         <th
                           className="py-2.5 px-3 text-right cursor-pointer hover:text-white"
                           onClick={() => handleSort('ltp')}
