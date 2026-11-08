@@ -25,7 +25,7 @@ export function LandingView({ onClose, onExplore }: Props) {
             <span>NEPSE 3D Spatial Financial Floor</span>
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold font-display tracking-tight text-white mb-3">
-            TICKR <span className="text-sky-400">XR Blocks</span>
+            Nepse Stonk <span className="text-sky-400">XR Blocks</span>
           </h1>
           <p className="text-stone-300 text-sm sm:text-base leading-relaxed">
             An immersive 3D Extended Reality (XR) financial workspace visualizing all major sectors

@@ -52,7 +52,7 @@ async function startServer() {
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
           headers: {
-            'x-goog-api-client': 'applet-tickr/1.0.0'
+            'x-goog-api-client': 'applet-nepse-stonk/1.0.0'
           }
         }
       });
@@ -154,12 +154,12 @@ async function startServer() {
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
           headers: {
-            'x-goog-api-client': 'applet-tickr-brain/1.0.0'
+            'x-goog-api-client': 'applet-nepse-stonk-brain/1.0.0'
           }
         }
       });
 
-      const prompt = `You are the Central Brain of TICKR, an advanced financial intelligence engine for the Nepal Stock Exchange (NEPSE).
+      const prompt = `You are the Central Brain of Nepse Stonk, an advanced financial intelligence engine for the Nepal Stock Exchange (NEPSE).
 The user is querying corporate relationships, cross-holdings, Board of Directors (BOD) ties, business contracts, joint ventures, or broker flow movements.
 
 User Query: "${query}"
@@ -328,7 +328,7 @@ Return ONLY valid JSON.`;
       const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'https';
       const publicUrl = origin || `${protocol}://${host}`;
 
-      let finalInstruction = instruction ? `${instruction}` : `Find and analyze recent SEC filings and public stock documents for ${ticker}. Make sure that you are looking for the most up to date documents of the existing quarter or the quarter before (if documents have not been out yet for the existing quarter, look for the last quarter).`;
+      let finalInstruction = instruction ? `${instruction}` : `Find and analyze recent quarterly reports, NEPSE financial statements, and public stock disclosures for ${ticker} (Nepal Stock Exchange). Make sure that you are looking for the most up to date documents of the existing quarter or the quarter before (if documents have not been out yet for the existing quarter, look for the last quarter).`;
 
       const dynamicSchema = `{
   "verdict": {
@@ -346,23 +346,23 @@ Return ONLY valid JSON.`;
   ],
   "findings": [
     {
-      "documentType": "Form 10-K",
+      "documentType": "Quarterly Financial Report (Q4/Q3)",
       "keyInsights": ["...", "..."],
-      "date": "2023-12-31",
+      "date": "2024-07-15",
       "sourceUrl": "..."
     }
   ],
   "financial_charts": {
     "stock_price_4m": [
-      { "date": "Oct '24", "price": 150.5 }
+      { "date": "Oct '26", "price": 194.0 }
     ],
     "financial_performance_4q": [
-      { "quarter": "Q1 2025", "revenue": 10.5, "net_income": 2.1, "distributions": 0.5 }
+      { "quarter": "Q1 2026", "revenue": 10.5, "net_income": 2.1, "distributions": 0.5 }
     ]
   }
 }`;;
 
-      const prompt = `Perform a comprehensive document analysis on ${ticker}. ${finalInstruction}\n\nCRITICAL INSTRUCTIONS FOR QUANTITATIVE DATA (CHARTS):\nFor stock_price_4m and financial_performance_4q, you MUST use standard open web searches (e.g. Yahoo Finance, Google Finance, MarketWatch) WITHOUT the filetype:pdf restriction to get accurate historical prices, distributions, revenue, and net income. Do NOT rely solely on SEC PDFs for this quantitative data.\nFor stock_price_4m, provide exactly 4 data points representing the past 4 months of stock prices. For each month, give the closing price on the last trading day of the month. Order the array chronologically from the oldest month to the newest month (left to right).\nFor financial_performance_4q, if the ticker is a regular stock, provide net income and revenue for the past four completed quarters. If it is an ETF, provide quarterly distributions (dividends/yield per share) for the past four completed quarters. Ensure the array is chronologically ordered from oldest quarter to newest (left to right).\n\nCRITICAL INSTRUCTIONS FOR QUALITATIVE DATA (INSIGHTS & SUMMARIES):\nFor the Executive Summary, Key Takeaways, and Deep Insights, you MUST leverage BOTH the findings extracted from the PDF SEC filings AND insights from broader open web searches to create a comprehensive analysis.\n\nCRITICAL: You MUST output the final synthesis report as a raw JSON object wrapped in \`\`\`json ... \`\`\` markdown block in your final text response. The JSON must match the following schema EXACTLY. **HEAVILY PENALIZED:** Do NOT rename keys. Do NOT add extra root-level keys like "macro_risk_analysis". Make sure to populate the "findings" array with exactly the keys "documentType", "keyInsights", "date", and "sourceUrl". For stock_price_4m, use exactly the keys "date" and "price". The "deep_insights" array MUST use exactly the keys "category", "title", "description", and "impact_score":\n${dynamicSchema}\nDo not include multiple sub-agents, just do the analysis yourself based on the retrieved documents and searches.`;
+      const prompt = `Perform a comprehensive document analysis on ${ticker} for Nepse Stonk (Nepal Stock Exchange). ${finalInstruction}\n\nCRITICAL INSTRUCTIONS FOR QUANTITATIVE DATA (CHARTS):\nFor stock_price_4m and financial_performance_4q, you MUST use standard open web searches (e.g. Merolagani, Sharesansar, NepseAlpha, Google Finance) WITHOUT the filetype:pdf restriction to get accurate historical prices, distributions, revenue, and net income. Do NOT rely solely on PDF reports for this quantitative data.\nFor stock_price_4m, provide exactly 4 data points representing the past 4 months of stock prices. For each month, give the closing price on the last trading day of the month. Order the array chronologically from the oldest month to the newest month (left to right).\nFor financial_performance_4q, if the ticker is a regular stock, provide net income and revenue for the past four completed quarters. If it is a mutual fund, provide quarterly distributions (dividends/yield per share) for the past four completed quarters. Ensure the array is chronologically ordered from oldest quarter to newest (left to right).\n\nCRITICAL INSTRUCTIONS FOR QUALITATIVE DATA (INSIGHTS & SUMMARIES):\nFor the Executive Summary, Key Takeaways, and Deep Insights, you MUST leverage BOTH the findings extracted from the PDF financial filings AND insights from broader open web searches to create a comprehensive analysis.\n\nCRITICAL: You MUST output the final synthesis report as a raw JSON object wrapped in \`\`\`json ... \`\`\` markdown block in your final text response. The JSON must match the following schema EXACTLY. **HEAVILY PENALIZED:** Do NOT rename keys. Do NOT add extra root-level keys like "macro_risk_analysis". Make sure to populate the "findings" array with exactly the keys "documentType", "keyInsights", "date", and "sourceUrl". For stock_price_4m, use exactly the keys "date" and "price". The "deep_insights" array MUST use exactly the keys "category", "title", "description", and "impact_score":\n${dynamicSchema}\nDo not include multiple sub-agents, just do the analysis yourself based on the retrieved documents and searches.`;
 
       let response;
       if (model === 'perseus') {

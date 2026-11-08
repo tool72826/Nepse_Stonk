@@ -75,10 +75,10 @@ export const TopMarketBar: React.FC<Props> = ({
           <div>
             <div className="flex items-center gap-1.5">
               <span className="font-display font-black text-lg tracking-wider uppercase text-white">
-                TICKR
+                NEPSE STONK
               </span>
               <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 uppercase">
-                NEPSE BLOCKS
+                XR BLOCKS
               </span>
             </div>
             <div className="text-[10px] font-mono text-stone-400 hidden sm:block">
