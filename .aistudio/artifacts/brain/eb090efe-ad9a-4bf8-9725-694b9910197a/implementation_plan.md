@@ -1,141 +1,198 @@
-# Centralized Data Validation Service & Historical Snapshot Architecture
+# Strategic Roadmap: Top 5 Institutional Features for TICKR
 
-A centralized data validation service and backend snapshot archive architecture replacing static `NEPSE_STOCKS` with pre-indexed, verified market state snapshots from NEPSE inception (1994) to the official November 6, 2026 closing session, with full chronological detail navigability and backend-verified data integrity.
-
-## User Review & Critical Decisions
-
-> [!IMPORTANT]
-> The user confirmed the following specifications in Phase 1:
-> - **Snapshot Service Architecture**: Server API service with pre-indexed, verified snapshot archives.
-> - **Historical Scope & Navigability**: Full, every detail from NEPSE inception (Jan 13, 1994) to November 6, 2026 must be navigatable across the application.
-> - **Validation Presentation**: All data validation and integrity audits must run in the backend; the user interface displays only the clean **"As of [Date]"** session stamp without cluttering telemetry.
+A comprehensive research report and strategic implementation plan designed specifically for **Institutional Portfolio Managers and Equity Analysts** operating in the Nepal Stock Exchange (NEPSE). This roadmap synthesizes all four core market domains—**Smart Money Flow, Macro Stress-Testing, Regulatory Surveillance, and Algorithmic Order Staging**—into an institutional-grade platform architecture.
 
 ---
 
-## 1. Overview & Core Concept
+## Executive Summary & Research Findings
 
-- **The Problem**: 
-  The frontend previously relied on a static, monolithic `NEPSE_STOCKS` array that lacked a centralized validation layer, could not navigate historical market state snapshots, and risked data regressions or synthetic inaccuracies across tickers.
-- **The Solution**:
-  1. **Backend Snapshot Engine (`server/services/marketSnapshotEngine.ts`)**:
-     A high-performance repository of verified NEPSE market state snapshots spanning every major era from floor inception (1994) to the official November 6, 2026 close:
-     - `1994-01-13`: Trading Floor Inception & Base 100.0 (Foundational banking joint ventures).
-     - `2000-11-20`: Commercial Bank Expansion Bull (Index 360.50).
-     - `2008-08-31`: 1st Historic Bull Peak (Index 1,175.30).
-     - `2011-06-15`: Credit Tightening Bear Bottom (Index 292.30).
-     - `2014-03-31`: Paperless Demat CDS & Clearing Launch (Index 800.00).
-     - `2016-07-27`: 2nd Historic Bull Peak - NRB 4x Capital Hike (Index 1,881.40).
-     - `2019-01-11`: UPPER Listing & Online TMS Launch (Index 1,098.20; UPPER debuts at par 100/180).
-     - `2020-03-01`: Pandemic Monetary Easing Rally (Index 1,630.00).
-     - `2021-08-18`: Historic All-Time High Peak (Index 3,198.60, UPPER peak 880.00, रू 21.6 Arba turnover).
-     - `2023-05-28`: Macro Consolidation Trough (Index 1,810.50).
-     - `2024-08-15`: Bull Cycle Liquidity Inflow (Index 3,000.00).
-     - `2025-06-15`: Hydropower & Sector Diversification (Index 2,650.00).
-     - `2026-11-06`: Official Current Session (Index 2,748.25, UPPER @ 194.00, 21.18 crore listed shares, 0 dividends).
-  2. **Backend Validation Engine (`server/services/dataValidationEngine.ts`)**:
-     Automated integrity checks verifying:
-     - Zero-dividend enforcement (UPPER, NIFRA, etc. strictly have 0 yield and `[]` corporate actions).
-     - Chronological existence validation (companies cannot appear before their official listing date).
-     - Math invariance: `low <= open, close, ltp <= high`, `turnover >= 0`, `marketCap = (shares * ltp)`.
-  3. **Client Centralized Market Data Service (`src/services/marketDataService.ts`)**:
-     Replaces raw static imports. Provides reactive snapshot switching, cache hydration, and live updates.
-  4. **Clean "As of [Date]" Navigation UI**:
-     Clean header badge displaying `As of Nov 6, 2026 · 15:00 NPT · Official Close` with a historical session selector allowing instant, seamless time travel across all eras.
+NEPSE is historically characterized by structural liquidity bottlenecks, retail herd behavior, and opaque broker floor-sheet dynamics. Institutional funds, mutual funds, merchant banks, and life/non-life insurance treasuries face distinct operational challenges:
+1. **Floor Sheet Opacity**: Broker syndicate concentration (e.g., top desks like Broker 58, 45, 34, 49) often moves 35–50% of daily sector turnover before it reflects in retail technical indicators.
+2. **Idiosyncratic Nepal Macro Risks**: Nepal Rastra Bank (NRB) monetary directives (e.g., policy rate shifts, margin lending ceilings, CD ratio limits) and seasonal hydrology cycles (dry-season run-of-river generation drop of 40–60%) drastically impact equities in ways generic global financial software cannot model.
+3. **Regulatory Surveillance Gaps**: Minimum Capital Adequacy Ratios (CAR), Non-Performing Loan (NPL) provisioning escalation, and 3-year promoter lock-in expiration dates require proactive monitoring to avoid sudden equity dilution.
+4. **Execution Slippage**: Submitting block orders (>10,000 shares) in shallow order books causes massive adverse price shocks without algorithmic slicing (TWAP/VWAP/Iceberg).
+
+To address these core challenges, we have researched, designed, and prioritized the **5 Best Features** for TICKR, mapped into phased release milestones.
 
 ---
 
-## 2. User Experience & Visual Design
+## The 5 Best Features: Deep Research & Architecture
 
-- **Clean "As of [Date]" Indicator**:
-  - Unboxed, elegant typography in the top bar: `As of Nov 6, 2026 · 15:00 NPT · Official Close`.
-  - When historical eras are selected, cleanly updates: `As of Aug 18, 2021 · 15:00 NPT · Historical Session (ATH 3,198.60)`.
-  - Zero pill enclosures or candy badges; strict adherence to Section 1.A of the design constitution.
-- **Chronological Session Selector**:
-  - An unobtrusive dropdown/popover beside the date indicator that lists key historical NEPSE milestones and closing sessions.
-  - Selecting any era reactively updates all components: Screener table, 3D XR city blocks, Central Brain matrix, sector rotation monitor, and floor sheet activity reflect the active era.
-- **Strict Tabular Figures**:
-  - Every price, turnover figure, index level, and change percentage renders with `font-mono tabular-nums` to guarantee vertical alignment.
-- **Backend-Guaranteed Accuracy**:
-  - If a user navigates to 2016, UPPER is not listed yet (preventing anachronisms).
-  - When viewing 2026, UPPER displays its exact official metrics (LTP 194.00, 21.18 crore listed shares, market cap रू 4,108.92 Crore, and empty dividend history).
+### Feature 1: Institutional Smart Money Flow & Broker Floor-Sheet Intelligence (The Syndicate Radar)
+- **Domain**: Institutional Alpha & Microstructure Intelligence
+- **Core Capabilities**:
+  - **Top Broker Accumulation/Distribution Matrix**: Real-time and end-of-day parsing of floor-sheet transactions categorizing trading by key institutional houses (Broker 58 - Naasa, Broker 45 - Imperial, Broker 34 - Vision, Broker 49 - Online, Broker 57 - Arya, etc.).
+  - **Net Smart Money Ratio (SMR)**: Calculated as `(Top 5 Broker Net Buying Volume - Top 5 Broker Net Selling Volume) / Total Traded Volume`. Flags stealth accumulation before price breakouts.
+  - **Institutional Block Trade Scanner**: Automatically flags transactions exceeding 5,000 shares or रू 25 Lakhs in value, tracking execution price vs. current VWAP.
+  - **Cross-Ticker Syndicate Clustering**: Visualizes when top broker desks simultaneously accumulate correlated pairs (e.g., banking sector rotation or hydro bundle accumulation).
+- **Institutional Value**: Enables fund managers to detect institutional accumulation and avoid selling into smart-money absorptions.
 
 ---
 
-## 3. Key Product Decisions & Trade-Offs
-
-- **Decision 1: Server-Authoritative Snapshots vs Static Frontend Data**
-  - *Chosen Approach*: Server REST endpoints (`/api/market/snapshots`, `/api/market/snapshot?date=...`, `/api/market/validate`) with a local pre-bundled fallback cache in the client service.
-  - *Why*: Decouples application logic from hardcoded tables, enables historical time-travel without inflating initial bundle size, and allows backend data integrity rules to run continuously on the server.
-- **Decision 2: Backend-Only Validation Audits**
-  - *Chosen Approach*: Validation audits run server-side during snapshot compilation and on server boot. The UI only displays the verified "As of" date and session metadata, with zero telemetry spam.
-  - *Why*: Exactly satisfies user instruction: *"everything should be check in the backend, only show as of date in the user interface."*
-- **Decision 3: Zero-Dividend Integrity Guarantee**
-  - *Chosen Approach*: Non-dividend stocks strictly resolve to `corporateActions: []`. Synthetic modulo generators and default fallbacks are permanently banned.
-  - *Why*: Guarantees authentic compliance with official NEPSE records.
+### Feature 2: Multi-Asset Portfolio Risk Engine & Nepal Macro Stress-Tester
+- **Domain**: Portfolio Risk Simulation & Stress Testing
+- **Core Capabilities**:
+  - **Parametric & Historical VaR / CVaR (Expected Shortfall)**: Computes 95% and 99% 1-day and 10-day Value-at-Risk across equity holdings using 3-year verified covariance matrices.
+  - **NRB Monetary Policy Stress-Tester**:
+    - Scenario A: *Interest Rate Hike (+150 bps)*: Simulates credit margin squeeze on commercial banks (NABIL, GBIME, NICA) and higher financing costs on leveraged hydropowers.
+    - Scenario B: *Single Borrower Cap / CD Ratio Tightening*: Simulates market liquidity contraction and collateral liquidation risk across margin portfolios.
+  - **Hydrology & Seasonal Energy Shock Model**:
+    - Simulates dry-season (Mangsir to Baisakh) generation reduction (40–60% output drop) on Run-of-River (RoR) hydropowers like UPPER, CHCL, and SHPC vs. Peaking RoR/Storage assets. Calculates projected quarterly PPA revenue shocks.
+  - **Factor Decomposition**: Beta, Treynor, Sharpe, Sortino, Maximum Drawdown, and Sector Concentration limits.
+- **Institutional Value**: Gives investment committees mathematical evidence of downside vulnerability under Nepal-specific monetary and climatic shocks.
 
 ---
 
-## 4. Technical Architecture & Data Strategy
+### Feature 3: Automated Regulatory Compliance & Promoter Lock-In Surveillance Radar
+- **Domain**: Governance & Corporate Action Scanner
+- **Core Capabilities**:
+  - **NRB Banking Prudential Monitor**:
+    - Live tracking of Capital Adequacy Ratio (CAR vs. 11% regulatory minimum), Tier-1 Capital, and Statutory Liquidity Ratio (SLR).
+    - NPL escalation alerts: Flags banks approaching the 5% regulatory redline with automated loan-loss provisioning sensitivity checks.
+  - **3-Year Promoter Lock-In Expiration Radar**:
+    - Comprehensive calendar tracking the exact expiry of 3-year statutory lock-in periods for hydro, microfinance, and insurance promoter shares.
+    - Dilution flood risk score estimating potential supply shock when promoter shares convert to tradeable public float.
+  - **Corporate Action Dilution & Rights (Haqprad) Modeling**:
+    - Exact theoretical ex-dividend and ex-rights price adjustments with book-closure countdowns and cash payout schedules.
+- **Institutional Value**: Eliminates compliance blind spots and protects institutional balance sheets against surprise secondary offerings and regulatory sanctions.
+
+---
+
+### Feature 4: Algorithmic Order Staging Sandbox & Execution Cost Estimator
+- **Domain**: Paper Trading Sandbox & Execution Simulation
+- **Core Capabilities**:
+  - **NEPSE TMS Execution Simulator**:
+    - Simulates NEPSE order book matching with realistic market depth, bid-ask spreads, and order queues.
+  - **Algorithmic Order Slicing Engines**:
+    - **TWAP (Time-Weighted Average Price)**: Slices block orders evenly across 15-minute trading intervals from 11:00 AM to 3:00 PM NPT.
+    - **VWAP (Volume-Weighted Average Price)**: Dynamically weights slice sizes based on historical NEPSE intraday volume curves (peak volume at open 11:00–11:30 and close 2:30–3:00).
+    - **Iceberg Orders**: Masks large orders (e.g., 25,000 shares) by displaying only 500-share visible lots on market depth.
+  - **Market Impact & Slippage Predictor**:
+    - Estimates cost of execution: calculates expected basis-point slippage if an institutional order consumes multiple depth levels.
+  - **Custodial Ledger Reconciliation**:
+    - Tracks portfolio cash balances, pledge collateral, and brokerage commissions (0.27%–0.40% SEBON tiered fees + DP fee + SEBON regulatory levy).
+- **Institutional Value**: Allows execution traders to stress-test execution strategies without market impact or capital risk.
+
+---
+
+### Feature 5: Spatial Factor Risk 3D Hologram & Relational Syndicate Topology
+- **Domain**: Visual Analytics & 3D Spatial Intelligence
+- **Core Capabilities**:
+  - **3D Factor Space in XR Blocks**:
+    - Upgrades the WebGL trading floor into a multi-axis institutional factor space:
+      - X-Axis: Market Capitalization & Free-Float Liquidity.
+      - Y-Axis: 30-Day Historical Volatility / Risk-Weight.
+      - Z-Axis: Institutional Smart Money Accumulation Flow.
+  - **Relational Syndicate & Debt Topology**:
+    - Renders interactive 3D edges between corporate blocks showing consortium loan syndication exposures, shared Board of Directors (BOD interlocks), and corporate cross-holdings.
+  - **Liquidity Black Hole Detection**:
+    - Dynamically pulses in warning amber/red any stock where the fund's held position would require > 10 full trading days to liquidate under current 30D median volume.
+  - **Interactive Factor Slicing Plane**:
+    - Allows analysts to slide 2D clipping planes through the 3D space to isolate undervalued, low-debt, high-liquidity stocks instantly.
+- **Institutional Value**: Translates massive multidimensional datasets into intuitive, board-ready spatial intelligence.
+
+---
+
+## Technical Architecture & Integration Matrix
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                       Express Backend Server (server.ts)                │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ┌─────────────────────────────────┐   ┌─────────────────────────────┐  │
-│  │   marketSnapshotEngine.ts       │   │  dataValidationEngine.ts    │  │
-│  │   - 1994 Floor Inception        │   │  - Zero-Dividend Invariant  │  │
-│  │   - 2000 Joint Venture Bull     │   │  - Listing Date Bounds      │  │
-│  │   - 2008 1st Peak (1,175.3)     │──▶│  - Price/High/Low Math      │  │
-│  │   - 2016 2nd Peak (1,881.4)     │   │  - Market Cap Formula       │  │
-│  │   - 2019 UPPER Listing & TMS    │   │  - Turnovers & Shares       │  │
-│  │   - 2021 ATH (3,198.60)         │   └─────────────────────────────┘  │
-│  │   - 2026 Official Nov 6 Close   │                  │                 │
-│  └─────────────────────────────────┘                  ▼                 │
-│                   │                    ┌─────────────────────────────┐  │
-│                   │                    │  GET /api/market/validate   │  │
-│                   │                    └─────────────────────────────┘  │
-│                   ▼                                                     │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  REST API Routes:                                                 │  │
-│  │  - GET /api/market/snapshots (list all milestone eras & metadata) │  │
-│  │  - GET /api/market/snapshot?date=YYYY-MM-DD (full era payload)    │  │
-│  │  - GET /api/market/snapshot/current (Nov 6, 2026 verified session)│  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │ JSON Over HTTP / In-Memory Cache
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                      Client Architecture (Vite + React)                 │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │   src/services/marketDataService.ts                               │  │
-│  │   - Centralized Reactive Store (Active Snapshot, Loading, Error)  │  │
-│  │   - Instant Hydration with pre-verified Nov 6, 2026 baseline      │  │
-│  │   - loadSnapshot(date): fetches verified era & dispatches state   │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-│                                     │                                   │
-│            ┌────────────────────────┼────────────────────────┐          │
-│            ▼                        ▼                        ▼          │
-│  ┌───────────────────┐    ┌───────────────────┐    ┌──────────────────┐ │
-│  │  TopMarketBar.tsx │    │  TerminalView.tsx │    │  XRBlocksScene   │ │
-│  │  - As of [Date]   │    │  - Active Tickers │    │  - Sector Cities │ │
-│  │  - Era Selector   │    │  - Screener & Flow│    │  - 3D Blocks     │ │
-│  └───────────────────┘    └───────────────────┘    └──────────────────┘ │
-└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                    TICKR INSTITUTIONAL ARCHITECTURE                           │
+├──────────────────────────────────────────────────────────────────────────────┤
+│                                                                              │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │                    Backend Server Services (server/services/)          │  │
+│  │                                                                        │  │
+│  │  ┌────────────────────────┐  ┌───────────────────────┐                 │  │
+│  │  │ floorSheetService.ts   │  │ portfolioRiskModel.ts │                 │  │
+│  │  │ - Top Broker Net Flow  │  │ - Historical & Par VaR│                 │  │
+│  │  │ - Syndicate Detector   │  │ - Hydrology Shocks    │                 │  │
+│  │  │ - Block Trade Scanner  │  │ - NRB Rate Hike Engine│                 │  │
+│  │  └───────────┬────────────┘  └───────────┬───────────┘                 │  │
+│  │              │                           │                             │  │
+│  │  ┌───────────┴────────────┐  ┌───────────┴───────────┐                 │  │
+│  │  │ regulatoryRadar.ts     │  │ executionEngine.ts    │                 │  │
+│  │  │ - CAR/NPL Surveillance │  │ - TWAP/VWAP Slicing   │                 │  │
+│  │  │ - Lock-in Expirations  │  │ - Depth Slippage Calc │                 │  │
+│  │  │ - Dilution Calculator  │  │ - TMS Order Sandbox   │                 │  │
+│  │  └────────────────────────┘  └───────────────────────┘                 │  │
+│  └─────────────────────────────────────┬──────────────────────────────────┘  │
+│                                        │ REST APIs & Streaming Events        │
+│                                        ▼                                     │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │                    Frontend Institutional Workspace                    │  │
+│  │                                                                        │  │
+│  │  ┌───────────────────────────┐      ┌───────────────────────────────┐  │  │
+│  │  │ InstitutionalAnalyticsBar │      │ PortfolioStressSimulator      │  │  │
+│  │  │ - SMR Flow Gauges         │      │ - NRB Shock Scenarios         │  │  │
+│  │  │ - Active Era & Reg Status │      │ - Hydrology Energy Drop       │  │  │
+│  │  └───────────────────────────┘      └───────────────────────────────┘  │  │
+│  │  ┌───────────────────────────┐      ┌───────────────────────────────┐  │  │
+│  │  │ BrokerSyndicateTable      │      │ ExecutionSandboxModal         │  │  │
+│  │  │ - Broker 58/45/34 Net Pos │      │ - TWAP/VWAP Order Slicing     │  │  │
+│  │  │ - Block Trade Feed        │      │ - Market Impact Estimator     │  │  │
+│  │  └───────────────────────────┘      └───────────────────────────────┘  │  │
+│  │  ┌───────────────────────────┐      ┌───────────────────────────────┐  │  │
+│  │  │ RegulatorySurveillanceTab │      │ SpatialRiskFactorScene (3D)   │  │  │
+│  │  │ - Lock-in Countdown       │      │ - Volatility/Flow/Cap 3D      │  │  │
+│  │  │ - CAR/NPL Health Checks   │      │ - Liquidity Black Hole Alarms │  │  │
+│  │  └───────────────────────────┘      └───────────────────────────────┘  │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Verification & Testing Plan
-1. **Server Validation Verification**:
-   - Query `GET /api/market/validate` to ensure all 13 snapshot eras pass with 100% integrity score, zero dividend violations, and valid chronological listing constraints.
-2. **Current Session Verification**:
-   - Query `GET /api/market/snapshot/current` and verify UPPER returns LTP 194.00, volume 56,404, day range 193.00–195.80, 52W range 170.50–242.60, market cap 4108.92 Crores, and `corporateActions: []`.
-3. **Era Time-Travel Verification**:
-   - Switch snapshot to `2021-08-18`: verify NEPSE Index is 3,198.60 and UPPER reflects its historical 880 peak.
-   - Switch snapshot to `2016-07-27`: verify UPPER is omitted (pre-listing), and bank capital hike prices are shown.
-   - Switch back to `2026-11-06`: verify official current session state restores immediately.
-4. **UI Cleanliness Audit**:
-   - Confirm header shows only clean `As of Nov 6, 2026 · 15:00 NPT · Official Close` with zero pill boxes, zero telemetry tickers, and zero mock scoreboards.
-5. **Compilation & Linting**:
-   - Run `compile_applet` and `lint_applet` together to verify zero TypeScript errors and zero warnings.
+---
+
+## Phased Implementation Roadmap
+
+### Milestone 1: Institutional Smart Money Flow & Broker Floor-Sheet Radar
+- **Deliverables**:
+  - `server/services/floorSheetService.ts`: Ingests and aggregates broker transaction logs; computes Top Broker Net Position, Smart Money Ratio (SMR), and identifies block trades (> 5,000 shares).
+  - `src/components/institutional/BrokerFloorSheetRadar.tsx`: Interactive broker matrix showing Broker 58, 45, 34, 49, 57 net flows, accumulation bars, and cross-broker ticker clusters.
+  - Integration with `StockDetailDrawer`: Displays institutional accumulation score alongside retail technical sparklines.
+
+### Milestone 2: Multi-Asset Portfolio Risk Engine & Nepal Macro Stress-Testing
+- **Deliverables**:
+  - `server/services/portfolioRiskModel.ts`: Computes 95%/99% VaR, Conditional VaR (Expected Shortfall), beta sensitivities, and covariance matrices.
+  - `src/components/institutional/MacroStressTestModal.tsx`:
+    - Scenario toggle: NRB Policy Rate Shift (+150 bps) and Hydrology Dry-Season Run-of-River generation contraction.
+    - Live portfolio P&L stress curves, worst-case drawdown projections, and capital cushion recommendations.
+
+### Milestone 3: Automated Regulatory Compliance & Promoter Lock-In Surveillance
+- **Deliverables**:
+  - `server/services/regulatoryRadar.ts`: Pre-indexed database of bank CAR/NPL metrics, statutory lock-in expiry dates, and rights share offerings.
+  - `src/components/institutional/RegulatoryRadarView.tsx`: Tabular surveillance radar with color-coded regulatory thresholds (CAR < 11%, NPL > 4.5%), countdown badges to lock-in expiry, and estimated float-increase percentages.
+
+### Milestone 4: Algorithmic Order Staging Sandbox & Execution Cost Estimator
+- **Deliverables**:
+  - `server/services/executionSimulator.ts`: Realistic virtual TMS order book matching engine with depth consumption and slippage modeling.
+  - `src/components/institutional/ExecutionSandboxModal.tsx`:
+    - TWAP and VWAP order slicing configuration interface.
+    - Iceberg order disguise controls and market impact preview before staging.
+    - Custodial Demat ledger tracking cash reserves, transaction fees, and portfolio equity.
+
+### Milestone 5: Spatial Factor Risk 3D Hologram & Unified Institutional Terminal
+- **Deliverables**:
+  - `src/components/xr/SpatialRiskFactorScene.tsx`: Three.js factor landscape mapping Volatility, Market Cap, and Smart Money Flow into 3D coordinates.
+  - Liquidity Black Hole visual shaders highlighting illiquid positions.
+  - Top-level institutional mode toggle seamlessly unifying all five features into the TICKR cockpit.
+
+---
+
+## Verification & Validation Plan
+
+1. **Floor-Sheet Math & Accumulation Invariance**:
+   - Verify `Sum(Broker Net Buys) == Sum(Broker Net Sells)` across all floor sheet transactions.
+   - Confirm SMR bounded strictly within `[-1.0, +1.0]`.
+2. **Stress-Test Actuarial Accuracy**:
+   - Validate 95% 1-day VaR against historical market down-days (e.g., 2021-08-18 to 2022 bear cycle).
+   - Validate hydrology stress algorithm against historical dry-season quarterly reports of UPPER, CHCL, and SHPC.
+3. **Regulatory Accuracy**:
+   - Ensure commercial banks strictly flag when CAR approaches 11% or NPL approaches 5%.
+   - Ensure promoter lock-in countdown dates match official SEBON prospectus filings.
+4. **Algorithmic Slicing Verification**:
+   - Verify TWAP divides orders into uniform time slices and VWAP weights slices in accordance with intraday turnover curves.
+   - Confirm total executed shares across all slices exactly equals the initial target order size.
+5. **Code Quality & Performance**:
+   - Co-execute `compile_applet` and `lint_applet` ensuring zero TypeScript compiler errors and zero lint warnings.
+   - Verify 60 FPS rendering in 3D WebGL factor scenes using instanced meshes.

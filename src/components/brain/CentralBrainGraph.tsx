@@ -25,10 +25,12 @@ import {
   Briefcase,
   TrendingUp,
   X,
-  ExternalLink
+  ExternalLink,
+  Grid
 } from 'lucide-react';
 import { spatialAudio } from '../../utils/spatialAudio';
 import { NepseRelationship2DMatrix } from './NepseRelationship2DMatrix';
+import { SectorCorrelationMatrix } from './SectorCorrelationMatrix';
 
 interface Props {
   initialSelectedId?: string | null;
@@ -67,7 +69,7 @@ export const CentralBrainGraph: React.FC<Props> = ({
   const [pathSource, setPathSource] = useState<string>('stock_NABIL');
   const [pathTarget, setPathTarget] = useState<string>('stock_UPPER');
   const [activePath, setActivePath] = useState<RelationshipPath | null>(null);
-  const [viewFormat, setViewFormat] = useState<'matrix2d' | 'forceCanvas'>('matrix2d');
+  const [viewFormat, setViewFormat] = useState<'matrix2d' | 'forceCanvas' | 'correlation'>('matrix2d');
 
   // Transform state (zoom & pan)
   const transformRef = useRef({ x: 0, y: 0, scale: 0.95 });
@@ -535,10 +537,13 @@ export const CentralBrainGraph: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* View Switcher: 2D Matrix vs Force Graph */}
+        {/* View Switcher: 2D Matrix vs Force Graph vs Sector Correlation Matrix */}
         <div className="flex items-center gap-1 p-1 bg-stone-950 rounded-lg border border-stone-800 text-xs">
           <button
-            onClick={() => setViewFormat('matrix2d')}
+            onClick={() => {
+              setViewFormat('matrix2d');
+              spatialAudio.playTick();
+            }}
             className={`px-3 py-1 rounded transition-colors ${
               viewFormat === 'matrix2d'
                 ? 'bg-sky-500 text-black font-bold shadow-sm'
@@ -548,7 +553,10 @@ export const CentralBrainGraph: React.FC<Props> = ({
             Relational Matrix
           </button>
           <button
-            onClick={() => setViewFormat('forceCanvas')}
+            onClick={() => {
+              setViewFormat('forceCanvas');
+              spatialAudio.playTick();
+            }}
             className={`px-3 py-1 rounded transition-colors ${
               viewFormat === 'forceCanvas'
                 ? 'bg-purple-500 text-black font-bold shadow-sm'
@@ -556,6 +564,20 @@ export const CentralBrainGraph: React.FC<Props> = ({
             }`}
           >
             Interactive Force Graph
+          </button>
+          <button
+            onClick={() => {
+              setViewFormat('correlation');
+              spatialAudio.playTick();
+            }}
+            className={`px-3 py-1 rounded transition-colors flex items-center gap-1.5 ${
+              viewFormat === 'correlation'
+                ? 'bg-emerald-500 text-black font-bold shadow-sm'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Grid className="w-3.5 h-3.5" />
+            <span>Sector Correlation Matrix</span>
           </button>
         </div>
 
@@ -637,7 +659,19 @@ export const CentralBrainGraph: React.FC<Props> = ({
         </div>
       </div>
 
-      {viewFormat === 'matrix2d' ? (
+      {viewFormat === 'correlation' ? (
+        <div className="flex-1 w-full h-full overflow-hidden">
+          <SectorCorrelationMatrix
+            initialSelectedSymbol={
+              selectedEntityId?.startsWith('stock_')
+                ? selectedEntityId.replace('stock_', '')
+                : 'NABIL'
+            }
+            onSelectStock={onSelectStock}
+            onClose={onClose}
+          />
+        </div>
+      ) : viewFormat === 'matrix2d' ? (
         <div className="flex-1 w-full h-full p-4 overflow-y-auto">
           <NepseRelationship2DMatrix
             initialSelectedId={selectedEntityId || 'stock_NABIL'}
@@ -827,13 +861,28 @@ export const CentralBrainGraph: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {selectedDetails.node.symbol && onSelectStock && (
-                  <button
-                    onClick={() => onSelectStock(selectedDetails.node.symbol!)}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-xs shadow-lg shadow-sky-500/20 transition-all active:scale-95 flex items-center justify-center gap-2"
-                  >
-                    <span>Inspect {selectedDetails.node.symbol} on 3D Floor</span>
-                  </button>
+                {selectedDetails.node.symbol && (
+                  <div className="space-y-2 pt-1">
+                    <button
+                      onClick={() => {
+                        setViewFormat('correlation');
+                        spatialAudio.playTick();
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-2 transition-all active:scale-95 shadow-sm"
+                    >
+                      <Grid className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>View {selectedDetails.node.symbol} Sector Correlation Matrix</span>
+                    </button>
+
+                    {onSelectStock && (
+                      <button
+                        onClick={() => onSelectStock(selectedDetails.node.symbol!)}
+                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-xs shadow-lg shadow-sky-500/20 transition-all active:scale-95 flex items-center justify-center gap-2"
+                      >
+                        <span>Inspect {selectedDetails.node.symbol} on 3D Floor</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             ) : (

@@ -24,11 +24,18 @@ import {
   BarChart3,
   Info,
   Calculator,
-  AlertCircle
+  AlertCircle,
+  Scale,
+  Users,
+  Activity,
+  Cpu,
+  Zap,
+  ShieldAlert
 } from 'lucide-react';
-import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
+import { NepseStock, NEPSE_SECTORS, NEPSE_STOCKS } from '../../data/nepseData';
 import { getDirectConnections, RELATIONSHIP_TYPES } from '../../data/relationshipData';
 import { generateStockFullHistory, CorporateAction, ZERO_DIVIDEND_SYMBOLS } from '../../data/nepseHistoryData';
+import { generate30DayPriceHistory, SparklinePoint, SparklineSummary } from '../../utils/sparklineData';
 import { useMarketSnapshot } from '../../services/marketDataService';
 import { TradingViewCandlestickChart } from '../terminal/TradingViewCandlestickChart';
 import {
@@ -41,9 +48,15 @@ import {
   YAxis,
   Tooltip,
   Legend,
-  CartesianGrid
+  CartesianGrid,
+  ReferenceLine,
+  Cell
 } from 'recharts';
 import { spatialAudio } from '../../utils/spatialAudio';
+import { PeerComparisonScatterPlot } from './PeerComparisonScatterPlot';
+import { SectorPerformanceSummary } from './SectorPerformanceSummary';
+import { SentimentAnalysisGauge } from './SentimentAnalysisGauge';
+import { getStockSmartMoneyProfile } from '../../services/institutionalSmartMoney';
 
 interface Props {
   stock: NepseStock;
@@ -52,6 +65,10 @@ interface Props {
   isAgentRunning: boolean;
   onExploreRelationships?: (symbol: string) => void;
   onViewReport?: (symbol: string) => void;
+  onSelectStock?: (stock: NepseStock) => void;
+  onOpenExecutionSandbox?: (symbol: string) => void;
+  onOpenStressTest?: (symbol: string) => void;
+  onOpenBrokerRadar?: () => void;
 }
 
 export const StockDetailDrawer: React.FC<Props> = ({
@@ -61,14 +78,23 @@ export const StockDetailDrawer: React.FC<Props> = ({
   isAgentRunning,
   onExploreRelationships,
   onViewReport,
+  onSelectStock,
+  onOpenExecutionSandbox,
+  onOpenStressTest,
+  onOpenBrokerRadar,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'dividends'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'dividends' | 'peerscatter'>('overview');
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
 
   const isPositive = stock.changePercent >= 0;
   const sectorMeta = NEPSE_SECTORS[stock.sector];
+
+  // 30-Day historical daily price series for mini sparkline
+  const sparklineSummary: SparklineSummary = useMemo(() => {
+    return generate30DayPriceHistory(stock);
+  }, [stock]);
 
   // Fetch 5-year dividend & corporate actions history
   const stockHistory = useMemo(() => {
@@ -117,7 +143,92 @@ export const StockDetailDrawer: React.FC<Props> = ({
   }, [corporateActions]);
 
   // Active Snapshot Service Context
-  const { asOfDate, fullDate } = useMarketSnapshot();
+  const { asOfDate, fullDate, stocks: snapshotStocks } = useMarketSnapshot();
+
+  const smartMoneyProfile = useMemo(() => {
+    const pool = snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS;
+    return getStockSmartMoneyProfile(stock.symbol, pool);
+  }, [stock.symbol, snapshotStocks]);
+
+  // Peer-Average Dividend Yield Comparison for the same sector
+  const sectorPeers = useMemo(() => {
+    const pool = snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS;
+    return pool.filter((s) => s.sector === stock.sector);
+  }, [snapshotStocks, stock.sector]);
+
+  const peerAnalytics = useMemo(() => {
+    if (sectorPeers.length === 0) {
+      return {
+        avgYield: stock.dividendYield,
+        topYield: stock.dividendYield,
+        topPeer: stock.symbol,
+        zeroCount: stock.dividendYield === 0 ? 1 : 0,
+        payingCount: stock.dividendYield > 0 ? 1 : 0,
+        spread: 0,
+        rank: 1,
+        totalPeers: 1,
+        benchmarkPeers: [stock],
+        chartData: []
+      };
+    }
+
+    const totalYield = sectorPeers.reduce((acc, p) => acc + p.dividendYield, 0);
+    const avgYield = Math.round((totalYield / sectorPeers.length) * 100) / 100;
+
+    const sorted = [...sectorPeers].sort((a, b) => b.dividendYield - a.dividendYield);
+    const topPeer = sorted[0];
+    const topYield = topPeer.dividendYield;
+
+    const zeroCount = sectorPeers.filter(
+      (p) => p.dividendYield === 0 || ZERO_DIVIDEND_SYMBOLS.has(p.symbol)
+    ).length;
+    const payingCount = sectorPeers.length - zeroCount;
+    const spread = Math.round((stock.dividendYield - avgYield) * 100) / 100;
+    const rank = sorted.findIndex((p) => p.symbol === stock.symbol) + 1;
+
+    // Pick top representative peers + include current stock
+    const benchmarkPeers: NepseStock[] = [];
+    for (const p of sorted) {
+      if (benchmarkPeers.length < 5) {
+        benchmarkPeers.push(p);
+      }
+    }
+    if (!benchmarkPeers.some((p) => p.symbol === stock.symbol)) {
+      benchmarkPeers.push(stock);
+    }
+
+    const chartData = [
+      ...benchmarkPeers.map((p) => ({
+        symbol: p.symbol,
+        name: p.name,
+        dividendYield: p.dividendYield,
+        isCurrentStock: p.symbol === stock.symbol,
+        isSectorAvg: false,
+        fill: p.symbol === stock.symbol ? '#10b981' : '#38bdf8'
+      })),
+      {
+        symbol: 'PEER AVG',
+        name: `${stock.sector} Average`,
+        dividendYield: avgYield,
+        isCurrentStock: false,
+        isSectorAvg: true,
+        fill: '#f59e0b'
+      }
+    ];
+
+    return {
+      avgYield,
+      topYield,
+      topPeer: topPeer.symbol,
+      zeroCount,
+      payingCount,
+      spread,
+      rank: rank > 0 ? rank : sectorPeers.length,
+      totalPeers: sectorPeers.length,
+      benchmarkPeers,
+      chartData
+    };
+  }, [sectorPeers, stock]);
 
   const isZeroDividend = useMemo(() => {
     return corporateActions.length === 0 || stock.dividendYield === 0 || ZERO_DIVIDEND_SYMBOLS.has(stock.symbol);
@@ -330,7 +441,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            Overview & AI
+            Overview
           </button>
           <button
             onClick={() => setActiveTab('dividends')}
@@ -341,7 +452,18 @@ export const StockDetailDrawer: React.FC<Props> = ({
             }`}
           >
             <Gift className="w-3.5 h-3.5" />
-            <span>Dividend Ledger & Outlook</span>
+            <span>Dividends</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('peerscatter')}
+            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1.5 ${
+              activeTab === 'peerscatter'
+                ? 'bg-sky-500 text-black font-bold shadow-sm'
+                : 'text-sky-400 hover:text-sky-300'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Peer Scatter</span>
           </button>
         </div>
       </div>
@@ -375,6 +497,160 @@ export const StockDetailDrawer: React.FC<Props> = ({
                   {stock.changePercent.toFixed(2)}%)
                 </span>
               </div>
+            </div>
+
+            {/* Institutional Suite Quick Launch Bar */}
+            <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
+              <button
+                onClick={() => onOpenExecutionSandbox && onOpenExecutionSandbox(stock.symbol)}
+                className="py-1.5 px-2 rounded-lg bg-cyan-950/40 hover:bg-cyan-900/60 border border-cyan-500/40 text-cyan-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                title="Stage Algo Order (TWAP / VWAP / Iceberg)"
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                <span className="truncate">Stage Algo</span>
+              </button>
+              <button
+                onClick={() => onOpenStressTest && onOpenStressTest(stock.symbol)}
+                className="py-1.5 px-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                title="Stress-Test in Portfolio (VaR / Hydrology / NRB)"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span className="truncate">Stress Test</span>
+              </button>
+              <button
+                onClick={() => onOpenBrokerRadar && onOpenBrokerRadar()}
+                className="py-1.5 px-2 rounded-lg bg-amber-950/40 hover:bg-amber-900/60 border border-amber-500/40 text-amber-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                title="Floor-Sheet Broker Syndicate Accumulation"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span className="truncate">Broker Flow</span>
+              </button>
+            </div>
+
+            {/* 30-Day Historical Price Movement Mini Sparkline Chart */}
+            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-1.5 font-mono">
+                  <Activity className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="font-bold text-stone-200">30-Day Price Movement</span>
+                  <span className="text-[10px] text-stone-500 font-mono">
+                    ({sparklineSummary.startDate} – {sparklineSummary.endDate})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 font-mono text-xs">
+                  <span className={`font-bold tabular-nums ${sparklineSummary.isPositive ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {sparklineSummary.isPositive ? '+' : ''}{sparklineSummary.netChange.toFixed(1)} ({sparklineSummary.isPositive ? '+' : ''}{sparklineSummary.netChangePercent.toFixed(2)}%)
+                  </span>
+                </div>
+              </div>
+
+              {/* Recharts Mini Sparkline Chart */}
+              <div className="h-16 w-full -mx-1">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={sparklineSummary.points} margin={{ top: 4, right: 6, left: 6, bottom: 4 }}>
+                    <XAxis dataKey="date" hide />
+                    <YAxis domain={['dataMin - 1', 'dataMax + 1']} hide />
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (active && payload && payload.length) {
+                          const dataPoint = payload[0].payload as SparklinePoint;
+                          return (
+                            <div className="bg-stone-950/95 border border-stone-800 px-2.5 py-1.5 rounded-lg shadow-xl text-[11px] font-mono text-stone-200 pointer-events-none">
+                              <div className="text-stone-400 text-[10px]">{dataPoint.fullDate}</div>
+                              <div className="font-bold text-white text-xs">रू {dataPoint.price.toFixed(1)}</div>
+                              <div className={dataPoint.changeFromBase >= 0 ? 'text-emerald-400 text-[10px]' : 'text-rose-400 text-[10px]'}>
+                                {dataPoint.changeFromBase >= 0 ? '+' : ''}{dataPoint.changeFromBase.toFixed(2)}% vs 30D base
+                              </div>
+                            </div>
+                          );
+                        }
+                        return null;
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="price"
+                      stroke={sparklineSummary.isPositive ? '#10b981' : '#f43f5e'}
+                      strokeWidth={2}
+                      dot={false}
+                      activeDot={{
+                        r: 4,
+                        fill: '#ffffff',
+                        stroke: sparklineSummary.isPositive ? '#10b981' : '#f43f5e',
+                        strokeWidth: 2
+                      }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+
+              {/* High / Low / 30D Spread Footnote */}
+              <div className="flex items-center justify-between text-[11px] font-mono text-stone-400 pt-1 border-t border-stone-800/60">
+                <span>30D Low: <strong className="text-stone-300 tabular-nums">रू {sparklineSummary.low.toFixed(1)}</strong></span>
+                <span>30D High: <strong className="text-stone-300 tabular-nums">रू {sparklineSummary.high.toFixed(1)}</strong></span>
+                <span>30D Base: <strong className="text-stone-300 tabular-nums">रू {sparklineSummary.startPrice.toFixed(1)}</strong></span>
+              </div>
+            </div>
+
+            {/* Institutional Smart Money & Broker Syndicate Radar Card */}
+            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-3.5 space-y-2.5 text-xs font-mono">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="font-bold text-stone-200 uppercase tracking-wider">Smart Money & Broker Flow</span>
+                </div>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded font-bold border ${
+                    smartMoneyProfile.smartMoneyRatio >= 0.15
+                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                      : smartMoneyProfile.smartMoneyRatio <= -0.15
+                      ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                      : 'bg-stone-800 text-stone-300 border-stone-700'
+                  }`}
+                >
+                  {smartMoneyProfile.sentiment}
+                </span>
+              </div>
+
+              {/* SMR Meter & Net Volume */}
+              <div className="grid grid-cols-2 gap-2 text-stone-300">
+                <div className="p-2 rounded bg-stone-950/70 border border-stone-850">
+                  <div className="text-[10px] text-stone-500 uppercase">Smart Money Ratio (SMR)</div>
+                  <div
+                    className={`font-bold tabular-nums text-sm ${
+                      smartMoneyProfile.smartMoneyRatio >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {smartMoneyProfile.smartMoneyRatio >= 0 ? '+' : ''}
+                    {smartMoneyProfile.smartMoneyRatio.toFixed(2)}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-stone-950/70 border border-stone-850">
+                  <div className="text-[10px] text-stone-500 uppercase">Tracked Block Trades</div>
+                  <div className="font-bold text-amber-300 tabular-nums text-sm">
+                    {smartMoneyProfile.blockTrades.length} Blocks
+                  </div>
+                </div>
+              </div>
+
+              {/* Top Accumulating Brokers */}
+              {smartMoneyProfile.topAccumulatingBrokers.length > 0 && (
+                <div className="space-y-1 pt-1 border-t border-stone-850">
+                  <div className="text-[10px] text-stone-400 uppercase">Primary Accumulating Desks:</div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {smartMoneyProfile.topAccumulatingBrokers.map((b) => (
+                      <span
+                        key={b.brokerNo}
+                        className="px-2 py-0.5 rounded bg-stone-950 border border-stone-800 text-[11px] text-stone-300 flex items-center gap-1"
+                      >
+                        <span className="text-amber-400 font-bold">#{b.brokerNo}</span>
+                        <span>{b.name.split(' ')[0]}</span>
+                        <span className="text-emerald-400 font-bold tabular-nums">+{b.sharePercent}%</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Action Buttons */}
@@ -525,6 +801,20 @@ export const StockDetailDrawer: React.FC<Props> = ({
                   : `Model estimates potential forward yield of ~${forwardDividendOutlook.projectedForwardYield.toFixed(2)}% on current LTP रू ${stock.ltp}.`}
               </p>
             </div>
+
+            {/* Sector Performance Summary Component */}
+            <SectorPerformanceSummary
+              stock={stock}
+              allStocks={snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS}
+              onSelectPeer={(peer) => {
+                if (onSelectStock) {
+                  onSelectStock(peer);
+                }
+              }}
+            />
+
+            {/* Sentiment Analysis Gauge Component */}
+            <SentimentAnalysisGauge stock={stock} />
 
             {/* Operational Overview */}
             <div className="space-y-2">
@@ -802,6 +1092,204 @@ export const StockDetailDrawer: React.FC<Props> = ({
                   </div>
                 </>
               )}
+
+              {/* 3. SECTOR PEER DIVIDEND YIELD BENCHMARK (Direct Industry Benchmarking) */}
+              <div className="p-3.5 bg-stone-900/40 border border-stone-800 rounded-xl space-y-3 font-mono">
+                <div className="flex items-center justify-between border-b border-stone-800 pb-2">
+                  <div className="flex items-center gap-2">
+                    <div className="w-6 h-6 rounded-md bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                      <Scale className="w-3.5 h-3.5" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-white font-sans flex items-center gap-1.5">
+                        <span>Sector Peer Dividend Benchmark</span>
+                        <span className="text-[10px] font-normal text-stone-400">({stock.sector})</span>
+                      </h4>
+                      <span className="text-[10px] text-stone-500 block">
+                        Benchmarking historical payout against {peerAnalytics.totalPeers} industry peers
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Peer Spread Badge */}
+                  <div className="text-right">
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                        peerAnalytics.spread > 0
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                          : peerAnalytics.spread === 0
+                          ? 'bg-stone-800 text-stone-300 border-stone-700'
+                          : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                      }`}
+                    >
+                      {peerAnalytics.spread > 0
+                        ? `+${peerAnalytics.spread.toFixed(2)}% Premium`
+                        : peerAnalytics.spread === 0
+                        ? 'At Peer Avg'
+                        : `${peerAnalytics.spread.toFixed(2)}% Discount`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 4-KPI Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="p-2 bg-stone-950/70 border border-stone-800 rounded-lg">
+                    <span className="text-[9px] text-stone-500 uppercase block">{stock.symbol} Yield</span>
+                    <span className="text-base font-bold text-stone-100 tabular-nums">
+                      {stock.dividendYield.toFixed(2)}%
+                    </span>
+                    <span className="text-[9px] text-stone-500 block">
+                      {isZeroDividend ? '0.00% Verified' : 'Evaluated Yield'}
+                    </span>
+                  </div>
+
+                  <div className="p-2 bg-stone-950/70 border border-stone-800 rounded-lg">
+                    <span className="text-[9px] text-stone-500 uppercase block">Peer Avg Yield</span>
+                    <span className="text-base font-bold text-amber-400 tabular-nums">
+                      {peerAnalytics.avgYield.toFixed(2)}%
+                    </span>
+                    <span className="text-[9px] text-stone-500 block">
+                      {stock.sector} Mean
+                    </span>
+                  </div>
+
+                  <div className="p-2 bg-stone-950/70 border border-stone-800 rounded-lg">
+                    <span className="text-[9px] text-stone-500 uppercase block">Sector Rank</span>
+                    <span className="text-base font-bold text-sky-400 tabular-nums">
+                      #{peerAnalytics.rank}
+                      <span className="text-xs text-stone-500 font-normal"> / {peerAnalytics.totalPeers}</span>
+                    </span>
+                    <span className="text-[9px] text-stone-500 block">
+                      {peerAnalytics.payingCount} Payers ({peerAnalytics.zeroCount} Zero)
+                    </span>
+                  </div>
+
+                  <div className="p-2 bg-stone-950/70 border border-stone-800 rounded-lg">
+                    <span className="text-[9px] text-stone-500 uppercase block">Sector Peer High</span>
+                    <span className="text-base font-bold text-emerald-400 tabular-nums">
+                      {peerAnalytics.topYield.toFixed(1)}%
+                    </span>
+                    <span className="text-[9px] text-stone-500 block truncate">
+                      Leader: {peerAnalytics.topPeer}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Recharts Sector Peer BarChart */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px] text-stone-400">
+                    <span>Peer Yield Distribution vs Sector Average</span>
+                    <span className="text-amber-400/90 text-[10px]">Reference: {peerAnalytics.avgYield}% Peer Avg</span>
+                  </div>
+
+                  <div className="h-44 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={peerAnalytics.chartData} margin={{ top: 8, right: 10, left: -22, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#262626" vertical={false} />
+                        <XAxis dataKey="symbol" stroke="#a8a29e" fontSize={10} tickLine={false} />
+                        <YAxis stroke="#a8a29e" fontSize={10} unit="%" tickLine={false} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#090b0e',
+                            borderColor: '#44403c',
+                            borderRadius: '0.5rem',
+                            fontSize: '11px',
+                            boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.5)'
+                          }}
+                          formatter={(value: any, name: any, item: any) => [
+                            `${value}%`,
+                            item.payload.name || item.payload.symbol
+                          ]}
+                        />
+                        <ReferenceLine
+                          y={peerAnalytics.avgYield}
+                          stroke="#f59e0b"
+                          strokeDasharray="3 3"
+                          label={{ value: 'Avg', fill: '#f59e0b', fontSize: 10, position: 'right' }}
+                        />
+                        <Bar dataKey="dividendYield" radius={[4, 4, 0, 0]}>
+                          {peerAnalytics.chartData.map((entry, index) => (
+                            <Cell
+                              key={`peer-cell-${index}`}
+                              fill={
+                                entry.isCurrentStock
+                                  ? '#10b981'
+                                  : entry.isSectorAvg
+                                  ? '#f59e0b'
+                                  : '#38bdf8'
+                              }
+                            />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Compact Peer Ranking Table */}
+                <div className="border border-stone-800/80 rounded-lg overflow-hidden bg-stone-950/60 text-xs">
+                  <div className="px-2.5 py-1.5 bg-stone-900/60 border-b border-stone-800 flex items-center justify-between text-[10px] text-stone-400 font-bold uppercase">
+                    <span>Sector Peer Benchmark Ledger</span>
+                    <span>Spread vs Sector</span>
+                  </div>
+                  <div className="divide-y divide-stone-800/60">
+                    {peerAnalytics.benchmarkPeers.map((p) => {
+                      const peerDiff = Math.round((p.dividendYield - peerAnalytics.avgYield) * 100) / 100;
+                      const isSelected = p.symbol === stock.symbol;
+                      return (
+                        <div
+                          key={p.symbol}
+                          className={`flex items-center justify-between px-2.5 py-1.5 transition-colors ${
+                            isSelected ? 'bg-emerald-500/10 font-bold text-white' : 'hover:bg-stone-900/40 text-stone-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`text-[11px] font-bold ${isSelected ? 'text-emerald-400' : 'text-stone-200'}`}>
+                              {p.symbol}
+                            </span>
+                            <span className="text-[10px] text-stone-500 truncate max-w-[140px]">
+                              {p.name}
+                            </span>
+                            {isSelected && (
+                              <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase">
+                                Current
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                            <span className="font-bold text-stone-200">{p.dividendYield.toFixed(2)}%</span>
+                            <span
+                              className={`text-[10px] w-14 text-right ${
+                                peerDiff > 0
+                                  ? 'text-emerald-400'
+                                  : peerDiff === 0
+                                  ? 'text-stone-500'
+                                  : 'text-amber-400/90'
+                              }`}
+                            >
+                              {peerDiff > 0 ? `+${peerDiff.toFixed(1)}%` : peerDiff === 0 ? '0.0%' : `${peerDiff.toFixed(1)}%`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Quick Link to Multi-Metric Peer Scatter Plot */}
+                <div className="pt-1 flex items-center justify-between text-xs">
+                  <span className="text-[11px] text-stone-500">
+                    Want multi-metric evaluation across P/E, Cap & 30D Risk?
+                  </span>
+                  <button
+                    onClick={() => setActiveTab('peerscatter')}
+                    className="px-2.5 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 text-[11px] font-mono flex items-center gap-1.5 transition-colors"
+                  >
+                    <span>Open Peer Scatter Plot</span>
+                    <ChevronRight className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* 2. FORWARD DIVIDEND OUTLOOK COMPONENT */}
@@ -913,6 +1401,17 @@ export const StockDetailDrawer: React.FC<Props> = ({
                 </p>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* TAB 3: INTERACTIVE MULTI-METRIC PEER COMPARISON SCATTER PLOT */}
+        {activeTab === 'peerscatter' && (
+          <div className="space-y-4">
+            <PeerComparisonScatterPlot
+              stock={stock}
+              allStocks={snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS}
+              onSelectStock={onSelectStock}
+            />
           </div>
         )}
       </div>

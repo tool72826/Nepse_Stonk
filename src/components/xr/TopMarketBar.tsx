@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, Sparkles, TrendingUp, TrendingDown, Layers, FileText, Share2, Network, BarChart3, Calendar, ChevronDown, Check } from 'lucide-react';
+import { Search, Sparkles, TrendingUp, TrendingDown, Layers, FileText, Share2, Network, BarChart3, Calendar, ChevronDown, Check, ShieldCheck, Zap, Cpu, ShieldAlert } from 'lucide-react';
 import { MarketSummary, NepseStock } from '../../data/nepseData';
 import { SnapshotMetadata } from '../../services/marketDataService';
 
@@ -19,6 +19,10 @@ interface Props {
   snapshotsCatalog?: SnapshotMetadata[];
   onSelectSnapshot?: (date: string) => void;
   isCurrentSession?: boolean;
+  onOpenBrokerRadar?: () => void;
+  onOpenStressTest?: () => void;
+  onOpenRegulatoryRadar?: () => void;
+  onOpenExecutionSandbox?: () => void;
 }
 
 export const TopMarketBar: React.FC<Props> = ({
@@ -37,9 +41,14 @@ export const TopMarketBar: React.FC<Props> = ({
   snapshotsCatalog,
   onSelectSnapshot,
   isCurrentSession = true,
+  onOpenBrokerRadar,
+  onOpenStressTest,
+  onOpenRegulatoryRadar,
+  onOpenExecutionSandbox,
 }) => {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [showEraDropdown, setShowEraDropdown] = useState(false);
+  const [showInstitutionalMenu, setShowInstitutionalMenu] = useState(false);
 
   const filteredStocks = tickerQuery.trim()
     ? stocks.filter(
@@ -230,6 +239,93 @@ export const TopMarketBar: React.FC<Props> = ({
           <Sparkles className="w-3.5 h-3.5 text-amber-400" />
           <span className="hidden md:inline">Ask Brain</span>
         </button>
+
+        {/* Institutional Suite Dropdown */}
+        <div className="relative">
+          <button
+            onClick={() => setShowInstitutionalMenu(!showInstitutionalMenu)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-stone-900 hover:bg-stone-850 text-cyan-300 hover:text-white border border-cyan-500/40 flex items-center gap-1.5 transition-all shadow-sm"
+            title="Institutional Alpha & Risk Suite (Smart Money, VaR, Regulatory, Algo Execution)"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="hidden lg:inline">Institutional Suite</span>
+            <span className="lg:hidden">Inst</span>
+            <ChevronDown className="w-3 h-3 text-cyan-400 ml-0.5" />
+          </button>
+
+          {showInstitutionalMenu && (
+            <div className="absolute top-full right-0 mt-2 w-72 bg-stone-900 border border-stone-800 rounded-xl shadow-2xl py-1.5 z-50 animate-in fade-in duration-150 font-mono">
+              <div className="px-3 py-1.5 border-b border-stone-850 text-[10px] text-stone-400 uppercase tracking-wider flex justify-between">
+                <span>Institutional Portfolio Tools</span>
+                <span className="text-cyan-400">PRO</span>
+              </div>
+              
+              <button
+                onClick={() => {
+                  if (onOpenBrokerRadar) onOpenBrokerRadar();
+                  setShowInstitutionalMenu(false);
+                }}
+                className="w-full text-left px-3 py-2 text-xs hover:bg-stone-800/80 flex items-center gap-2.5 transition-colors border-b border-stone-850/60"
+              >
+                <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                  <Zap className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <div className="font-bold text-white text-[11px]">Floor-Sheet Syndicate Radar</div>
+                  <div className="text-[10px] text-stone-400">Top 58 broker accumulation & block trades</div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => {
+                  if (onOpenStressTest) onOpenStressTest();
+                  setShowInstitutionalMenu(false);
+                }}
+                className="w-full text-left px-3 py-2 text-xs hover:bg-stone-800/80 flex items-center gap-2.5 transition-colors border-b border-stone-850/60"
+              >
+                <div className="w-7 h-7 rounded-lg bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <div className="font-bold text-white text-[11px]">Macro Stress-Tester & VaR</div>
+                  <div className="text-[10px] text-stone-400">NRB rate hike & seasonal hydrology model</div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => {
+                  if (onOpenRegulatoryRadar) onOpenRegulatoryRadar();
+                  setShowInstitutionalMenu(false);
+                }}
+                className="w-full text-left px-3 py-2 text-xs hover:bg-stone-800/80 flex items-center gap-2.5 transition-colors border-b border-stone-850/60"
+              >
+                <div className="w-7 h-7 rounded-lg bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <div className="font-bold text-white text-[11px]">Regulatory & Lock-In Radar</div>
+                  <div className="text-[10px] text-stone-400">CAR/NPL thresholds & 3-yr promoter expiries</div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => {
+                  if (onOpenExecutionSandbox) onOpenExecutionSandbox();
+                  setShowInstitutionalMenu(false);
+                }}
+                className="w-full text-left px-3 py-2 text-xs hover:bg-stone-800/80 flex items-center gap-2.5 transition-colors"
+              >
+                <div className="w-7 h-7 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                  <Cpu className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <div className="font-bold text-white text-[11px]">TMS Algorithmic Order Sandbox</div>
+                  <div className="text-[10px] text-stone-400">TWAP, VWAP, Iceberg & Demat ledger</div>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
 
         <button
           onClick={() => setActiveView('terminal')}

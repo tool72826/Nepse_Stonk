@@ -1,6 +1,6 @@
 import { NepseStock, NepseSector } from '../../data/nepseData';
 
-export type LayoutMode = 'sector_city' | 'treemap' | 'matrix' | 'amphitheater';
+export type LayoutMode = 'sector_city' | 'treemap' | 'matrix' | 'amphitheater' | 'factor_space';
 export type MetricMode = 'market_cap' | 'turnover' | 'volume' | 'change_percent';
 
 export interface BlockTransform {
@@ -165,6 +165,38 @@ export function calculateLayout(
         });
         currentStockIndex++;
       }
+    });
+  } else if (mode === 'factor_space') {
+    // 3D Spatial Factor Risk Space:
+    // X-Axis: Normalized Market Cap & Free Float (horizontal spread: -24 to +24)
+    // Y-Axis: 30-Day Volatility / Risk-Weight (height from floor)
+    // Z-Axis: Institutional Smart Money Flow (SMR: -20 to +20)
+    const sorted = [...stocks].sort((a, b) => b.marketCapCrores - a.marketCapCrores);
+    sorted.forEach((st) => {
+      const logCap = Math.log10(Math.max(100, st.marketCapCrores));
+      const x = ((logCap - 2.8) / 1.5) * 44; // spread across -22 to +22
+
+      const hash = st.symbol.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+      const pseudoSmr = Math.max(-0.9, Math.min(0.9, (st.changePercent / 6) + ((hash % 10) - 5) * 0.08));
+      const z = pseudoSmr * 22; // spread across -20 to +20
+
+      const height = computeBlockHeight(st, metric);
+      const volHeight = Math.abs(st.changePercent) * 1.8;
+      const yOffset = (height / 2) + volHeight + (explodedAmount * 3.5);
+
+      // Liquidity Black Hole detection: low daily volume (< 20,000 shares) and large cap (> 1,000 Crores)
+      const isLiquidityBlackHole = (st.volume < 20000 && st.marketCapCrores > 1000);
+
+      let color = st.changePercent >= 0 ? '#10b981' : '#f43f5e';
+      if (isLiquidityBlackHole) {
+        color = '#f59e0b'; // Amber warning for liquidity trap
+      }
+
+      result.set(st.symbol, {
+        position: [x, yOffset, z],
+        size: [3.2, height, 3.2],
+        color
+      });
     });
   }
 

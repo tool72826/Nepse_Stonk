@@ -14,7 +14,8 @@ import {
   Sparkles,
   Grid3X3,
   Building,
-  CircleDot
+  CircleDot,
+  Flame
 } from 'lucide-react';
 import { LayoutMode, MetricMode } from './layoutCalculator';
 import { NEPSE_SECTORS } from '../../data/nepseData';
@@ -37,6 +38,8 @@ interface DockProps {
   setXrStereoMode: (x: boolean) => void;
   visualTheme: 'cyber' | 'himalayan';
   setVisualTheme: (t: 'cyber' | 'himalayan') => void;
+  volatilityHeatmapOverlay?: boolean;
+  onToggleVolatilityHeatmap?: () => void;
 }
 
 export const BottomControlDock: React.FC<DockProps> = ({
@@ -56,6 +59,8 @@ export const BottomControlDock: React.FC<DockProps> = ({
   setXrStereoMode,
   visualTheme,
   setVisualTheme,
+  volatilityHeatmapOverlay = false,
+  onToggleVolatilityHeatmap,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState<'layout' | 'metrics' | 'sectors' | 'camera'>('layout');
@@ -175,8 +180,26 @@ export const BottomControlDock: React.FC<DockProps> = ({
               </button>
             </div>
 
-            {/* Quick Actions (Audio, Theme, XR Mode) */}
+            {/* Quick Actions (Audio, Theme, XR Mode, Volatility Heatmap) */}
             <div className="flex items-center gap-2">
+              {onToggleVolatilityHeatmap && (
+                <button
+                  onClick={() => {
+                    onToggleVolatilityHeatmap();
+                    spatialAudio.playTick();
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-medium border flex items-center gap-1.5 transition-all ${
+                    volatilityHeatmapOverlay
+                      ? 'bg-rose-500 text-black border-rose-400 shadow-md font-bold'
+                      : 'bg-stone-900 text-stone-300 hover:text-white border-stone-800'
+                  }`}
+                  title="Toggle 3D Volatility Heatmap Overlay"
+                >
+                  <Flame className={`w-3.5 h-3.5 ${volatilityHeatmapOverlay ? 'text-black' : 'text-rose-400'}`} />
+                  <span>{volatilityHeatmapOverlay ? 'Vol Heatmap ON' : '3D Volatility'}</span>
+                </button>
+              )}
+
               <button
                 onClick={() => {
                   setXrStereoMode(!xrStereoMode);
@@ -266,6 +289,22 @@ export const BottomControlDock: React.FC<DockProps> = ({
                 >
                   <Layers className="w-3.5 h-3.5" />
                   <span>Matrix Grid</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setLayoutMode('factor_space');
+                    spatialAudio.playTransition();
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all flex items-center gap-1.5 ${
+                    layoutMode === 'factor_space'
+                      ? 'bg-cyan-600 text-white border-cyan-400 font-semibold shadow-sm'
+                      : 'bg-stone-900/90 text-cyan-300 border-stone-800 hover:bg-stone-800'
+                  }`}
+                  title="3D Spatial Factor Risk Space: Cap (X) vs Volatility (Y) vs Smart Money (Z)"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Factor Space</span>
                 </button>
               </div>
 

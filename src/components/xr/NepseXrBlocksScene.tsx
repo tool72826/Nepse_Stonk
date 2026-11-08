@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { NepseStock, MarketSummary } from '../../data/nepseData';
@@ -6,6 +6,12 @@ import { LayoutMode, MetricMode, calculateLayout, BlockTransform } from './layou
 import { createStockBlockTexture, createNepseMonolithTexture, createFloorGridTexture } from './blockTextures';
 import { spatialAudio } from '../../utils/spatialAudio';
 import { NepseSpatialFloor2D } from './NepseSpatialFloor2D';
+import {
+  computeStock30DayVolatility,
+  computeUniverseVolatility,
+  VOLATILITY_HEATMAP_LEGEND
+} from '../../utils/volatilityCalculator';
+import { Flame, ShieldAlert, Activity, Eye, Check } from 'lucide-react';
 
 interface SceneProps {
   stocks: NepseStock[];
@@ -20,6 +26,8 @@ interface SceneProps {
   cameraPreset: 'iso' | 'top' | 'eye' | 'drone';
   autoRotate: boolean;
   xrStereoMode: boolean;
+  volatilityHeatmapOverlay?: boolean;
+  onToggleVolatilityHeatmap?: () => void;
 }
 
 export const NepseXrBlocksScene: React.FC<SceneProps> = ({
@@ -35,9 +43,16 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
   cameraPreset,
   autoRotate,
   xrStereoMode,
+  volatilityHeatmapOverlay = false,
+  onToggleVolatilityHeatmap,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [hoveredStockData, setHoveredStockData] = useState<NepseStock | null>(null);
+
+  const universeVolMetrics = useMemo(() => {
+    return computeUniverseVolatility(stocks);
+  }, [stocks]);
 
   // References for live updates without scene rebuilds
   const propsRef = useRef({
@@ -53,6 +68,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     cameraPreset,
     autoRotate,
     xrStereoMode,
+    volatilityHeatmapOverlay,
   });
 
   useEffect(() => {
@@ -69,6 +85,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
       cameraPreset,
       autoRotate,
       xrStereoMode,
+      volatilityHeatmapOverlay,
     };
   }, [
     stocks,
@@ -83,6 +100,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     cameraPreset,
     autoRotate,
     xrStereoMode,
+    volatilityHeatmapOverlay,
   ]);
 
   useEffect(() => {
@@ -298,24 +316,16 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
       targetPos: THREE.Vector3;
       targetScale: THREE.Vector3;
       currentScale: THREE.Vector3;
+      bodyMat: THREE.MeshStandardMaterial;
+      edgeMat: THREE.LineBasicMaterial;
+      defaultBodyColor: number;
+      defaultEdgeColor: number;
+      defaultEmissive: number;
+      defaultEmissiveIntensity: number;
     }
 
     const stockItems = new Map<string, StockMeshItem>();
     const raycastableMeshes: THREE.Object3D[] = [];
-
-    // Materials helper
-    const blockBodyMatGainer = new THREE.MeshStandardMaterial({
-      color: 0x064e3b,
-      roughness: 0.35,
-      metalness: 0.25,
-    });
-    const blockBodyMatLoser = new THREE.MeshStandardMaterial({
-      color: 0x4c0519,
-      roughness: 0.35,
-      metalness: 0.25,
-    });
-    const edgeMatGainer = new THREE.LineBasicMaterial({ color: 0x34d399, linewidth: 2 });
-    const edgeMatLoser = new THREE.LineBasicMaterial({ color: 0xfb7185, linewidth: 2 });
 
     const initLayout = calculateLayout(stocks, layoutMode, metricMode, explodedView);
 
@@ -332,7 +342,26 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
       (group as any).stockData = stock;
 
       const isPositive = stock.changePercent >= 0;
-      const bodyMat = isPositive ? blockBodyMatGainer : blockBodyMatLoser;
+      const defaultBodyColor = isPositive ? 0x064e3b : 0x4c0519;
+      const defaultEdgeColor = isPositive ? 0x34d399 : 0xfb7185;
+      const defaultEmissive = isPositive ? 0x047857 : 0x9f1239;
+      const defaultEmissiveIntensity = 0.08;
+
+      const isVolActive = propsRef.current.volatilityHeatmapOverlay;
+      const volData = computeStock30DayVolatility(stock);
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: isVolActive ? volData.colorNum : defaultBodyColor,
+        roughness: 0.35,
+        metalness: 0.25,
+        emissive: isVolActive ? volData.emissiveNum : defaultEmissive,
+        emissiveIntensity: isVolActive ? volData.emissiveIntensity : defaultEmissiveIntensity,
+      });
+
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: isVolActive ? volData.wireframeColorNum : defaultEdgeColor,
+        linewidth: 2,
+      });
 
       // Part 1: Main Extruded Block Body
       // We use BoxGeometry with 1x1x1 and scale dynamically
@@ -356,7 +385,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
 
       // Part 3: Glowing Wireframe Edge Highlights
       const edgeGeo = new THREE.EdgesGeometry(boxGeo);
-      const glowOutline = new THREE.LineSegments(edgeGeo, isPositive ? edgeMatGainer : edgeMatLoser);
+      const glowOutline = new THREE.LineSegments(edgeGeo, edgeMat);
       group.add(glowOutline);
 
       // Part 4: Soft Contact Shadow grounded at y=0.01
@@ -388,6 +417,12 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
         targetPos: new THREE.Vector3(...transform.position),
         targetScale: new THREE.Vector3(...transform.size),
         currentScale: new THREE.Vector3(...transform.size),
+        bodyMat,
+        edgeMat,
+        defaultBodyColor,
+        defaultEdgeColor,
+        defaultEmissive,
+        defaultEmissiveIntensity,
       });
     });
 
@@ -529,6 +564,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     let prevExploded = explodedView;
     let prevSector = selectedSector;
     let prevSelectedSymbol = selectedStock ? selectedStock.symbol : null;
+    let prevVolatilityOverlay = !!volatilityHeatmapOverlay;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -558,6 +594,25 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
         if (scene.fog) {
           (scene.fog as THREE.FogExp2).color.set(bgColor);
         }
+      }
+
+      // Handle Volatility Heatmap Overlay Toggle
+      if (prevVolatilityOverlay !== props.volatilityHeatmapOverlay) {
+        prevVolatilityOverlay = !!props.volatilityHeatmapOverlay;
+        stockItems.forEach((item) => {
+          if (props.volatilityHeatmapOverlay) {
+            const vol = computeStock30DayVolatility(item.stock);
+            item.bodyMat.color.setHex(vol.colorNum);
+            item.bodyMat.emissive.setHex(vol.emissiveNum);
+            item.bodyMat.emissiveIntensity = vol.emissiveIntensity;
+            item.edgeMat.color.setHex(vol.wireframeColorNum);
+          } else {
+            item.bodyMat.color.setHex(item.defaultBodyColor);
+            item.bodyMat.emissive.setHex(item.defaultEmissive);
+            item.bodyMat.emissiveIntensity = item.defaultEmissiveIntensity;
+            item.edgeMat.color.setHex(item.defaultEdgeColor);
+          }
+        });
       }
 
       // Handle Camera Preset Changes
@@ -653,8 +708,13 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
         if (hoveredSymbol) {
           spatialAudio.playHover();
           dom.style.cursor = 'pointer';
+          const match = stockItems.get(hoveredSymbol);
+          if (match) {
+            setHoveredStockData(match.stock);
+          }
         } else {
           dom.style.cursor = 'default';
+          setHoveredStockData(null);
         }
       }
 
@@ -775,10 +835,146 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     );
   }
 
+  const activeTargetStock = hoveredStockData || selectedStock;
+  const activeStockVol = activeTargetStock ? computeStock30DayVolatility(activeTargetStock) : null;
+
   return (
-    <div
-      ref={mountRef}
-      className="absolute inset-0 w-full h-full overflow-hidden select-none cursor-grab active:cursor-grabbing"
-    />
+    <div className="absolute inset-0 w-full h-full overflow-hidden select-none">
+      {/* 3D WebGL Canvas */}
+      <div
+        ref={mountRef}
+        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+      />
+
+      {/* Floating 3D Volatility Heatmap In-Scene HUD */}
+      <div className="absolute top-18 right-5 z-20 flex flex-col items-end gap-2.5 pointer-events-none">
+        {/* Toggle Button & High-Risk Counter */}
+        <div className="flex items-center gap-2 pointer-events-auto">
+          {onToggleVolatilityHeatmap && (
+            <button
+              onClick={() => {
+                onToggleVolatilityHeatmap();
+                spatialAudio.playTick();
+              }}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-medium flex items-center gap-2 shadow-lg backdrop-blur-md transition-all active:scale-95 ${
+                volatilityHeatmapOverlay
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/50 shadow-rose-950/30 ring-1 ring-rose-500/40'
+                  : 'bg-stone-900/80 hover:bg-stone-850 text-stone-300 hover:text-white border-stone-800'
+              }`}
+              title="Toggle 3D 30-Day Volatility Standard Deviation Heatmap"
+            >
+              <Flame className={`w-3.5 h-3.5 ${volatilityHeatmapOverlay ? 'text-rose-400 animate-pulse' : 'text-stone-400'}`} />
+              <span>3D Volatility Heatmap</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider ${
+                  volatilityHeatmapOverlay
+                    ? 'bg-rose-500 text-black'
+                    : 'bg-stone-800 text-stone-400'
+                }`}
+              >
+                {volatilityHeatmapOverlay ? 'Active' : 'Off'}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Volatility Heatmap Legend & Aggregate Metrics (Visible when overlay is active) */}
+        {volatilityHeatmapOverlay && (
+          <div className="p-3 rounded-xl bg-stone-950/90 border border-stone-800/90 shadow-2xl backdrop-blur-md text-xs font-mono w-72 pointer-events-auto animate-in fade-in slide-in-from-top-2 duration-200">
+            {/* Header with Risk summary */}
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-800 text-[11px]">
+              <span className="text-stone-400 flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+                <span>Risk Distribution (30D)</span>
+              </span>
+              <span className="text-stone-300 font-bold tabular-nums">
+                Mean: <span className="text-amber-400">{universeVolMetrics.marketMeanStdDev.toFixed(1)}%</span>
+              </span>
+            </div>
+
+            {/* 4-Tier Risk Legend */}
+            <div className="grid grid-cols-2 gap-1.5 mb-2.5">
+              {VOLATILITY_HEATMAP_LEGEND.map((tier) => (
+                <div
+                  key={tier.tier}
+                  className="flex items-center gap-1.5 px-2 py-1 rounded bg-stone-900/70 border border-stone-800/60 text-[10px]"
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-sm shrink-0 shadow-sm"
+                    style={{ backgroundColor: tier.color }}
+                  />
+                  <div className="flex flex-col min-w-0">
+                    <span className="font-bold text-stone-200 truncate">{tier.label}</span>
+                    <span className="text-stone-400 text-[9px]">{tier.range}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* High Risk Asset Count Banner */}
+            <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-[11px]">
+              <span className="text-rose-300 text-[10px]">High/Extreme Risk Assets:</span>
+              <span className="font-bold text-rose-400 tabular-nums">
+                {universeVolMetrics.highRiskCount + universeVolMetrics.extremeRiskCount} / {universeVolMetrics.totalAssets}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Live Hover/Select 30D Volatility Card */}
+        {activeTargetStock && activeStockVol && (
+          <div className="p-3 rounded-xl bg-stone-950/90 border border-stone-800/90 shadow-2xl backdrop-blur-md text-xs font-mono w-72 pointer-events-auto">
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-800">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm text-white">{activeTargetStock.symbol}</span>
+                <span className="text-[10px] text-stone-400 truncate max-w-[110px]">{activeTargetStock.sector}</span>
+              </div>
+              <span
+                className="px-2 py-0.5 rounded text-[10px] font-bold tracking-wider"
+                style={{
+                  backgroundColor: `${activeStockVol.colorHex}20`,
+                  color: activeStockVol.colorHex,
+                  border: `1px solid ${activeStockVol.colorHex}50`,
+                }}
+              >
+                {activeStockVol.riskTier} RISK
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-[11px] mb-2">
+              <div className="p-1.5 rounded bg-stone-900/60 border border-stone-800/60">
+                <span className="text-[9px] text-stone-500 uppercase block">30D Std Dev</span>
+                <span
+                  className="font-bold text-sm tabular-nums"
+                  style={{ color: activeStockVol.colorHex }}
+                >
+                  {activeStockVol.stdDev30D.toFixed(1)}%
+                </span>
+              </div>
+              <div className="p-1.5 rounded bg-stone-900/60 border border-stone-800/60">
+                <span className="text-[9px] text-stone-500 uppercase block">Annualized Vol</span>
+                <span className="font-bold text-sm text-stone-200 tabular-nums">
+                  {activeStockVol.annualizedVol.toFixed(1)}%
+                </span>
+              </div>
+            </div>
+
+            <div className="text-[10px] text-stone-400 flex items-center justify-between">
+              <span>52W: रू {activeTargetStock.low52w} - {activeTargetStock.high52w}</span>
+              <button
+                onClick={() => {
+                  onSelectStock(activeTargetStock);
+                  spatialAudio.playSelect(activeTargetStock.changePercent >= 0);
+                }}
+                className="text-sky-400 hover:text-sky-300 flex items-center gap-1 hover:underline"
+              >
+                <Eye className="w-3 h-3" />
+                <span>Inspect</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 };

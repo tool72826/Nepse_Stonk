@@ -19,6 +19,10 @@ import { spatialAudio } from './utils/spatialAudio';
 import { CentralBrainGraph } from './components/brain/CentralBrainGraph';
 import { CentralBrainQueryModal } from './components/brain/CentralBrainQueryModal';
 import { NepseTerminalView } from './components/terminal/NepseTerminalView';
+import { BrokerFloorSheetRadar } from './components/institutional/BrokerFloorSheetRadar';
+import { MacroStressTestModal } from './components/institutional/MacroStressTestModal';
+import { RegulatoryRadarModal } from './components/institutional/RegulatoryRadarModal';
+import { ExecutionSandboxModal } from './components/institutional/ExecutionSandboxModal';
 import {
   ReportData,
   DocumentFinding,
@@ -62,12 +66,20 @@ export default function App() {
   const [autoRotate, setAutoRotate] = useState(false);
   const [xrStereoMode, setXrStereoMode] = useState(false);
   const [visualTheme, setVisualTheme] = useState<'cyber' | 'himalayan'>('cyber');
+  const [volatilityHeatmapOverlay, setVolatilityHeatmapOverlay] = useState(false);
 
   // View Navigation
   const [activeView, setActiveView] = useState<'terminal' | 'xr' | 'brain' | 'agent' | 'report'>('terminal');
   const [showGuide, setShowGuide] = useState(false);
   const [brainQueryModalOpen, setBrainQueryModalOpen] = useState(false);
   const [selectedGraphEntityId, setSelectedGraphEntityId] = useState<string | null>(null);
+
+  // Institutional Suite Modals State
+  const [brokerRadarOpen, setBrokerRadarOpen] = useState(false);
+  const [macroStressModalOpen, setMacroStressModalOpen] = useState(false);
+  const [regulatoryRadarOpen, setRegulatoryRadarOpen] = useState(false);
+  const [executionSandboxOpen, setExecutionSandboxOpen] = useState(false);
+  const [institutionalTargetSymbol, setInstitutionalTargetSymbol] = useState<string>('NABIL');
 
   // Agent State
   const [activeTicker, setActiveTicker] = useState('NABIL');
@@ -397,6 +409,16 @@ export default function App() {
         snapshotsCatalog={snapshotsCatalog}
         onSelectSnapshot={selectSnapshot}
         isCurrentSession={isCurrentSession}
+        onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
+        onOpenStressTest={() => {
+          setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : 'NABIL');
+          setMacroStressModalOpen(true);
+        }}
+        onOpenRegulatoryRadar={() => setRegulatoryRadarOpen(true)}
+        onOpenExecutionSandbox={() => {
+          setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : 'NABIL');
+          setExecutionSandboxOpen(true);
+        }}
       />
 
       {/* 2. Main Interactive Viewport */}
@@ -433,6 +455,15 @@ export default function App() {
                 setActiveView('brain');
               }}
               onViewReport={handleViewReport}
+              onOpenExecutionSandbox={(sym) => {
+                setInstitutionalTargetSymbol(sym);
+                setExecutionSandboxOpen(true);
+              }}
+              onOpenStressTest={(sym) => {
+                setInstitutionalTargetSymbol(sym);
+                setMacroStressModalOpen(true);
+              }}
+              onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
             />
           )}
         </div>
@@ -456,6 +487,8 @@ export default function App() {
             cameraPreset={cameraPreset}
             autoRotate={autoRotate}
             xrStereoMode={xrStereoMode}
+            volatilityHeatmapOverlay={volatilityHeatmapOverlay}
+            onToggleVolatilityHeatmap={() => setVolatilityHeatmapOverlay((v) => !v)}
           />
 
           {/* Quick HUD Guide & Fullscreen Info Trigger */}
@@ -495,6 +528,8 @@ export default function App() {
             setXrStereoMode={setXrStereoMode}
             visualTheme={visualTheme}
             setVisualTheme={setVisualTheme}
+            volatilityHeatmapOverlay={volatilityHeatmapOverlay}
+            onToggleVolatilityHeatmap={() => setVolatilityHeatmapOverlay((v) => !v)}
           />
 
           {/* Selected Stock Detail Inspection Drawer */}
@@ -509,6 +544,19 @@ export default function App() {
                 setActiveView('brain');
               }}
               onViewReport={handleViewReport}
+              onSelectStock={(stk) => {
+                setSelectedStock(stk);
+                setActiveTicker(stk.symbol);
+              }}
+              onOpenExecutionSandbox={(sym) => {
+                setInstitutionalTargetSymbol(sym);
+                setExecutionSandboxOpen(true);
+              }}
+              onOpenStressTest={(sym) => {
+                setInstitutionalTargetSymbol(sym);
+                setMacroStressModalOpen(true);
+              }}
+              onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
             />
           )}
         </div>
@@ -638,6 +686,47 @@ export default function App() {
           }}
         />
       )}
+
+      {/* 1. Institutional Smart Money & Floor-Sheet Syndicate Radar Modal */}
+      <BrokerFloorSheetRadar
+        isOpen={brokerRadarOpen}
+        onClose={() => setBrokerRadarOpen(false)}
+        stocks={stocks}
+        onSelectStock={(sym) => {
+          handleSearchSelect(sym);
+          setBrokerRadarOpen(false);
+        }}
+      />
+
+      {/* 2. Multi-Asset Portfolio Risk Engine & Macro Stress-Tester Modal */}
+      <MacroStressTestModal
+        isOpen={macroStressModalOpen}
+        onClose={() => setMacroStressModalOpen(false)}
+        stocks={stocks}
+        initialSymbol={institutionalTargetSymbol}
+      />
+
+      {/* 3. Automated Regulatory & Governance Compliance Radar Modal */}
+      <RegulatoryRadarModal
+        isOpen={regulatoryRadarOpen}
+        onClose={() => setRegulatoryRadarOpen(false)}
+        stocks={stocks}
+        onSelectStock={(sym) => {
+          handleSearchSelect(sym);
+          setRegulatoryRadarOpen(false);
+        }}
+      />
+
+      {/* 4. Algorithmic Order Staging Sandbox Modal */}
+      <ExecutionSandboxModal
+        isOpen={executionSandboxOpen}
+        onClose={() => setExecutionSandboxOpen(false)}
+        stocks={stocks}
+        initialSymbol={institutionalTargetSymbol}
+        onSelectStock={(sym) => {
+          handleSearchSelect(sym);
+        }}
+      />
     </div>
   );
 }

@@ -173,14 +173,15 @@ export default function ReportTemplate({
             <span>Export JSON</span>
           </button>
 
-          {/* Export PDF Summary Button */}
+          {/* Download PDF Report Button */}
           <button 
             onClick={handleExportPDF}
             className="px-3.5 py-1.5 rounded-lg bg-[#0b5a4b] hover:bg-[#084539] text-white text-xs font-mono font-medium flex items-center gap-1.5 shadow-xs transition-all active:scale-95"
-            title="Download executive PDF summary"
+            title="Download formatted stock analysis as PDF document"
+            aria-label="Download PDF Report"
           >
             <FileDown className="w-3.5 h-3.5 text-white" />
-            <span>Export PDF Summary</span>
+            <span>Download PDF Report</span>
           </button>
 
           <button 
