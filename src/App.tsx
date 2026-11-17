@@ -18,6 +18,7 @@ import { BrokerFloorSheetRadar } from './components/institutional/BrokerFloorShe
 import { MacroStressTestModal } from './components/institutional/MacroStressTestModal';
 import { RegulatoryRadarModal } from './components/institutional/RegulatoryRadarModal';
 import { ExecutionSandboxModal } from './components/institutional/ExecutionSandboxModal';
+import { MarketAlertsModal } from './components/xr/MarketAlertsModal';
 import {
   ReportData,
   DocumentFinding,
@@ -25,6 +26,7 @@ import {
   synthesizeReportForStock,
   synthesizeReportForSymbol
 } from './services/reportSynthesisService';
+import { auth, syncWatchlistToCloud } from './lib/firebase';
 
 export type { ReportData, DocumentFinding, DeepInsight };
 
@@ -40,6 +42,7 @@ export default function App() {
     macroRegulatory,
     selectSnapshot,
     syncNow,
+    syncStatus,
     isLoading,
     errorMessage,
     isCurrentSession
@@ -62,10 +65,12 @@ export default function App() {
   const [selectedSector, setSelectedSector] = useState<string | null>(null);
   const [explodedView, setExplodedView] = useState(0);
   const [cameraPreset, setCameraPreset] = useState<'iso' | 'top' | 'eye' | 'drone'>('iso');
+  const [cameraPresetNonce, setCameraPresetNonce] = useState(0);
   const [autoRotate, setAutoRotate] = useState(false);
   const [xrStereoMode, setXrStereoMode] = useState(false);
   const [visualTheme, setVisualTheme] = useState<'cyber' | 'himalayan'>('cyber');
   const [volatilityHeatmapOverlay, setVolatilityHeatmapOverlay] = useState(false);
+  const [isXrFullscreen, setIsXrFullscreen] = useState(false);
 
   // View Navigation
   const [activeView, setActiveView] = useState<'terminal' | 'xr' | 'brain' | 'agent' | 'report'>('terminal');
@@ -75,10 +80,76 @@ export default function App() {
 
   // Institutional Suite Modals State
   const [brokerRadarOpen, setBrokerRadarOpen] = useState(false);
+  const [marketAlertsOpen, setMarketAlertsOpen] = useState(false);
   const [macroStressModalOpen, setMacroStressModalOpen] = useState(false);
   const [regulatoryRadarOpen, setRegulatoryRadarOpen] = useState(false);
   const [executionSandboxOpen, setExecutionSandboxOpen] = useState(false);
   const [institutionalTargetSymbol, setInstitutionalTargetSymbol] = useState<string>('NABIL');
+
+  const xrContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsXrFullscreen(Boolean(document.fullscreenElement));
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isXrFullscreen && !document.fullscreenElement) {
+        setIsXrFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isXrFullscreen]);
+
+  const toggleXrFullscreen = async () => {
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // ignore native fullscreen exit failure
+      }
+      setIsXrFullscreen(false);
+      return;
+    }
+
+    if (isXrFullscreen) {
+      setIsXrFullscreen(false);
+      return;
+    }
+
+    const target = xrContainerRef.current || document.documentElement;
+    if (target?.requestFullscreen) {
+      try {
+        await target.requestFullscreen();
+        setIsXrFullscreen(true);
+        return;
+      } catch {
+        // iFrame/sandbox may block native Fullscreen API; fall back cleanly to maximized theater mode
+      }
+    }
+    setIsXrFullscreen(true);
+  };
+
+  const marketAlertCount = useMemo(() => {
+    const surgeCount = stocks.filter((s) => Math.abs(s.changePercent) >= 2.5).length;
+    const noticeCount =
+      (macroRegulatory?.exchangeNotices?.length || 0) +
+      (macroRegulatory?.disclosures?.length || 0) +
+      (macroRegulatory?.nrbDocuments?.length || 0);
+    return surgeCount + Math.min(8, noticeCount);
+  }, [stocks, macroRegulatory]);
+
+  const lastUpdatedLabel = useMemo(() => {
+    const ts = syncStatus.lastLiveTickAt || syncStatus.lastSyncedAt;
+    if (!ts) return null;
+    const parsed = new Date(ts);
+    if (Number.isNaN(parsed.getTime())) return null;
+    return parsed.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
+  }, [syncStatus.lastLiveTickAt, syncStatus.lastSyncedAt]);
 
   // Persisted Selected Tickers Watchlist
   const [watchlistSymbols, setWatchlistSymbols] = useState<string[]>(() => {
@@ -101,6 +172,9 @@ export default function App() {
       localStorage.setItem('nepse_stonk_watchlist_v1', JSON.stringify(watchlistSymbols));
     } catch {
       // ignore localStorage write errors
+    }
+    if (auth.currentUser?.emailVerified) {
+      void syncWatchlistToCloud(watchlistSymbols);
     }
   }, [watchlistSymbols]);
 
@@ -270,7 +344,7 @@ export default function App() {
           ticker: sym,
           instruction: `Search for recent financial statements, quarterly reports (Q1, Q2, Q3, Q4), Nepal Stock Exchange announcements, and earnings disclosures for ${sym} (Nepal Stock Exchange NEPSE). Extract executive takeaways, conviction score, risks, and 4-quarter performance.`,
           origin: window.location.origin,
-          model: 'gemini-3.5-flash',
+          model: 'gemini-4-hydrogen',
         }),
         signal: controller.signal,
       });
@@ -428,6 +502,7 @@ export default function App() {
         macroRegulatory={macroRegulatory}
         onSyncData={syncNow}
         isSyncing={isLoading}
+        syncStatus={syncStatus}
         onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
         onOpenStressTest={() => {
           setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : stocks[0]?.symbol || 'NABIL');
@@ -500,9 +575,14 @@ export default function App() {
 
         {/* VIEW A: 3D XR BLOCKS SCENE */}
         <div
-          className={`absolute inset-0 transition-opacity duration-300 ${
-            activeView === 'xr' ? 'opacity-100 pointer-events-auto z-10' : 'opacity-0 pointer-events-none z-0'
-          }`}
+          ref={xrContainerRef}
+          className={`${
+            isXrFullscreen && activeView === 'xr'
+              ? 'fixed inset-0 z-40 bg-stone-950 opacity-100 pointer-events-auto'
+              : activeView === 'xr'
+              ? 'absolute inset-0 z-10 opacity-100 pointer-events-auto'
+              : 'absolute inset-0 z-0 opacity-0 pointer-events-none'
+          } transition-opacity duration-300`}
         >
           <NepseXrBlocksScene
             stocks={stocks}
@@ -515,17 +595,26 @@ export default function App() {
             onSelectStock={handleStockClick}
             marketSummary={marketSummary}
             cameraPreset={cameraPreset}
+            cameraPresetNonce={cameraPresetNonce}
             autoRotate={autoRotate}
             xrStereoMode={xrStereoMode}
             volatilityHeatmapOverlay={volatilityHeatmapOverlay}
             onToggleVolatilityHeatmap={() => setVolatilityHeatmapOverlay((v) => !v)}
+            onRefreshData={() => void syncNow()}
+            isRefreshing={isLoading || syncStatus.isSyncing}
+            lastUpdatedLabel={lastUpdatedLabel}
+            onOpenMarketAlerts={() => setMarketAlertsOpen(true)}
+            marketAlertCount={marketAlertCount}
+            isFullscreen={isXrFullscreen}
+            onToggleFullscreen={() => void toggleXrFullscreen()}
           />
 
           {/* Quick HUD Guide & Fullscreen Info Trigger */}
           <div className="absolute top-4 left-4 z-20 flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setShowGuide(true)}
-              className="px-3 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 text-stone-300 hover:text-white border border-stone-800 text-xs font-mono flex items-center gap-1.5 shadow-md backdrop-blur-sm transition-all"
+              className="px-3 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 text-stone-300 hover:text-white border border-stone-800 text-xs font-mono flex items-center gap-1.5 shadow-md backdrop-blur-sm transition-all cursor-pointer"
             >
               <Info className="w-3.5 h-3.5 text-sky-400" />
               <span>XR Guide</span>
@@ -552,6 +641,7 @@ export default function App() {
             setExplodedView={setExplodedView}
             cameraPreset={cameraPreset}
             setCameraPreset={setCameraPreset}
+            onTriggerCameraPreset={() => setCameraPresetNonce((n) => n + 1)}
             autoRotate={autoRotate}
             setAutoRotate={setAutoRotate}
             xrStereoMode={xrStereoMode}
@@ -724,6 +814,7 @@ export default function App() {
         isOpen={brokerRadarOpen}
         onClose={() => setBrokerRadarOpen(false)}
         stocks={stocks}
+        watchlistSymbols={watchlistSymbols}
         onSelectStock={(sym) => {
           handleSearchSelect(sym);
           setBrokerRadarOpen(false);
@@ -758,6 +849,21 @@ export default function App() {
         onSelectStock={(sym) => {
           handleSearchSelect(sym);
         }}
+      />
+
+      {/* 5. Live Market Alerts Modal (Quick Action Menu) */}
+      <MarketAlertsModal
+        isOpen={marketAlertsOpen}
+        onClose={() => setMarketAlertsOpen(false)}
+        stocks={stocks}
+        macroRegulatory={macroRegulatory}
+        onSelectStock={(stk) => {
+          setSelectedStock(stk);
+          setActiveTicker(stk.symbol);
+        }}
+        onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
+        onRefreshData={() => void syncNow()}
+        isRefreshing={isLoading || syncStatus.isSyncing}
       />
     </div>
   );

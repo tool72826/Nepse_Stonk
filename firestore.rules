@@ -1,0 +1,180 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Relational Master Gate ---
+    function hasWorkspaceMasterGate(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'activeWatchlistName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'activeWatchlistName', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.activeWatchlistName is string
+        && data.activeWatchlistName.size() >= 1
+        && data.activeWatchlistName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserWatchlist(data, userId) {
+      return data.keys().hasAll(['ownerId', 'workspaceId', 'name', 'symbols', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'workspaceId', 'name', 'symbols', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.workspaceId is string
+        && isValidId(data.workspaceId)
+        && data.workspaceId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 64
+        && data.symbols is list
+        && data.symbols.size() <= 100
+        && (data.symbols.size() == 0 || (data.symbols[0] is string && data.symbols[0].size() >= 1 && data.symbols[0].size() <= 16))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDematPaperState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'workspaceId', 'cashBalance', 'holdingsCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'workspaceId', 'cashBalance', 'holdingsCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.workspaceId is string
+        && isValidId(data.workspaceId)
+        && data.workspaceId == userId
+        && (data.cashBalance is int || data.cashBalance is float)
+        && data.cashBalance >= 0
+        && data.cashBalance <= 1000000000
+        && data.holdingsCount is int
+        && data.holdingsCount >= 0
+        && data.holdingsCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules: UserWorkspace ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming())
+        && request.auth.uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserWorkspace(incoming())
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activeWatchlistName', 'updatedAt']);
+      allow delete: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && existing().ownerId == request.auth.uid;
+
+      // --- Subcollection: Watchlists ---
+      match /watchlists/{watchlistId} {
+        allow get: if isValidId(userId) && isValidId(watchlistId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(watchlistId)
+          && isValidUserWatchlist(incoming(), userId)
+          && request.auth.uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(watchlistId)
+          && isValidUserWatchlist(incoming(), userId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbols', 'updatedAt'])
+          && hasWorkspaceMasterGate(userId);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(watchlistId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // --- Subcollection: Simulated DEMAT Sandbox ---
+      match /sandbox/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(accountId)
+          && isValidDematPaperState(incoming(), userId)
+          && request.auth.uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(accountId)
+          && isValidDematPaperState(incoming(), userId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['cashBalance', 'holdingsCount', 'updatedAt'])
+          && hasWorkspaceMasterGate(userId);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(accountId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

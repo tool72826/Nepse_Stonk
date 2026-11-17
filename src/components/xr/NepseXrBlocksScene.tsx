@@ -11,7 +11,15 @@ import {
   computeUniverseVolatility,
   VOLATILITY_HEATMAP_LEGEND
 } from '../../utils/volatilityCalculator';
-import { Flame, ShieldAlert, Activity, Eye, Check } from 'lucide-react';
+import {
+  Flame,
+  ShieldAlert,
+  Eye,
+  RefreshCw,
+  Bell,
+  Maximize2,
+  Minimize2
+} from 'lucide-react';
 
 interface SceneProps {
   stocks: NepseStock[];
@@ -24,10 +32,18 @@ interface SceneProps {
   onSelectStock: (stock: NepseStock | null) => void;
   marketSummary: MarketSummary;
   cameraPreset: 'iso' | 'top' | 'eye' | 'drone';
+  cameraPresetNonce?: number;
   autoRotate: boolean;
   xrStereoMode: boolean;
   volatilityHeatmapOverlay?: boolean;
   onToggleVolatilityHeatmap?: () => void;
+  onRefreshData?: () => void;
+  isRefreshing?: boolean;
+  lastUpdatedLabel?: string | null;
+  onOpenMarketAlerts?: () => void;
+  marketAlertCount?: number;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 export const NepseXrBlocksScene: React.FC<SceneProps> = ({
@@ -41,10 +57,18 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
   onSelectStock,
   marketSummary,
   cameraPreset,
+  cameraPresetNonce = 0,
   autoRotate,
   xrStereoMode,
   volatilityHeatmapOverlay = false,
   onToggleVolatilityHeatmap,
+  onRefreshData,
+  isRefreshing = false,
+  lastUpdatedLabel = null,
+  onOpenMarketAlerts,
+  marketAlertCount = 0,
+  isFullscreen = false,
+  onToggleFullscreen,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
@@ -66,6 +90,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     onSelectStock,
     marketSummary,
     cameraPreset,
+    cameraPresetNonce,
     autoRotate,
     xrStereoMode,
     volatilityHeatmapOverlay,
@@ -83,6 +108,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
       onSelectStock,
       marketSummary,
       cameraPreset,
+      cameraPresetNonce,
       autoRotate,
       xrStereoMode,
       volatilityHeatmapOverlay,
@@ -98,6 +124,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     onSelectStock,
     marketSummary,
     cameraPreset,
+    cameraPresetNonce,
     autoRotate,
     xrStereoMode,
     volatilityHeatmapOverlay,
@@ -168,8 +195,9 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
 
     // 3. Scene & RoomEnvironment
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(visualTheme === 'himalayan' ? '#0b111e' : '#040711');
-    scene.fog = new THREE.FogExp2(visualTheme === 'himalayan' ? '#0b111e' : '#040711', 0.015);
+    const initialBg = visualTheme === 'himalayan' ? '#13233b' : '#040711';
+    scene.background = new THREE.Color(initialBg);
+    scene.fog = new THREE.FogExp2(initialBg, visualTheme === 'himalayan' ? 0.011 : 0.015);
 
     try {
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -278,10 +306,11 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     monolithGroup.add(ringUpper);
 
     // Part 4: Cylindrical Holographic Screen with Live NEPSE Index Texture
-    const monolithTex = createNepseMonolithTexture(marketSummary.nepseIndex, marketSummary.nepseChangePercent);
+    let monolithTex = createNepseMonolithTexture(marketSummary.nepseIndex, marketSummary.nepseChangePercent);
+    const screenMat = new THREE.MeshBasicMaterial({ map: monolithTex, transparent: true, opacity: 0.95 });
     const screenMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(4.28, 4.28, 1.8, 32, 1, true),
-      new THREE.MeshBasicMaterial({ map: monolithTex, transparent: true, opacity: 0.95 })
+      screenMat
     );
     screenMesh.position.y = 2.0;
     monolithGroup.add(screenMesh);
@@ -305,12 +334,13 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
 
     scene.add(monolithGroup);
 
-    // 9. Stock Blocks Setup
+    // 9. Stock Blocks Setup (supports async hydration + live SSE updates)
     interface StockMeshItem {
       group: THREE.Group;
       stock: NepseStock;
       mainMesh: THREE.Mesh;
       capMesh: THREE.Mesh;
+      capMat: THREE.MeshBasicMaterial;
       glowOutline: THREE.LineSegments;
       contactShadow: THREE.Mesh;
       targetPos: THREE.Vector3;
@@ -326,26 +356,60 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
 
     const stockItems = new Map<string, StockMeshItem>();
     const raycastableMeshes: THREE.Object3D[] = [];
+    const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 
-    const initLayout = calculateLayout(stocks, layoutMode, metricMode, explodedView);
+    // Shared geometries across all stock blocks to avoid GPU buffer exhaustion
+    const sharedBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const sharedCapGeo = new THREE.PlaneGeometry(1, 1);
+    const sharedEdgeGeo = new THREE.EdgesGeometry(sharedBoxGeo);
+    const sharedShadowGeo = new THREE.PlaneGeometry(1, 1);
+    const sharedShadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTexture,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
 
-    stocks.forEach((stock) => {
-      const transform = initLayout.get(stock.symbol) || {
-        position: [0, 1.5, 0],
-        size: [2.8, 3.0, 2.8],
-        color: '#10b981',
-      };
-
-      const group = new THREE.Group();
-      group.name = `STOCK_${stock.symbol}`;
-      group.position.set(transform.position[0], transform.position[1], transform.position[2]);
-      (group as any).stockData = stock;
-
+    const ensureStockMesh = (stock: NepseStock, transform: BlockTransform) => {
+      const existing = stockItems.get(stock.symbol);
       const isPositive = stock.changePercent >= 0;
       const defaultBodyColor = isPositive ? 0x064e3b : 0x4c0519;
       const defaultEdgeColor = isPositive ? 0x34d399 : 0xfb7185;
       const defaultEmissive = isPositive ? 0x047857 : 0x9f1239;
       const defaultEmissiveIntensity = 0.08;
+
+      if (existing) {
+        const priceChanged =
+          existing.stock.ltp !== stock.ltp || existing.stock.changePercent !== stock.changePercent;
+        existing.stock = stock;
+        (existing.group as any).stockData = stock;
+        (existing.mainMesh as any).stockData = stock;
+        (existing.capMesh as any).stockData = stock;
+        existing.defaultBodyColor = defaultBodyColor;
+        existing.defaultEdgeColor = defaultEdgeColor;
+        existing.defaultEmissive = defaultEmissive;
+        existing.targetPos.set(...transform.position);
+        existing.targetScale.set(...transform.size);
+
+        if (!propsRef.current.volatilityHeatmapOverlay) {
+          const matchesSector = !propsRef.current.selectedSector || stock.sector === propsRef.current.selectedSector;
+          existing.bodyMat.color.setHex(matchesSector ? defaultBodyColor : 0x1e293b);
+          existing.bodyMat.emissive.setHex(matchesSector ? defaultEmissive : 0x0f172a);
+          existing.bodyMat.emissiveIntensity = matchesSector ? defaultEmissiveIntensity : 0.02;
+          existing.edgeMat.color.setHex(matchesSector ? defaultEdgeColor : 0x334155);
+        }
+
+        if (priceChanged) {
+          existing.capMat.map = createStockBlockTexture(stock, maxAnisotropy);
+          existing.capMat.needsUpdate = true;
+        }
+        return;
+      }
+
+      const group = new THREE.Group();
+      group.name = `STOCK_${stock.symbol}`;
+      group.position.set(transform.position[0], transform.position[1], transform.position[2]);
+      (group as any).stockData = stock;
 
       const isVolActive = propsRef.current.volatilityHeatmapOverlay;
       const volData = computeStock30DayVolatility(stock);
@@ -360,48 +424,29 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
 
       const edgeMat = new THREE.LineBasicMaterial({
         color: isVolActive ? volData.wireframeColorNum : defaultEdgeColor,
-        linewidth: 2,
       });
 
-      // Part 1: Main Extruded Block Body
-      // We use BoxGeometry with 1x1x1 and scale dynamically
-      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const mainMesh = new THREE.Mesh(boxGeo, bodyMat);
-      mainMesh.castShadow = !isSoftwareGl;
-      mainMesh.receiveShadow = !isSoftwareGl;
+      const mainMesh = new THREE.Mesh(sharedBoxGeo, bodyMat);
       (mainMesh as any).stockData = stock;
       group.add(mainMesh);
       raycastableMeshes.push(mainMesh);
 
-      // Part 2: Top Surface Cap with Sharp Canvas Texture
-      const topTex = createStockBlockTexture(stock, renderer.capabilities.getMaxAnisotropy());
+      const topTex = createStockBlockTexture(stock, maxAnisotropy);
       const capMat = new THREE.MeshBasicMaterial({ map: topTex });
-      const capGeo = new THREE.PlaneGeometry(1, 1);
-      const capMesh = new THREE.Mesh(capGeo, capMat);
+      const capMesh = new THREE.Mesh(sharedCapGeo, capMat);
       capMesh.rotation.x = -Math.PI / 2;
-      capMesh.position.y = 0.505; // Slightly above top box face to prevent z-fighting
+      capMesh.position.y = 0.505;
       (capMesh as any).stockData = stock;
       group.add(capMesh);
 
-      // Part 3: Glowing Wireframe Edge Highlights
-      const edgeGeo = new THREE.EdgesGeometry(boxGeo);
-      const glowOutline = new THREE.LineSegments(edgeGeo, edgeMat);
+      const glowOutline = new THREE.LineSegments(sharedEdgeGeo, edgeMat);
       group.add(glowOutline);
 
-      // Part 4: Soft Contact Shadow grounded at y=0.01
-      const shadowPlaneGeo = new THREE.PlaneGeometry(1, 1);
-      const shadowMat = new THREE.MeshBasicMaterial({
-        map: shadowTexture,
-        transparent: true,
-        opacity: 0.5,
-        depthWrite: false,
-      });
-      const contactShadow = new THREE.Mesh(shadowPlaneGeo, shadowMat);
+      const contactShadow = new THREE.Mesh(sharedShadowGeo, sharedShadowMat);
       contactShadow.rotation.x = -Math.PI / 2;
-      contactShadow.position.y = -transform.position[1] + 0.02; // Aligns flush with the floor
+      contactShadow.position.y = -transform.position[1] + 0.02;
       group.add(contactShadow);
 
-      // Initial scaling
       group.scale.set(transform.size[0], transform.size[1], transform.size[2]);
       contactShadow.scale.set(1.4, 1.4, 1.4);
 
@@ -412,6 +457,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
         stock,
         mainMesh,
         capMesh,
+        capMat,
         glowOutline,
         contactShadow,
         targetPos: new THREE.Vector3(...transform.position),
@@ -424,6 +470,16 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
         defaultEmissive,
         defaultEmissiveIntensity,
       });
+    };
+
+    const initLayout = calculateLayout(stocks, layoutMode, metricMode, explodedView);
+    stocks.forEach((stock) => {
+      const transform = initLayout.get(stock.symbol) || {
+        position: [0, 1.5, 0] as [number, number, number],
+        size: [2.7, 3.0, 2.7] as [number, number, number],
+        color: '#10b981',
+      };
+      ensureStockMesh(stock, transform);
     });
 
     // 10. Smooth Orbit & Camera State Variables
@@ -538,62 +594,89 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     dom.addEventListener('wheel', onWheel, { passive: false });
     dom.addEventListener('click', onClick);
 
-    // 13. Window Resize Handler
+    // 13. Window & Container Resize Handler
     const onResize = () => {
       if (!container) return;
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
+      if (w <= 0 || h <= 0) return;
       renderer.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
 
-      cameraLeft.aspect = (w / 2) / h;
+      cameraLeft.aspect = Math.max(0.1, (w / 2) / h);
       cameraLeft.updateProjectionMatrix();
-      cameraRight.aspect = (w / 2) / h;
+      cameraRight.aspect = Math.max(0.1, (w / 2) / h);
       cameraRight.updateProjectionMatrix();
     };
     window.addEventListener('resize', onResize);
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => onResize());
+      resizeObserver.observe(container);
+    }
 
-    // 14. Main Animation Loop with Software-WebGL Pacing (Directive 200-223)
+    // 14. Main Animation Loop (crash-safe rAF with adaptive software-GL throttling)
     let frameId = 0;
-    let clock = new THREE.Clock();
+    let isDisposed = false;
+    const clock = new THREE.Clock();
     let prevTheme = visualTheme;
     let prevPreset = cameraPreset;
+    let prevPresetNonce = cameraPresetNonce;
     let prevLayout = layoutMode;
     let prevMetric = metricMode;
     let prevExploded = explodedView;
     let prevSector = selectedSector;
     let prevSelectedSymbol = selectedStock ? selectedStock.symbol : null;
     let prevVolatilityOverlay = !!volatilityHeatmapOverlay;
+    let prevStocksRef: NepseStock[] = stocks;
+    let prevNepseIndex = marketSummary.nepseIndex;
+    let prevNepseChangePct = marketSummary.nepseChangePercent;
+    let lastSoftwareRenderMs = 0;
 
-    function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
-        }
-      };
-      frameId = window.setTimeout(poll, 5);
-    }
+    const applyThemeAtmosphere = (theme: 'cyber' | 'himalayan' | 'slate') => {
+      const isHim = theme === 'himalayan';
+      const bgColor = isHim ? '#13233b' : '#040711';
+      scene.background = new THREE.Color(bgColor);
+      scene.fog = new THREE.FogExp2(bgColor, isHim ? 0.011 : 0.015);
+      hemiLight.color.setHex(isHim ? 0xf0f9ff : 0xe0f2fe);
+      hemiLight.groundColor.setHex(isHim ? 0x1e293b : 0x0f172a);
+      hemiLight.intensity = isHim ? 1.35 : 0.85;
+      rimLight.color.setHex(isHim ? 0x7dd3fc : 0x38bdf8);
+      rimLight.intensity = isHim ? 3.2 : 2.5;
+    };
 
     const tick = () => {
+      if (isDisposed) return;
+
+      const nowMs = performance.now();
+      if (isSoftwareGl && nowMs - lastSoftwareRenderMs < 48) {
+        frameId = requestAnimationFrame(tick);
+        return;
+      }
+      lastSoftwareRenderMs = nowMs;
+
       const delta = Math.min(clock.getDelta(), 0.1);
       const props = propsRef.current;
 
       // Handle Theme Updates
       if (prevTheme !== props.visualTheme) {
         prevTheme = props.visualTheme;
-        const bgColor = props.visualTheme === 'himalayan' ? '#0b111e' : '#040711';
-        scene.background = new THREE.Color(bgColor);
-        if (scene.fog) {
-          (scene.fog as THREE.FogExp2).color.set(bgColor);
-        }
+        applyThemeAtmosphere(props.visualTheme);
+      }
+
+      // Handle live NEPSE Monolith index texture updates
+      if (
+        prevNepseIndex !== props.marketSummary.nepseIndex ||
+        prevNepseChangePct !== props.marketSummary.nepseChangePercent
+      ) {
+        prevNepseIndex = props.marketSummary.nepseIndex;
+        prevNepseChangePct = props.marketSummary.nepseChangePercent;
+        const nextTex = createNepseMonolithTexture(prevNepseIndex, prevNepseChangePct);
+        screenMat.map = nextTex;
+        screenMat.needsUpdate = true;
+        monolithTex.dispose();
+        monolithTex = nextTex;
       }
 
       // Handle Volatility Heatmap Overlay Toggle
@@ -607,19 +690,20 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
             item.bodyMat.emissiveIntensity = vol.emissiveIntensity;
             item.edgeMat.color.setHex(vol.wireframeColorNum);
           } else {
-            item.bodyMat.color.setHex(item.defaultBodyColor);
-            item.bodyMat.emissive.setHex(item.defaultEmissive);
-            item.bodyMat.emissiveIntensity = item.defaultEmissiveIntensity;
-            item.edgeMat.color.setHex(item.defaultEdgeColor);
+            const matchesSector = !props.selectedSector || item.stock.sector === props.selectedSector;
+            item.bodyMat.color.setHex(matchesSector ? item.defaultBodyColor : 0x1e293b);
+            item.bodyMat.emissive.setHex(matchesSector ? item.defaultEmissive : 0x0f172a);
+            item.bodyMat.emissiveIntensity = matchesSector ? item.defaultEmissiveIntensity : 0.02;
+            item.edgeMat.color.setHex(matchesSector ? item.defaultEdgeColor : 0x334155);
           }
         });
       }
 
-      // Handle Camera Preset Changes
-      if (prevPreset !== props.cameraPreset) {
+      // Handle Camera Preset Changes (also triggers when re-clicking active preset via nonce)
+      if (prevPreset !== props.cameraPreset || prevPresetNonce !== props.cameraPresetNonce) {
         prevPreset = props.cameraPreset;
+        prevPresetNonce = props.cameraPresetNonce;
         updateCameraPreset(props.cameraPreset);
-        spatialAudio.playTransition();
       }
 
       // Handle Selected Stock Changes
@@ -635,17 +719,22 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
           }
         } else {
           targetLookAt.set(0, 2, 0);
+          radius = 52;
         }
       }
 
-      // Recompute transforms if layout, metric, exploded, or sector filter changed
+      // Recompute transforms & hydrate/update meshes when stocks, layout, metric, exploded, or sector changed
+      const stocksUpdated = prevStocksRef !== props.stocks;
+      const sectorChanged = prevSector !== props.selectedSector;
       const layoutChanged =
+        stocksUpdated ||
         prevLayout !== props.layoutMode ||
         prevMetric !== props.metricMode ||
         prevExploded !== props.explodedView ||
-        prevSector !== props.selectedSector;
+        sectorChanged;
 
       if (layoutChanged) {
+        prevStocksRef = props.stocks;
         prevLayout = props.layoutMode;
         prevMetric = props.metricMode;
         prevExploded = props.explodedView;
@@ -658,13 +747,35 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
           props.explodedView
         );
 
-        stockItems.forEach((item, sym) => {
-          const trans = newTransforms.get(sym);
-          if (trans) {
-            item.targetPos.set(...trans.position);
-            item.targetScale.set(...trans.size);
+        let sectorSumX = 0;
+        let sectorSumZ = 0;
+        let sectorCount = 0;
+
+        props.stocks.forEach((st) => {
+          const trans = newTransforms.get(st.symbol) || {
+            position: [0, 1.5, 0] as [number, number, number],
+            size: [2.7, 3.0, 2.7] as [number, number, number],
+            color: '#10b981',
+          };
+          ensureStockMesh(st, trans);
+
+          if (props.selectedSector && st.sector === props.selectedSector) {
+            sectorSumX += trans.position[0];
+            sectorSumZ += trans.position[2];
+            sectorCount++;
           }
         });
+
+        // Spotlight selected sector cluster cleanly when user filters by sector
+        if (sectorChanged && !props.selectedStock) {
+          if (props.selectedSector && sectorCount > 0) {
+            targetLookAt.set(sectorSumX / sectorCount, 2.5, sectorSumZ / sectorCount);
+            radius = 36;
+          } else if (!props.selectedSector) {
+            targetLookAt.set(0, 2, 0);
+            radius = 52;
+          }
+        }
       }
 
       // Auto-rotation in drone or idle mode
@@ -755,53 +866,47 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
       });
 
       // Rendering: Standard or Stereoscopic XR
-      if (props.xrStereoMode) {
-        // Dual-viewport Stereoscopic 3D
-        const w = renderer.domElement.clientWidth;
-        const h = renderer.domElement.clientHeight;
-        const halfW = Math.floor(w / 2);
+      const renderW = renderer.domElement.clientWidth || container.clientWidth;
+      const renderH = renderer.domElement.clientHeight || container.clientHeight;
+      if (renderW > 0 && renderH > 0) {
+        if (props.xrStereoMode) {
+          const halfW = Math.floor(renderW / 2);
+          const eyeSep = 0.8;
+          const rightVec = new THREE.Vector3();
+          camera.getWorldDirection(rightVec);
+          rightVec.cross(camera.up).normalize().multiplyScalar(eyeSep);
 
-        // Compute eye offsets
-        const eyeSep = 0.8;
-        const rightVec = new THREE.Vector3();
-        camera.getWorldDirection(rightVec);
-        rightVec.cross(camera.up).normalize().multiplyScalar(eyeSep);
+          cameraLeft.position.copy(camera.position).sub(rightVec);
+          cameraLeft.lookAt(currentLookAt);
+          renderer.setViewport(0, 0, halfW, renderH);
+          renderer.setScissor(0, 0, halfW, renderH);
+          renderer.setScissorTest(true);
+          renderer.render(scene, cameraLeft);
 
-        // Left Eye
-        cameraLeft.position.copy(camera.position).sub(rightVec);
-        cameraLeft.lookAt(currentLookAt);
-        renderer.setViewport(0, 0, halfW, h);
-        renderer.setScissor(0, 0, halfW, h);
-        renderer.setScissorTest(true);
-        renderer.render(scene, cameraLeft);
+          cameraRight.position.copy(camera.position).add(rightVec);
+          cameraRight.lookAt(currentLookAt);
+          renderer.setViewport(halfW, 0, halfW, renderH);
+          renderer.setScissor(halfW, 0, halfW, renderH);
+          renderer.setScissorTest(true);
+          renderer.render(scene, cameraRight);
 
-        // Right Eye
-        cameraRight.position.copy(camera.position).add(rightVec);
-        cameraRight.lookAt(currentLookAt);
-        renderer.setViewport(halfW, 0, halfW, h);
-        renderer.setScissor(halfW, 0, halfW, h);
-        renderer.setScissorTest(true);
-        renderer.render(scene, cameraRight);
-
-        renderer.setScissorTest(false);
-      } else {
-        renderer.setViewport(0, 0, renderer.domElement.clientWidth, renderer.domElement.clientHeight);
-        renderer.render(scene, camera);
+          renderer.setScissorTest(false);
+        } else {
+          renderer.setViewport(0, 0, renderW, renderH);
+          renderer.render(scene, camera);
+        }
       }
 
-      if (isSoftwareGl) {
-        afterDraw(tick);
-      } else {
-        frameId = requestAnimationFrame(tick);
-      }
+      frameId = requestAnimationFrame(tick);
     };
 
-    tick();
+    frameId = requestAnimationFrame(tick);
 
     return () => {
+      isDisposed = true;
       cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
 
+      if (resizeObserver) resizeObserver.disconnect();
       canvas.removeEventListener('webglcontextlost', handleContextLost);
       dom.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
@@ -810,7 +915,17 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
       dom.removeEventListener('click', onClick);
       window.removeEventListener('resize', onResize);
 
-      // Disposal
+      // Clean shared geometry & material disposal
+      sharedBoxGeo.dispose();
+      sharedCapGeo.dispose();
+      sharedEdgeGeo.dispose();
+      sharedShadowGeo.dispose();
+      sharedShadowMat.dispose();
+      stockItems.forEach((item) => {
+        item.bodyMat.dispose();
+        item.capMat.dispose();
+        item.edgeMat.dispose();
+      });
       renderer.dispose();
       floorGeo.dispose();
       floorMat.dispose();
@@ -820,43 +935,47 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
     };
   }, []); // Run once on mount
 
-  if (webglError) {
-    return (
-      <NepseSpatialFloor2D
-        stocks={stocks}
-        selectedSector={selectedSector}
-        layoutMode={layoutMode}
-        metricMode={metricMode}
-        selectedStock={selectedStock}
-        onSelectStock={onSelectStock}
-        marketSummary={marketSummary}
-        explodedView={explodedView}
-      />
-    );
-  }
-
   const activeTargetStock = hoveredStockData || selectedStock;
   const activeStockVol = activeTargetStock ? computeStock30DayVolatility(activeTargetStock) : null;
 
   return (
     <div className="absolute inset-0 w-full h-full overflow-hidden select-none">
-      {/* 3D WebGL Canvas */}
-      <div
-        ref={mountRef}
-        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
-      />
+      {webglError ? (
+        <NepseSpatialFloor2D
+          stocks={stocks}
+          selectedSector={selectedSector}
+          layoutMode={layoutMode}
+          metricMode={metricMode}
+          selectedStock={selectedStock}
+          onSelectStock={onSelectStock}
+          marketSummary={marketSummary}
+          explodedView={explodedView}
+          cameraPreset={cameraPreset}
+          autoRotate={autoRotate}
+          xrStereoMode={xrStereoMode}
+          visualTheme={visualTheme}
+          volatilityHeatmapOverlay={volatilityHeatmapOverlay}
+        />
+      ) : (
+        /* 3D WebGL Canvas */
+        <div
+          ref={mountRef}
+          className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+        />
+      )}
 
-      {/* Floating 3D Volatility Heatmap In-Scene HUD */}
-      <div className="absolute top-18 right-5 z-20 flex flex-col items-end gap-2.5 pointer-events-none">
+      {/* Floating 3D Volatility Heatmap In-Scene HUD (Top-Right) */}
+      <div className="absolute top-4 right-5 z-20 flex flex-col items-end gap-2.5 pointer-events-none">
         {/* Toggle Button & High-Risk Counter */}
         <div className="flex items-center gap-2 pointer-events-auto">
           {onToggleVolatilityHeatmap && (
             <button
+              type="button"
               onClick={() => {
                 onToggleVolatilityHeatmap();
                 spatialAudio.playTick();
               }}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-medium flex items-center gap-2 shadow-lg backdrop-blur-md transition-all active:scale-95 ${
+              className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-medium flex items-center gap-2 shadow-lg backdrop-blur-md transition-all active:scale-95 cursor-pointer ${
                 volatilityHeatmapOverlay
                   ? 'bg-rose-500/20 text-rose-300 border-rose-500/50 shadow-rose-950/30 ring-1 ring-rose-500/40'
                   : 'bg-stone-900/80 hover:bg-stone-850 text-stone-300 hover:text-white border-stone-800'
@@ -878,10 +997,9 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
           )}
         </div>
 
-        {/* Volatility Heatmap Legend & Aggregate Metrics (Visible when overlay is active) */}
+        {/* Volatility Heatmap Legend & Aggregate Metrics (offset cleanly when right-side Quick Action rail is present) */}
         {volatilityHeatmapOverlay && (
-          <div className="p-3 rounded-xl bg-stone-950/90 border border-stone-800/90 shadow-2xl backdrop-blur-md text-xs font-mono w-72 pointer-events-auto animate-in fade-in slide-in-from-top-2 duration-200">
-            {/* Header with Risk summary */}
+          <div className="p-3 rounded-xl bg-stone-950/90 border border-stone-800/90 shadow-2xl backdrop-blur-md text-xs font-mono w-72 pointer-events-auto animate-in fade-in slide-in-from-top-2 duration-200 sm:mr-48">
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-800 text-[11px]">
               <span className="text-stone-400 flex items-center gap-1.5">
                 <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
@@ -892,7 +1010,6 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
               </span>
             </div>
 
-            {/* 4-Tier Risk Legend */}
             <div className="grid grid-cols-2 gap-1.5 mb-2.5">
               {VOLATILITY_HEATMAP_LEGEND.map((tier) => (
                 <div
@@ -911,7 +1028,6 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
               ))}
             </div>
 
-            {/* High Risk Asset Count Banner */}
             <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-[11px]">
               <span className="text-rose-300 text-[10px]">High/Extreme Risk Assets:</span>
               <span className="font-bold text-rose-400 tabular-nums">
@@ -923,7 +1039,7 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
 
         {/* Live Hover/Select 30D Volatility Card */}
         {activeTargetStock && activeStockVol && (
-          <div className="p-3 rounded-xl bg-stone-950/90 border border-stone-800/90 shadow-2xl backdrop-blur-md text-xs font-mono w-72 pointer-events-auto">
+          <div className="p-3 rounded-xl bg-stone-950/90 border border-stone-800/90 shadow-2xl backdrop-blur-md text-xs font-mono w-72 pointer-events-auto sm:mr-48">
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-800">
               <div className="flex items-center gap-2">
                 <span className="font-bold text-sm text-white">{activeTargetStock.symbol}</span>
@@ -962,11 +1078,12 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
             <div className="text-[10px] text-stone-400 flex items-center justify-between">
               <span>52W: रू {activeTargetStock.low52w} - {activeTargetStock.high52w}</span>
               <button
+                type="button"
                 onClick={() => {
                   onSelectStock(activeTargetStock);
                   spatialAudio.playSelect(activeTargetStock.changePercent >= 0);
                 }}
-                className="text-sky-400 hover:text-sky-300 flex items-center gap-1 hover:underline"
+                className="text-sky-400 hover:text-sky-300 flex items-center gap-1 hover:underline cursor-pointer"
               >
                 <Eye className="w-3 h-3" />
                 <span>Inspect</span>
@@ -975,6 +1092,78 @@ export const NepseXrBlocksScene: React.FC<SceneProps> = ({
           </div>
         )}
       </div>
+
+      {/* Persistent Floating Quick Action Menu (Docked Right Side of View) */}
+      <aside
+        aria-label="Quick Action Menu"
+        className="absolute right-5 top-1/2 -translate-y-1/2 z-30 pointer-events-auto flex flex-col gap-1.5 w-44 p-2 rounded-2xl bg-stone-950/92 border border-stone-800/90 shadow-2xl backdrop-blur-md"
+      >
+        <div className="px-2 py-1 border-b border-stone-800/80 flex items-center justify-between">
+          <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-stone-400">
+            Quick Action
+          </span>
+          {lastUpdatedLabel && (
+            <span className="text-[9px] font-mono text-emerald-400 tabular-nums">
+              {lastUpdatedLabel}
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onRefreshData) onRefreshData();
+            spatialAudio.playTick();
+          }}
+          disabled={isRefreshing}
+          className="w-full px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-stone-800 hover:border-sky-500/40 text-left text-xs font-mono text-stone-200 hover:text-white flex items-center gap-2 transition-all active:scale-95 disabled:opacity-60 cursor-pointer"
+          title="Refresh live NEPSE market data, quotes, and floorsheet"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 text-sky-400 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`} />
+          <span className="truncate">{isRefreshing ? 'Syncing...' : 'Refresh Data'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenMarketAlerts) onOpenMarketAlerts();
+            spatialAudio.playTick();
+          }}
+          className="w-full px-2.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 border border-stone-800 hover:border-amber-500/40 text-left text-xs font-mono text-stone-200 hover:text-white flex items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
+          title="View live volatility surges, block trades & regulatory alerts"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Bell className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">Market Alerts</span>
+          </span>
+          {marketAlertCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold tabular-nums shrink-0">
+              {marketAlertCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onToggleFullscreen) onToggleFullscreen();
+            spatialAudio.playTransition();
+          }}
+          className={`w-full px-2.5 py-2 rounded-xl border text-left text-xs font-mono flex items-center gap-2 transition-all active:scale-95 cursor-pointer ${
+            isFullscreen
+              ? 'bg-sky-500/20 border-sky-500/50 text-sky-200 font-semibold'
+              : 'bg-stone-900/90 hover:bg-stone-800 border-stone-800 hover:border-emerald-500/40 text-stone-200 hover:text-white'
+          }`}
+          title="Toggle Fullscreen Mode for the Spatial Market View"
+        >
+          {isFullscreen ? (
+            <Minimize2 className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+          ) : (
+            <Maximize2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          )}
+          <span className="truncate">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Mode'}</span>
+        </button>
+      </aside>
     </div>
   );
 };

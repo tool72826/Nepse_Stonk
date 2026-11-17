@@ -1,4 +1,5 @@
 import "dotenv/config";
+import http from "http";
 import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
@@ -10,6 +11,7 @@ import { createInteraction as createInteractionPerseus, streamInteraction as str
 import { MarketSnapshotEngine } from "./server/services/marketSnapshotEngine.ts";
 import { DataValidationEngine } from "./server/services/dataValidationEngine.ts";
 import { nepseRealDataService } from "./server/services/nepseRealDataService.ts";
+import { marketStreamService } from "./server/marketStream.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
   let files: Array<{type: string, content: string, target: string}> = [];
@@ -58,12 +60,12 @@ async function startServer() {
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
           headers: {
-            'x-goog-api-client': 'applet-nepse-stonk/1.0.0'
+            'User-Agent': 'aistudio-build'
           }
         }
       });
       const interaction = await ai.interactions.create({
-        model: 'gemini-3.1-flash-tts-preview',
+        model: 'gemini-3.8-flash-tts',
         input: text,
         response_modalities: ['audio'],
         generation_config: {
@@ -140,58 +142,58 @@ async function startServer() {
       }
 
       if (!process.env.GEMINI_API_KEY) {
-        const snapshot = await MarketSnapshotEngine.getCurrentSnapshot();
-        const fsPayload = await nepseRealDataService.getFloorsheetPayload({
-          symbol: sourceTicker || undefined,
-          limit: 400
-        });
-        const topStocks = [...snapshot.stocks].sort((a, b) => b.turnover - a.turnover).slice(0, 3);
-        const topPrint = fsPayload.trades[0];
-        const refSym = sourceTicker || topStocks[0]?.symbol || "NEPSE";
-        const refStock = snapshot.stocks.find((s) => s.symbol === refSym) || topStocks[0];
-        return res.json({
-          summary: `Live synchronized market context for "${query}" (Session ${snapshot.date}): ${refStock ? `${refStock.name} (${refStock.symbol}) closed at NPR ${refStock.ltp.toFixed(2)} (${refStock.changePercent >= 0 ? "+" : ""}${refStock.changePercent.toFixed(2)}%) on turnover of NPR ${(refStock.turnover / 10000000).toFixed(2)} Cr.` : ""} Synchronized floorsheet logs ${fsPayload.totalTradesInSession.toLocaleString()} prints across ${Object.keys(fsPayload.brokers).length} licensed brokers.`,
-          relationshipTypes: ["ownership", "bod", "contract", "broker_flow"],
-          directConnections: topPrint
-            ? [
-                {
-                  from: `BROKER_${topPrint.buyerBroker}`,
-                  to: topPrint.symbol,
-                  relationship: `Recorded Floorsheet Print (${topPrint.quantity.toLocaleString()} sh @ NPR ${topPrint.rate})`,
-                  evidence: `NEPSE Daily Floorsheet (${fsPayload.date})`
-                },
-                {
-                  from: `BROKER_${topPrint.sellerBroker}`,
-                  to: topPrint.symbol,
-                  relationship: `Counterparty Desk Clearing (NPR ${Math.round(topPrint.amount).toLocaleString()})`,
-                  evidence: `NEPSE Daily Floorsheet (${fsPayload.date})`
-                }
-              ]
-            : [],
-          confidenceScore: 88,
-          actionableInsights: topStocks.map(
-            (s) => `${s.symbol} (${s.sector}): NPR ${s.ltp.toFixed(2)} | Turnover NPR ${(s.turnover / 10000000).toFixed(2)} Cr`
-          )
-        });
+        return res.status(500).json({ error: "GEMINI_API_KEY is not configured on the server." });
       }
+
+      const [snapshot, fsPayload, macro] = await Promise.all([
+        MarketSnapshotEngine.getCurrentSnapshot(),
+        nepseRealDataService.getFloorsheetPayload({
+          symbol: sourceTicker ? String(sourceTicker) : undefined,
+          limit: 300
+        }),
+        nepseRealDataService.getMacroAndRegulatory()
+      ]);
+
+      const focusSym = sourceTicker ? String(sourceTicker).trim().toUpperCase() : '';
+      const targetSym = targetTicker ? String(targetTicker).trim().toUpperCase() : '';
+      const focusStock = focusSym ? snapshot.stocks.find((s) => s.symbol === focusSym) : null;
+      const targetStock = targetSym ? snapshot.stocks.find((s) => s.symbol === targetSym) : null;
+      const topMarketMovers = [...snapshot.stocks]
+        .sort((a, b) => b.turnover - a.turnover)
+        .slice(0, 6)
+        .map((s) => `${s.symbol} (${s.sector}, LTP रू ${s.ltp.toFixed(1)}, Chg ${s.changePercent >= 0 ? '+' : ''}${s.changePercent.toFixed(2)}%, Turn रू ${(s.turnover / 10000000).toFixed(2)} Cr)`)
+        .join('; ');
+      const recentPrintsSample = fsPayload.trades
+        .slice(0, 8)
+        .map((t) => `#${t.tradeId} ${t.symbol} B#${t.buyerBroker}->S#${t.sellerBroker} ${t.quantity}sh @ रू ${t.rate}`)
+        .join(' | ');
+      const usdFx = macro.forexRates?.find((r) => r.iso3 === 'USD');
 
       const ai = new GoogleGenAI({ 
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
           headers: {
-            'x-goog-api-client': 'applet-nepse-stonk-brain/1.0.0'
+            'User-Agent': 'aistudio-build'
           }
         }
       });
 
-      const prompt = `You are the Central Brain of Nepse Stonk, an advanced financial intelligence engine for the Nepal Stock Exchange (NEPSE).
+      const prompt = `You are the Central Brain of Nepse Stonk, an institutional financial intelligence engine for the Nepal Stock Exchange (NEPSE).
 The user is querying corporate relationships, cross-holdings, Board of Directors (BOD) ties, business contracts, joint ventures, or broker flow movements.
 
 User Query: "${query}"
 ${sourceTicker ? `Context Entity A: ${sourceTicker}` : ''}
 ${targetTicker ? `Context Entity B: ${targetTicker}` : ''}
 
-You must analyze verified NEPSE and Nepal corporate records (including Citizen Investment Trust CIT, Employees Provident Fund EPF, Nepal Electricity Authority NEA, Chaudhary Group, IME Group, major commercial banks like NABIL, GBIME, NICA, EBL, hydro power companies like UPPER, CHCL, manufacturers like SHIVM, HDL, and top NEPSE brokers like 58 Naasa, 45 Imperial, 28 Shree Krishna, 34 Vision).
+LIVE SYNCHRONIZED NEPSE MARKET CONTEXT (${snapshot.date}):
+- NEPSE Index: ${snapshot.marketSummary.nepseIndex.toFixed(2)} (${snapshot.marketSummary.nepseChangePercent >= 0 ? '+' : ''}${snapshot.marketSummary.nepseChangePercent.toFixed(2)}%), Sensitive: ${snapshot.marketSummary.sensitiveIndex.toFixed(2)}, Status: ${snapshot.marketSummary.marketStatus}
+- Session Turnover: NPR ${snapshot.marketSummary.turnoverArba.toFixed(2)} Arba | Listed Equities: ${snapshot.stocks.length}${usdFx ? ` | NRB USD/NPR Sell: ${usdFx.sell.toFixed(2)}` : ''}
+${focusStock ? `- Context Entity A Snapshot (${focusStock.symbol}): ${focusStock.name} | Sector: ${focusStock.sector} | LTP रू ${focusStock.ltp.toFixed(2)} (${focusStock.changePercent >= 0 ? '+' : ''}${focusStock.changePercent.toFixed(2)}%) | P/E ${focusStock.peRatio.toFixed(1)}x | EPS रू ${focusStock.eps.toFixed(2)} | Cap रू ${focusStock.marketCapCrores.toFixed(1)} Cr` : ''}
+${targetStock ? `- Context Entity B Snapshot (${targetStock.symbol}): ${targetStock.name} | Sector: ${targetStock.sector} | LTP रू ${targetStock.ltp.toFixed(2)} | Cap रू ${targetStock.marketCapCrores.toFixed(1)} Cr` : ''}
+- Top Turnover Leaders: ${topMarketMovers || 'N/A'}
+- Recent Floorsheet Prints (${fsPayload.totalTradesInSession} total in sample): ${recentPrintsSample || 'None recorded'}
+
+Analyze verified NEPSE and Nepal corporate records (CIT, EPF, NEA, Chaudhary Group, IME Group, commercial banks, hydro developers, cement/distillery issuers, and licensed NEPSE brokers) grounded in the live session figures above.
 
 CRITICAL: Return your response strictly as a JSON object matching this schema:
 {
@@ -211,7 +213,7 @@ CRITICAL: Return your response strictly as a JSON object matching this schema:
 Return ONLY valid JSON.`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
           responseMimeType: "application/json"
@@ -272,6 +274,11 @@ Return ONLY valid JSON.`;
   app.get("/api/market/snapshot", async (req, res) => {
     try {
       const date = req.query.date as string | undefined;
+      if (!date) {
+        await nepseRealDataService.ensureInitialized();
+        res.json(marketStreamService.getSnapshotPayload());
+        return;
+      }
       const snapshot = await MarketSnapshotEngine.getSnapshotByDate(date);
       res.json(snapshot);
     } catch (e: any) {
@@ -318,17 +325,44 @@ Return ONLY valid JSON.`;
     }
   });
 
+
+  app.get("/api/market/orderbook/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const orderBook = await nepseRealDataService.getOrderBook(symbol);
+      res.json(orderBook);
+    } catch (e: any) {
+      console.error("[Market API] orderbook error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load official order book." });
+    }
+  });
+
+  app.get("/api/market/subindices", async (_req, res) => {
+    try {
+      const payload = await nepseRealDataService.getSubIndices();
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Market API] subindices error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load NEPSE sub-indices." });
+    }
+  });
+
   app.get("/api/market/floorsheet", async (req, res) => {
     try {
       const date = req.query.date ? String(req.query.date) : undefined;
       const symbol = req.query.symbol ? String(req.query.symbol) : undefined;
       const broker = req.query.broker ? Number(req.query.broker) : undefined;
       const limit = req.query.limit ? Number(req.query.limit) : 2000;
+      const live = req.query.live === "true";
       const payload = await nepseRealDataService.getFloorsheetPayload({
         date,
         symbol,
         broker,
-        limit
+        limit,
+        live
       });
       res.json(payload);
     } catch (e: any) {
@@ -468,7 +502,26 @@ Return ONLY valid JSON.`;
   }
 }`;;
 
-      const prompt = `Perform a comprehensive document analysis on ${ticker} for Nepse Stonk (Nepal Stock Exchange). ${finalInstruction}\n\nCRITICAL INSTRUCTIONS FOR QUANTITATIVE DATA (CHARTS):\nFor stock_price_4m and financial_performance_4q, you MUST use standard open web searches (e.g. Merolagani, Sharesansar, NepseAlpha, Google Finance) WITHOUT the filetype:pdf restriction to get accurate historical prices, distributions, revenue, and net income. Do NOT rely solely on PDF reports for this quantitative data.\nFor stock_price_4m, provide exactly 4 data points representing the past 4 months of stock prices. For each month, give the closing price on the last trading day of the month. Order the array chronologically from the oldest month to the newest month (left to right).\nFor financial_performance_4q, if the ticker is a regular stock, provide net income and revenue for the past four completed quarters. If it is a mutual fund, provide quarterly distributions (dividends/yield per share) for the past four completed quarters. Ensure the array is chronologically ordered from oldest quarter to newest (left to right).\n\nCRITICAL INSTRUCTIONS FOR QUALITATIVE DATA (INSIGHTS & SUMMARIES):\nFor the Executive Summary, Key Takeaways, and Deep Insights, you MUST leverage BOTH the findings extracted from the PDF financial filings AND insights from broader open web searches to create a comprehensive analysis.\n\nCRITICAL: You MUST output the final synthesis report as a raw JSON object wrapped in \`\`\`json ... \`\`\` markdown block in your final text response. The JSON must match the following schema EXACTLY. **HEAVILY PENALIZED:** Do NOT rename keys. Do NOT add extra root-level keys like "macro_risk_analysis". Make sure to populate the "findings" array with exactly the keys "documentType", "keyInsights", "date", and "sourceUrl". For stock_price_4m, use exactly the keys "date" and "price". The "deep_insights" array MUST use exactly the keys "category", "title", "description", and "impact_score":\n${dynamicSchema}\nDo not include multiple sub-agents, just do the analysis yourself based on the retrieved documents and searches.`;
+      let liveBaselineContext = '';
+      try {
+        const symUpper = String(ticker).trim().toUpperCase();
+        const [snapshot, detail] = await Promise.all([
+          MarketSnapshotEngine.getCurrentSnapshot(),
+          nepseRealDataService.getStockDetail(symUpper, false)
+        ]);
+        const quote = snapshot.stocks.find((s) => s.symbol === symUpper);
+        const computedPe = quote
+          ? (quote.peRatio > 0 ? quote.peRatio : quote.eps > 0 ? quote.ltp / quote.eps : 0)
+          : 0;
+        const computedPb = quote && quote.bookValue > 0 ? quote.ltp / quote.bookValue : 0;
+        if (quote) {
+          liveBaselineContext = `\n\nSYNCHRONIZED NEPSE FUNDAMENTAL BASELINE (As of ${snapshot.date}):\n- Security: ${quote.name} (${quote.symbol}) | Sector: ${quote.sector}\n- LTP: NPR ${quote.ltp.toFixed(2)} (${quote.changePercent >= 0 ? '+' : ''}${quote.changePercent.toFixed(2)}%) | 52W Range: NPR ${quote.low52w} - ${quote.high52w}\n- Valuation & Earnings: EPS NPR ${quote.eps.toFixed(2)} | P/E ${computedPe > 0 ? computedPe.toFixed(2) + 'x' : 'N/A'} | P/B ${computedPb > 0 ? computedPb.toFixed(2) + 'x' : 'N/A'} | Book Value NPR ${quote.bookValue.toFixed(2)} | Market Cap NPR ${quote.marketCapCrores.toFixed(2)} Cr\n- Filed Reports in Cache: ${detail.filingDocuments.slice(0, 4).map((f) => `${f.fiscalYear} ${f.quarter} (EPS ${f.eps ?? 'N/A'}, Profit ${f.profit ?? 'N/A'})`).join('; ') || 'None'}\n`;
+        }
+      } catch (ctxErr) {
+        console.warn("[analyze] Context enrichment skipped:", ctxErr);
+      }
+
+      const prompt = `Perform a comprehensive document analysis on ${ticker} for Nepse Stonk (Nepal Stock Exchange). ${finalInstruction}${liveBaselineContext}\nCRITICAL INSTRUCTIONS FOR QUANTITATIVE DATA (CHARTS):\nFor stock_price_4m and financial_performance_4q, you MUST use standard open web searches (e.g. Merolagani, Sharesansar, NepseAlpha, Google Finance) WITHOUT the filetype:pdf restriction to get accurate historical prices, distributions, revenue, and net income. Do NOT rely solely on PDF reports for this quantitative data.\nFor stock_price_4m, provide exactly 4 data points representing the past 4 months of stock prices. For each month, give the closing price on the last trading day of the month. Order the array chronologically from the oldest month to the newest month (left to right).\nFor financial_performance_4q, if the ticker is a regular stock, provide net income and revenue for the past four completed quarters. If it is a mutual fund, provide quarterly distributions (dividends/yield per share) for the past four completed quarters. Ensure the array is chronologically ordered from oldest quarter to newest (left to right).\n\nCRITICAL INSTRUCTIONS FOR QUALITATIVE DATA (INSIGHTS & SUMMARIES):\nFor the Executive Summary, Key Takeaways, and Deep Insights, you MUST leverage BOTH the findings extracted from the PDF financial filings AND insights from broader open web searches to create a comprehensive analysis.\n\nCRITICAL: You MUST output the final synthesis report as a raw JSON object wrapped in \`\`\`json ... \`\`\` markdown block in your final text response. The JSON must match the following schema EXACTLY. **HEAVILY PENALIZED:** Do NOT rename keys. Do NOT add extra root-level keys like "macro_risk_analysis". Make sure to populate the "findings" array with exactly the keys "documentType", "keyInsights", "date", and "sourceUrl". For stock_price_4m, use exactly the keys "date" and "price". The "deep_insights" array MUST use exactly the keys "category", "title", "description", and "impact_score":\n${dynamicSchema}\nDo not include multiple sub-agents, just do the analysis yourself based on the retrieved documents and searches.`;
 
       let response;
       if (model === 'perseus') {
@@ -610,6 +663,9 @@ Return ONLY valid JSON.`;
     }
   });
 
+  const httpServer = http.createServer(app);
+  marketStreamService.attachToServer(app, httpServer);
+
   const distPath = path.join(process.cwd(), 'dist');
   const indexHtmlExists = fs.existsSync(path.join(distPath, 'index.html'));
   app.use('/artifacts', express.static(path.join(process.cwd(), 'workspace', 'artifacts')));
@@ -629,7 +685,18 @@ Return ONLY valid JSON.`;
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  marketStreamService.startWorker();
+
+  const shutdown = () => {
+    marketStreamService.stopWorker();
+    httpServer.close(() => {
+      process.exit(0);
+    });
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
   });
 }

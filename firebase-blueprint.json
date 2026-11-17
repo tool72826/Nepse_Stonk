@@ -1,0 +1,126 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Root user workspace document gating watchlists and simulated DEMAT paper trading accounts without storing PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeWatchlistName": {
+          "type": "string",
+          "description": "Display label for the active ticker watchlist tray.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was last updated."
+        }
+      },
+      "required": ["ownerId", "activeWatchlistName", "createdAt", "updatedAt"]
+    },
+    "UserWatchlist": {
+      "title": "UserWatchlist",
+      "description": "Persisted NEPSE ticker watchlist tray belonging to a verified user workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the watchlist owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Watchlist name.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "symbols": {
+          "type": "array",
+          "description": "Bounded array of NEPSE ticker symbols (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the watchlist was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the watchlist was last updated."
+        }
+      },
+      "required": ["ownerId", "workspaceId", "name", "symbols", "createdAt", "updatedAt"]
+    },
+    "DematPaperState": {
+      "title": "DematPaperState",
+      "description": "Simulated paper-trading execution sandbox account state anchored to a user workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the sandbox owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cashBalance": {
+          "type": "number",
+          "description": "Simulated NPR buying power balance."
+        },
+        "holdingsCount": {
+          "type": "integer",
+          "description": "Count of active simulated DEMAT positions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the sandbox account was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the sandbox account was last updated."
+        }
+      },
+      "required": ["ownerId", "workspaceId", "cashBalance", "holdingsCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserWorkspace",
+      "description": "Root workspace document per user acting as the Master Gate for watchlists and sandbox state."
+    },
+    "/users/{userId}/watchlists/{watchlistId}": {
+      "schema": "UserWatchlist",
+      "description": "Synced user watchlist trays of selected NEPSE symbols."
+    },
+    "/users/{userId}/sandbox/{accountId}": {
+      "schema": "DematPaperState",
+      "description": "Simulated institutional paper-trading DEMAT balance and position metadata."
+    }
+  }
+}

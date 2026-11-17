@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
 
+const MAX_TEXTURE_CACHE_ENTRIES = 600;
 const textureCache = new Map<string, THREE.CanvasTexture>();
 
 export function createStockBlockTexture(
@@ -8,14 +9,25 @@ export function createStockBlockTexture(
   anisotropy: number = 4
 ): THREE.CanvasTexture {
   const cacheKey = `${stock.symbol}_${stock.ltp}_${stock.changePercent.toFixed(2)}`;
-  if (textureCache.has(cacheKey)) {
-    return textureCache.get(cacheKey)!;
+  const cached = textureCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  if (textureCache.size >= MAX_TEXTURE_CACHE_ENTRIES) {
+    const oldestKey = textureCache.keys().next().value;
+    if (oldestKey) {
+      const oldTex = textureCache.get(oldestKey);
+      textureCache.delete(oldestKey);
+      oldTex?.dispose();
+    }
   }
 
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = 256;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   const isPositive = stock.changePercent >= 0;
   const isNeutral = Math.abs(stock.changePercent) < 0.05;

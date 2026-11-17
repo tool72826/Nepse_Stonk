@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { NepseIndexMilestone } from '../../data/nepseHistoryData';
-import { useNepseIndexHistory } from '../../services/marketDataService';
+import { useNepseIndexHistory, useLiveChartPulse } from '../../services/marketDataService';
 import {
   XAxis,
   YAxis,
@@ -20,6 +20,7 @@ import {
 
 export const NepseHistoryTimeline: React.FC = () => {
   const { seriesAllTime, series5Y, milestones, isLoading } = useNepseIndexHistory();
+  const { pulsedMarketSummary } = useLiveChartPulse(10_000);
   const [chartSpan, setChartSpan] = useState<'33Y' | '5Y'>('33Y');
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | NepseIndexMilestone['category']>('ALL');
   const [selectedMilestone, setSelectedMilestone] = useState<NepseIndexMilestone | null>(null);
@@ -37,24 +38,48 @@ export const NepseHistoryTimeline: React.FC = () => {
     [milestones, selectedCategory]
   );
 
-  const chartSeries = chartSpan === '33Y' ? seriesAllTime : series5Y;
+  const appendLivePoint = useMemo(() => {
+    return (base: Array<{ date: string; index: number; volumeArba: number }>) => {
+      if (base.length === 0 || !pulsedMarketSummary || pulsedMarketSummary.nepseIndex <= 0) {
+        return base;
+      }
+      const out = [...base];
+      const currentYm = new Date().toISOString().slice(0, 7);
+      const last = out[out.length - 1];
+      const livePt = {
+        date: last.date === currentYm ? currentYm : 'LIVE',
+        index: Math.round(pulsedMarketSummary.nepseIndex * 100) / 100,
+        volumeArba: Math.round(pulsedMarketSummary.turnoverArba * 100) / 100
+      };
+      if (last.date === currentYm || last.date === 'LIVE') {
+        out[out.length - 1] = livePt;
+      } else {
+        out.push(livePt);
+      }
+      return out;
+    };
+  }, [pulsedMarketSummary]);
+
+  const liveAllTime = useMemo(() => appendLivePoint(seriesAllTime), [appendLivePoint, seriesAllTime]);
+  const live5Y = useMemo(() => appendLivePoint(series5Y), [appendLivePoint, series5Y]);
+  const chartSeries = chartSpan === '33Y' ? liveAllTime : live5Y;
 
   const stats = useMemo(() => {
-    if (seriesAllTime.length === 0) {
+    if (liveAllTime.length === 0) {
       return { peakIndex: 0, peakDate: '—', latestIndex: 0, latestDate: '—' };
     }
-    let peak = seriesAllTime[0];
-    for (const pt of seriesAllTime) {
+    let peak = liveAllTime[0];
+    for (const pt of liveAllTime) {
       if (pt.index > peak.index) peak = pt;
     }
-    const latest = seriesAllTime[seriesAllTime.length - 1];
+    const latest = liveAllTime[liveAllTime.length - 1];
     return {
       peakIndex: peak.index,
       peakDate: peak.date,
       latestIndex: latest.index,
       latestDate: latest.date
     };
-  }, [seriesAllTime]);
+  }, [liveAllTime]);
 
   return (
     <div className="w-full bg-[#0a0c10] border border-stone-800 rounded-xl p-4 shadow-2xl space-y-5 text-stone-200 font-sans">
@@ -150,8 +175,8 @@ export const NepseHistoryTimeline: React.FC = () => {
                     name === 'index' ? 'NEPSE Index' : 'Turnover'
                   ]}
                 />
-                <Area yAxisId="left" type="monotone" dataKey="index" stroke="#38bdf8" strokeWidth={2} fillOpacity={1} fill="url(#indexGradient)" />
-                <Bar yAxisId="right" dataKey="volumeArba" fill="#10b981" opacity={0.3} radius={[2, 2, 0, 0]} />
+                <Area yAxisId="left" type="monotone" dataKey="index" stroke="#38bdf8" strokeWidth={2} fillOpacity={1} fill="url(#indexGradient)" isAnimationActive={false} />
+                <Bar yAxisId="right" dataKey="volumeArba" fill="#10b981" opacity={0.3} radius={[2, 2, 0, 0]} isAnimationActive={false} />
               </ComposedChart>
             </ResponsiveContainer>
           )}

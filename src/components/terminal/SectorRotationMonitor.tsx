@@ -7,8 +7,13 @@ import {
   X
 } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
-import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
-import { useMarketSnapshot, useFloorsheetData } from '../../services/marketDataService';
+import { NepseStock, NEPSE_SECTORS, SubIndexItem } from '../../data/nepseData';
+import {
+  useMarketSnapshot,
+  useFloorsheetData,
+  useSubIndices,
+  useLiveChartPulse
+} from '../../services/marketDataService';
 import type { NepseFloorSheetTrade } from '../../data/floorsheetData';
 import {
   ResponsiveContainer,
@@ -40,6 +45,8 @@ export interface SectorRotationData {
   leaderStock: { symbol: string; changePercent: number };
   laggerStock: { symbol: string; changePercent: number };
   netBrokerFlowLakhs: number;
+  subIndexPoints?: number;
+  subIndexChangePercent?: number;
 }
 
 interface Props {
@@ -48,11 +55,30 @@ interface Props {
   onSelectStock?: (stock: NepseStock) => void;
 }
 
+function matchSubIndexForSector(sector: string, subIndices: SubIndexItem[]): SubIndexItem | undefined {
+  const norm = (str: string) => str.toLowerCase().replace(/[^a-z]/g, '');
+  const sKey = norm(sector);
+  return subIndices.find((sub) => {
+    if (sub.sectorKey === sector) return true;
+    const subKey = norm(sub.name);
+    if (subKey === sKey) return true;
+    if (sKey === 'commercialbanks' && (subKey.includes('banking') || subKey === 'commercialbank')) return true;
+    if (sKey.includes('manufacturing') && subKey.includes('manufacturing')) return true;
+    if (sKey.includes('hotels') && subKey.includes('hotel')) return true;
+    if (sKey.includes('hydropower') && subKey.includes('hydro')) return true;
+    if (sKey.includes('nonlife') && subKey.includes('nonlife')) return true;
+    if (sKey.includes('lifeinsurance') && subKey === 'lifeinsurance') return true;
+    if (sKey.includes('developmentbanks') && subKey.includes('developmentbank')) return true;
+    return subKey.includes(sKey) || sKey.includes(subKey);
+  });
+}
+
 export function computeSectorRotationData(
   stocks: NepseStock[],
   timeframeDays: number = 30,
   history30dMap: Record<string, Array<{ date: string; price: number }>> = {},
-  trades: NepseFloorSheetTrade[] = []
+  trades: NepseFloorSheetTrade[] = [],
+  subIndices: SubIndexItem[] = []
 ): SectorRotationData[] {
   const sectorSet = new Set<string>(stocks.map((s) => s.sector));
   const sectors = Array.from(sectorSet).filter(Boolean);
@@ -124,6 +150,7 @@ export function computeSectorRotationData(
     else phase = 'RECOVERY_EMERGENCE';
 
     const meta = NEPSE_SECTORS[sec] || { color: '#38bdf8' };
+    const matchedSubIdx = matchSubIndexForSector(sec, subIndices);
 
     return {
       sector: sec,
@@ -140,7 +167,9 @@ export function computeSectorRotationData(
       phase,
       leaderStock,
       laggerStock,
-      netBrokerFlowLakhs
+      netBrokerFlowLakhs,
+      subIndexPoints: matchedSubIdx?.currentValue,
+      subIndexChangePercent: matchedSubIdx?.perChange
     };
   });
 
@@ -152,7 +181,10 @@ export const SectorRotationMonitor: React.FC<Props> = ({
   onSelectSector
 }) => {
   const { history30dMap } = useMarketSnapshot();
-  const { trades } = useFloorsheetData();
+  const { trades, brokersMaskedIntraday } = useFloorsheetData();
+  const subIndices = useSubIndices();
+  const { pulsedSubIndices } = useLiveChartPulse(10_000);
+  const liveSubIndices = pulsedSubIndices.length > 0 ? pulsedSubIndices : subIndices;
 
   const [timeframeDays, setTimeframeDays] = useState<number>(30);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -162,8 +194,8 @@ export const SectorRotationMonitor: React.FC<Props> = ({
   useEscapeToClose(activeSectorData !== null, () => setActiveSectorData(null));
 
   const sectorDataList = useMemo(
-    () => computeSectorRotationData(stocks, timeframeDays, history30dMap, trades),
-    [stocks, timeframeDays, history30dMap, trades]
+    () => computeSectorRotationData(stocks, timeframeDays, history30dMap, trades, liveSubIndices),
+    [stocks, timeframeDays, history30dMap, trades, liveSubIndices]
   );
 
   const filteredSectors = useMemo(() => {
@@ -325,10 +357,24 @@ export const SectorRotationMonitor: React.FC<Props> = ({
             </div>
 
             <div className="text-right tabular-nums">
-              <span className="text-xs text-stone-400 block">Floorsheet Net</span>
-              <span className={`text-lg font-bold ${topInflowSector.netBrokerFlowLakhs >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {topInflowSector.netBrokerFlowLakhs >= 0 ? '+' : ''}रू {(topInflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
+              <span className="text-xs text-stone-400 block">
+                {topInflowSector.subIndexPoints ? 'Official Sub-Index' : 'Floorsheet Net'}
               </span>
+              {topInflowSector.subIndexPoints ? (
+                <span className="text-lg font-bold text-emerald-400">
+                  {topInflowSector.subIndexPoints.toFixed(1)}{' '}
+                  <span className="text-xs">
+                    ({(topInflowSector.subIndexChangePercent || 0) >= 0 ? '+' : ''}
+                    {(topInflowSector.subIndexChangePercent || 0).toFixed(2)}%)
+                  </span>
+                </span>
+              ) : brokersMaskedIntraday && topInflowSector.netBrokerFlowLakhs === 0 ? (
+                <span className="text-xs font-bold text-amber-300">Masked Intraday</span>
+              ) : (
+                <span className={`text-lg font-bold ${topInflowSector.netBrokerFlowLakhs >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {topInflowSector.netBrokerFlowLakhs >= 0 ? '+' : ''}रू {(topInflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -349,10 +395,24 @@ export const SectorRotationMonitor: React.FC<Props> = ({
             </div>
 
             <div className="text-right tabular-nums">
-              <span className="text-xs text-stone-400 block">Floorsheet Net</span>
-              <span className={`text-lg font-bold ${topOutflowSector.netBrokerFlowLakhs >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {topOutflowSector.netBrokerFlowLakhs >= 0 ? '+' : ''}रू {(topOutflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
+              <span className="text-xs text-stone-400 block">
+                {topOutflowSector.subIndexPoints ? 'Official Sub-Index' : 'Floorsheet Net'}
               </span>
+              {topOutflowSector.subIndexPoints ? (
+                <span className={`text-lg font-bold ${(topOutflowSector.subIndexChangePercent || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {topOutflowSector.subIndexPoints.toFixed(1)}{' '}
+                  <span className="text-xs">
+                    ({(topOutflowSector.subIndexChangePercent || 0) >= 0 ? '+' : ''}
+                    {(topOutflowSector.subIndexChangePercent || 0).toFixed(2)}%)
+                  </span>
+                </span>
+              ) : brokersMaskedIntraday && topOutflowSector.netBrokerFlowLakhs === 0 ? (
+                <span className="text-xs font-bold text-amber-300">Masked Intraday</span>
+              ) : (
+                <span className={`text-lg font-bold ${topOutflowSector.netBrokerFlowLakhs >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {topOutflowSector.netBrokerFlowLakhs >= 0 ? '+' : ''}रू {(topOutflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -413,7 +473,7 @@ export const SectorRotationMonitor: React.FC<Props> = ({
                   fontSize: '12px'
                 }}
               />
-              <Scatter name="NEPSE Sectors" data={scatterData}>
+              <Scatter name="NEPSE Sectors" data={scatterData} isAnimationActive={false}>
                 {scatterData.map((entry, index) => (
                   <Cell key={`cell-${index}`} fill={entry.color} />
                 ))}
@@ -462,6 +522,11 @@ export const SectorRotationMonitor: React.FC<Props> = ({
                         <div className="flex items-center gap-2">
                           <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
                           <span>{s.sector}</span>
+                          {s.subIndexPoints && (
+                            <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded bg-stone-900 border border-stone-800 ${(s.subIndexChangePercent || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {s.subIndexPoints.toFixed(1)}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-3 text-right text-stone-400 tabular-nums">{s.stockCount}</td>

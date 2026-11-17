@@ -11,7 +11,7 @@ import {
 } from 'recharts';
 import { Scale, ChevronRight, Building2 } from 'lucide-react';
 import { NepseStock } from '../../data/nepseData';
-import { useMarketSnapshot } from '../../services/marketDataService';
+import { useLiveChartPulse } from '../../services/marketDataService';
 
 interface Props {
   stock: NepseStock;
@@ -32,7 +32,7 @@ export const PeerComparisonCard: React.FC<Props> = ({
   allStocks,
   onOpenPeerScatter
 }) => {
-  const { stocks: snapshotStocks } = useMarketSnapshot();
+  const { pulsedStocks: snapshotStocks } = useLiveChartPulse(10_000);
 
   const { chartData, stats } = useMemo(() => {
     const universe =
@@ -43,10 +43,13 @@ export const PeerComparisonCard: React.FC<Props> = ({
     const sectorPeers = universe.filter((s) => s.sector === stock.sector);
     const peers = sectorPeers.length > 0 ? sectorPeers : [stock];
 
+    const getEffectivePe = (s: NepseStock) =>
+      s.peRatio > 0 ? s.peRatio : s.eps > 0 ? s.ltp / s.eps : 0;
+
     // Sector average P/E across positive-earning peers to preserve meaningful benchmark
-    const positivePePeers = peers.filter((p) => p.peRatio > 0);
+    const positivePePeers = peers.filter((p) => getEffectivePe(p) > 0);
     const pePool = positivePePeers.length > 0 ? positivePePeers : peers;
-    const rawAvgPe = pePool.reduce((sum, p) => sum + Math.max(0, p.peRatio), 0) / pePool.length;
+    const rawAvgPe = pePool.reduce((sum, p) => sum + Math.max(0, getEffectivePe(p)), 0) / pePool.length;
     const sectorAvgPe = Math.round(rawAvgPe * 10) / 10;
 
     // Sector average Market Cap
@@ -54,7 +57,8 @@ export const PeerComparisonCard: React.FC<Props> = ({
     const sectorAvgCapCrores = Math.round(rawAvgCapCrores);
     const sectorAvgCapArba = Math.round((rawAvgCapCrores / 100) * 100) / 100;
 
-    const stockPe = stock.peRatio > 0 ? Math.round(stock.peRatio * 10) / 10 : 0;
+    const rawStockPe = getEffectivePe(stock);
+    const stockPe = rawStockPe > 0 ? Math.round(rawStockPe * 10) / 10 : 0;
     const stockCapArba = Math.round((stock.marketCapCrores / 100) * 100) / 100;
 
     const peSpreadPct =
@@ -201,6 +205,7 @@ export const PeerComparisonCard: React.FC<Props> = ({
               fill="#38bdf8"
               radius={[4, 4, 0, 0]}
               maxBarSize={36}
+              isAnimationActive={false}
             />
             <Bar
               yAxisId="cap"
@@ -209,6 +214,7 @@ export const PeerComparisonCard: React.FC<Props> = ({
               fill="#10b981"
               radius={[4, 4, 0, 0]}
               maxBarSize={36}
+              isAnimationActive={false}
             />
           </BarChart>
         </ResponsiveContainer>

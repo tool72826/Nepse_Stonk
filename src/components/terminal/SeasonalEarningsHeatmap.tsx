@@ -451,9 +451,9 @@ export const SeasonalEarningsHeatmap: React.FC<Props> = ({ stocks, onSelectStock
                         }}
                       />
                       <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                      <Bar yAxisId="left" dataKey="netIncomeCrores" name="Net Profit (Cr NPR)" fill="#10b981" radius={[4, 4, 0, 0]} />
-                      <Bar yAxisId="left" dataKey="paidUpCapitalCrores" name="Paid-Up Capital (Cr)" fill="#0284c7" radius={[4, 4, 0, 0]} />
-                      <Line yAxisId="right" type="monotone" dataKey="eps" name="EPS (NPR)" stroke="#f59e0b" strokeWidth={2} />
+                      <Bar yAxisId="left" dataKey="netIncomeCrores" name="Net Profit (Cr NPR)" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      <Bar yAxisId="left" dataKey="paidUpCapitalCrores" name="Paid-Up Capital (Cr)" fill="#0284c7" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      <Line yAxisId="right" type="monotone" dataKey="eps" name="EPS (NPR)" stroke="#f59e0b" strokeWidth={2} isAnimationActive={false} />
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>

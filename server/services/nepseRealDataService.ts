@@ -1,34 +1,73 @@
 import fs from 'fs';
 import path from 'path';
-import type { NepseStock, NepseSector, MarketSummary } from '../../src/data/nepseData.ts';
+import type {
+  NepseStock,
+  NepseSector,
+  MarketSummary,
+  SubIndexItem,
+  OrderBookPayload,
+  OrderBookLevel,
+  IntradayBar,
+  NepseScheduleStatus
+} from '../../src/data/nepseData.ts';
 import type { NepseFloorSheetTrade, NepseBroker } from '../../src/data/floorsheetData.ts';
 import type { HistoricalPricePoint, CorporateAction, MultiYearFinancial } from '../../src/data/nepseHistoryData.ts';
+import {
+  nepseLiveClient,
+  getNepseScheduleNpt,
+  type OfficialLiveQuote,
+  type OfficialIndexEntry,
+  type OfficialFloorsheetRecord
+} from './nepseLiveClient.ts';
 
 const YONEPSE_RAW = 'https://raw.githubusercontent.com/Shubhamnpk/yonepse/main/data';
 const VIKING_RAW = 'https://raw.githubusercontent.com/viking303/nepse-data/main';
 const VIKING_API = 'https://api.github.com/repos/viking303/nepse-data/contents';
+const AABISHKAR_OHLCV_RAW = 'https://raw.githubusercontent.com/Aabishkar2/nepse-data/main/data/company-wise';
 const NRB_API_BASE = 'https://www.nrb.org.np/api';
 const SHAREBAZAAR_WORKER = 'https://nepsetty.kokomo.workers.dev/api';
 
 const CACHE_DIR = path.join(process.cwd(), 'server', 'cache');
 const KAGGLE_ARCHIVE_DIR = path.join(CACHE_DIR, 'kaggle_archive');
 
-const SYNC_TTL_MS = 30 * 60 * 1000; // 30 minutes cache freshness unless manually refreshed
+const SYNC_TTL_MS = 30 * 60 * 1000; // 30 minutes cache freshness for bulk GitHub archives
+const OHLCV_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours for multi-year company CSVs
+const LIVE_POLL_MS = 2000; // 2s single-upstream NEPSE polling cadence during active session
+const IDLE_STATUS_POLL_MS = 30000; // 30s check when closed
+
+export interface LiveMarketBroadcast {
+  type: 'snapshot_delta';
+  ts: string;
+  activeDate: string;
+  isLiveSession: boolean;
+  brokersMaskedIntraday: boolean;
+  schedule: NepseScheduleStatus;
+  marketSummary: MarketSummary;
+  stocks: NepseStock[];
+  subIndices: SubIndexItem[];
+  latestTrades: NepseFloorSheetTrade[];
+  totalTradesInSession: number;
+}
 
 export interface SyncStatus {
   initialized: boolean;
   isSyncing: boolean;
   lastSyncedAt: string | null;
+  lastLiveTickAt: string | null;
   activeDate: string | null;
+  isLiveSession: boolean;
+  brokersMaskedIntraday: boolean;
   lastError: string | null;
   totalStocks: number;
   totalFloorsheetTrades: number;
   totalBrokers: number;
+  schedule: NepseScheduleStatus;
   sources: {
     yonepseUpdated: string | null;
     vikingUpdated: string | null;
     nrbForexDate: string | null;
     nrbPostsCount: number;
+    liveApiConnected: boolean;
   };
 }
 
@@ -113,6 +152,7 @@ export interface RealStockDetailPayload {
   history1Y: HistoricalPricePoint[];
   history5Y: HistoricalPricePoint[];
   historyMAX: HistoricalPricePoint[];
+  intradayBars: IntradayBar[];
   allTimeHigh: number;
   allTimeHighDate: string;
   allTimeLow: number;
@@ -311,22 +351,33 @@ function formatDisplayDate(isoDate: string): string {
   });
 }
 
+function normalizeSubIndexSectorKey(name: string): NepseSector | 'Market' {
+  const clean = name.trim();
+  if (/nepse|sensitive|float/i.test(clean)) return 'Market';
+  return normalizeSectorName(clean.replace(/\s+Index$/i, ''));
+}
+
 class NepseRealDataService {
   private syncPromise: Promise<void> | null = null;
   private status: SyncStatus = {
     initialized: false,
     isSyncing: false,
     lastSyncedAt: null,
+    lastLiveTickAt: null,
     activeDate: null,
+    isLiveSession: false,
+    brokersMaskedIntraday: false,
     lastError: null,
     totalStocks: 0,
     totalFloorsheetTrades: 0,
     totalBrokers: 0,
+    schedule: getNepseScheduleNpt(),
     sources: {
       yonepseUpdated: null,
       vikingUpdated: null,
       nrbForexDate: null,
-      nrbPostsCount: 0
+      nrbPostsCount: 0,
+      liveApiConnected: false
     }
   };
 
@@ -334,6 +385,7 @@ class NepseRealDataService {
   private currentSnapshot: RealMarketSnapshotPayload | null = null;
   private sectorBySymbol: Record<string, NepseSector> = {};
   private companyNameBySymbol: Record<string, string> = {};
+  private securityIdBySymbol: Record<string, number> = {};
   private financialsBySymbol: Record<string, any[]> = {};
   private financialsMeta: { document_base_url?: string } = {};
   private profilesBySymbol: Record<string, any> = {};
@@ -347,8 +399,18 @@ class NepseRealDataService {
   private stockIdToSymbol: Record<string, { symbol: string; name: string }> = {};
   private activeFloorsheetDate: string | null = null;
   private activeFloorsheetTrades: NepseFloorSheetTrade[] = [];
+  private seenLiveTradeIds = new Set<number>();
+  private subIndices: SubIndexItem[] = [];
+  private intradayBarsBySymbol: Record<string, IntradayBar[]> = {};
   private macroRegulatory: MacroRegulatoryPayload | null = null;
   private ltpMonthlyCache: Record<string, any> = {};
+
+  // Live single-upstream SSE broadcaster & OrderBook single-flight cache
+  private liveSubscribers = new Set<(payload: LiveMarketBroadcast) => void>();
+  private livePollTimer: ReturnType<typeof setTimeout> | null = null;
+  private isLivePolling = false;
+  private orderBookCache = new Map<string, { payload: OrderBookPayload; fetchedAt: number }>();
+  private orderBookInFlight = new Map<string, Promise<OrderBookPayload>>();
 
   constructor() {
     ensureCacheDirs();
@@ -365,6 +427,7 @@ class NepseRealDataService {
     if (lookups) {
       this.sectorBySymbol = lookups.sectorBySymbol || {};
       this.companyNameBySymbol = lookups.companyNameBySymbol || {};
+      this.securityIdBySymbol = lookups.securityIdBySymbol || {};
       this.financialsBySymbol = lookups.financialsBySymbol || {};
       this.financialsMeta = lookups.financialsMeta || {};
       this.profilesBySymbol = lookups.profilesBySymbol || {};
@@ -376,12 +439,20 @@ class NepseRealDataService {
       this.vikingFloorsheetDates = lookups.vikingFloorsheetDates || [];
       this.brokersMap = lookups.brokersMap || {};
       this.stockIdToSymbol = lookups.stockIdToSymbol || {};
+      for (const [idStr, info] of Object.entries(this.stockIdToSymbol)) {
+        const idNum = Number(idStr);
+        if (!Number.isNaN(idNum) && info?.symbol) {
+          const sym = info.symbol.toUpperCase();
+          if (!this.securityIdBySymbol[sym]) this.securityIdBySymbol[sym] = idNum;
+        }
+      }
     }
 
     if (macro) this.macroRegulatory = macro;
     if (fsBundle) {
       this.activeFloorsheetDate = fsBundle.date;
       this.activeFloorsheetTrades = fsBundle.trades || [];
+      this.seenLiveTradeIds = new Set(this.activeFloorsheetTrades.map((t) => t.tradeId));
     }
 
     if (snap && Array.isArray(snap.stocks) && snap.stocks.length > 0) {
@@ -391,10 +462,16 @@ class NepseRealDataService {
         initialized: true,
         lastSyncedAt: meta?.lastSyncedAt || snap.syncMeta?.lastSyncedAt || null,
         activeDate: snap.date,
+        isLiveSession: snap.marketSummary?.marketStatus === 'OPEN',
+        brokersMaskedIntraday: this.activeFloorsheetTrades.some((t) => t.buyerBroker === 0),
         totalStocks: snap.stocks.length,
         totalFloorsheetTrades: this.activeFloorsheetTrades.length,
         totalBrokers: Object.keys(this.brokersMap).length,
-        sources: meta?.sources || this.status.sources
+        schedule: getNepseScheduleNpt(),
+        sources: {
+          ...this.status.sources,
+          ...(meta?.sources || {})
+        }
       };
     }
   }
@@ -412,7 +489,490 @@ class NepseRealDataService {
   }
 
   public getStatus(): SyncStatus {
-    return { ...this.status };
+    return {
+      ...this.status,
+      schedule: getNepseScheduleNpt()
+    };
+  }
+
+  public subscribeLiveUpdates(listener: (payload: LiveMarketBroadcast) => void): () => void {
+    this.liveSubscribers.add(listener);
+    return () => {
+      this.liveSubscribers.delete(listener);
+    };
+  }
+
+  public getCachedSubIndices(): SubIndexItem[] {
+    return this.subIndices;
+  }
+
+  public getCachedOrderBooksRecord(): Record<string, OrderBookPayload> {
+    const out: Record<string, OrderBookPayload> = {};
+    for (const [sym, entry] of this.orderBookCache.entries()) {
+      out[sym] = entry.payload;
+    }
+    return out;
+  }
+
+  public getSecurityIdForSymbol(symbol: string): number | null {
+    return this.securityIdBySymbol[symbol.trim().toUpperCase()] || null;
+  }
+
+  public getActiveStocksSnapshot(): NepseStock[] {
+    return this.currentSnapshot?.stocks || [];
+  }
+
+  public getActiveFloorsheetState(): {
+    date: string | null;
+    trades: NepseFloorSheetTrade[];
+    brokersMaskedIntraday: boolean;
+  } {
+    return {
+      date: this.activeFloorsheetDate,
+      trades: this.activeFloorsheetTrades,
+      brokersMaskedIntraday: this.status.brokersMaskedIntraday
+    };
+  }
+
+  public clearTrackedContracts(): void {
+    this.seenLiveTradeIds.clear();
+  }
+
+  public ingestWorkerLiveTick(params: {
+    activeDate: string;
+    asOfRaw: string;
+    isLiveNow: boolean;
+    apiConnected: boolean;
+    liveQuotes: OfficialLiveQuote[] | null;
+    liveIndices: OfficialIndexEntry[] | null;
+    liveSubIndices: OfficialIndexEntry[] | null;
+    liveSummary: Array<{ detail: string; value: number }> | null;
+    liveFloorsheet: OfficialFloorsheetRecord[] | null;
+    updatedOrderBooks: Record<string, OrderBookPayload>;
+  }): { addedTrades: NepseFloorSheetTrade[]; changed: boolean } {
+    this.status.isLiveSession = params.isLiveNow;
+    this.status.schedule = getNepseScheduleNpt();
+    if (params.apiConnected) {
+      this.status.sources.liveApiConnected = true;
+    }
+
+    let changed = false;
+    let addedTrades: NepseFloorSheetTrade[] = [];
+
+    if (params.liveQuotes && params.liveQuotes.length > 0 && this.currentSnapshot) {
+      this.mergeLiveQuotesIntoSnapshot(params.liveQuotes, params.activeDate);
+      changed = true;
+    }
+
+    if (params.liveSubIndices && params.liveSubIndices.length > 0) {
+      this.updateSubIndicesFromOfficial(params.liveSubIndices, params.liveIndices || []);
+      changed = true;
+    } else if (params.liveIndices && params.liveIndices.length > 0) {
+      this.updateSubIndicesFromOfficial([], params.liveIndices);
+      changed = true;
+    }
+
+    if (params.liveIndices || params.liveSummary) {
+      this.updateSummaryFromOfficial(
+        params.liveIndices || [],
+        params.liveSummary || [],
+        params.isLiveNow,
+        params.asOfRaw
+      );
+      changed = true;
+    }
+
+    if (params.liveFloorsheet && params.liveFloorsheet.length > 0) {
+      const beforeIds = new Set(this.seenLiveTradeIds);
+      const addedCount = this.mergeLiveFloorsheetPrints(params.liveFloorsheet, params.activeDate);
+      if (addedCount > 0) {
+        addedTrades = this.activeFloorsheetTrades.filter((t) => !beforeIds.has(t.tradeId));
+        changed = true;
+      }
+    }
+
+    for (const [sym, ob] of Object.entries(params.updatedOrderBooks)) {
+      this.orderBookCache.set(sym, { payload: ob, fetchedAt: Date.now() });
+      changed = true;
+    }
+
+    if (params.apiConnected || changed) {
+      this.status.lastLiveTickAt = new Date().toISOString();
+    }
+    if (this.currentSnapshot) {
+      this.status.totalStocks = this.currentSnapshot.stocks.length;
+    }
+    this.status.totalFloorsheetTrades = this.activeFloorsheetTrades.length;
+
+    if (changed) {
+      const broadcast = this.getLatestBroadcastPayload();
+      if (broadcast) {
+        for (const sub of this.liveSubscribers) {
+          try {
+            sub(broadcast);
+          } catch {
+            // ignore broken listener
+          }
+        }
+      }
+    }
+
+    return { addedTrades, changed };
+  }
+
+  public getLatestBroadcastPayload(): LiveMarketBroadcast | null {
+    if (!this.currentSnapshot) return null;
+    const schedule = getNepseScheduleNpt();
+    return {
+      type: 'snapshot_delta',
+      ts: new Date().toISOString(),
+      activeDate: this.currentSnapshot.date,
+      isLiveSession: this.status.isLiveSession,
+      brokersMaskedIntraday: this.status.brokersMaskedIntraday,
+      schedule,
+      marketSummary: this.currentSnapshot.marketSummary,
+      stocks: this.currentSnapshot.stocks,
+      subIndices: this.subIndices,
+      latestTrades: this.activeFloorsheetTrades.slice(0, 200),
+      totalTradesInSession: this.activeFloorsheetTrades.length
+    };
+  }
+
+  private scheduleNextLivePoll(delayMs: number): void {
+    if (this.livePollTimer) clearTimeout(this.livePollTimer);
+    if (this.liveSubscribers.size === 0) return;
+
+    this.livePollTimer = setTimeout(() => {
+      void this.runLivePollCycle();
+    }, delayMs);
+  }
+
+  private async runLivePollCycle(): Promise<void> {
+    if (this.liveSubscribers.size === 0) return;
+    const schedule = getNepseScheduleNpt();
+    this.status.schedule = schedule;
+
+    // During closed days (Saturday & Sunday) or outside trading hours, check lightly unless official API says OPEN
+    if (this.isLivePolling) {
+      this.scheduleNextLivePoll(LIVE_POLL_MS);
+      return;
+    }
+
+    this.isLivePolling = true;
+    try {
+      const openInfo = await nepseLiveClient.getMarketOpenStatus();
+      const apiOpen = openInfo?.isOpen === 'OPEN';
+      const isLiveNow = apiOpen || (schedule.isWithinTradingHours && openInfo !== null);
+      this.status.isLiveSession = isLiveNow;
+
+      if (openInfo) {
+        this.status.sources.liveApiConnected = true;
+      }
+
+      if (isLiveNow || !this.status.lastLiveTickAt) {
+        await this.pollLiveExchangeTick(openInfo?.asOf || schedule.nptDate, isLiveNow);
+      }
+
+      const nextDelay = isLiveNow ? LIVE_POLL_MS : IDLE_STATUS_POLL_MS;
+      this.scheduleNextLivePoll(nextDelay);
+    } catch (err: any) {
+      console.warn('[NepseRealData] Live poll cycle warning:', err?.message || err);
+      this.scheduleNextLivePoll(10000);
+    } finally {
+      this.isLivePolling = false;
+    }
+  }
+
+  private async pollLiveExchangeTick(asOfRaw: string, isLiveNow: boolean): Promise<void> {
+    if (!this.currentSnapshot) return;
+    if (nepseLiveClient.isBackedOff()) return;
+
+    const [liveQuotes, liveIndices, liveSubIndices, liveSummary, liveFs] = await Promise.all([
+      nepseLiveClient.getLiveMarketQuotes(),
+      nepseLiveClient.getNepseIndices(),
+      nepseLiveClient.getSubIndices(),
+      nepseLiveClient.getMarketSummary(),
+      isLiveNow ? nepseLiveClient.getLiveFloorsheet(0, 200) : Promise.resolve(null)
+    ]);
+
+    const todayNpt = (asOfRaw && asOfRaw.slice(0, 10)) || getNepseScheduleNpt().nptDate;
+    let changed = false;
+
+    if (liveQuotes && liveQuotes.length > 0) {
+      changed = true;
+      this.mergeLiveQuotesIntoSnapshot(liveQuotes, todayNpt);
+    }
+
+    if (liveSubIndices && liveSubIndices.length > 0) {
+      this.updateSubIndicesFromOfficial(liveSubIndices, liveIndices || []);
+      changed = true;
+    } else if (liveIndices && liveIndices.length > 0) {
+      this.updateSubIndicesFromOfficial([], liveIndices);
+      changed = true;
+    }
+
+    if (liveIndices || liveSummary) {
+      this.updateSummaryFromOfficial(liveIndices || [], liveSummary || [], isLiveNow, asOfRaw);
+      changed = true;
+    }
+
+    if (liveFs && Array.isArray(liveFs.trades) && liveFs.trades.length > 0) {
+      const mergedNew = this.mergeLiveFloorsheetPrints(liveFs.trades, todayNpt);
+      if (mergedNew > 0) changed = true;
+    }
+
+    this.status.lastLiveTickAt = new Date().toISOString();
+    this.status.totalStocks = this.currentSnapshot.stocks.length;
+    this.status.totalFloorsheetTrades = this.activeFloorsheetTrades.length;
+
+    if (changed) {
+      const broadcast = this.getLatestBroadcastPayload();
+      if (broadcast) {
+        for (const sub of this.liveSubscribers) {
+          try {
+            sub(broadcast);
+          } catch {
+            // ignore broken SSE stream callback
+          }
+        }
+      }
+    }
+  }
+
+  private mergeLiveQuotesIntoSnapshot(liveQuotes: OfficialLiveQuote[], activeDate: string): void {
+    if (!this.currentSnapshot) return;
+    const stockMap = new Map(this.currentSnapshot.stocks.map((s) => [s.symbol, s]));
+    const nowUnixMin = Math.floor(Date.now() / 60000) * 60;
+
+    for (const q of liveQuotes) {
+      const sym = String(q.symbol || '').trim().toUpperCase();
+      if (!sym) continue;
+      if (q.securityId > 0) this.securityIdBySymbol[sym] = q.securityId;
+
+      const ltp = toNum(q.lastTradedPrice, 0);
+      if (ltp <= 0) continue;
+
+      const prevClose = toNum(q.previousClose, ltp);
+      const change = Math.round((ltp - prevClose) * 100) / 100;
+      const changePct = toNum(
+        q.percentageChange,
+        prevClose > 0 ? Math.round(((ltp - prevClose) / prevClose) * 10000) / 100 : 0
+      );
+      const high = Math.max(toNum(q.highPrice, ltp), ltp);
+      const low = toNum(q.lowPrice, ltp) > 0 ? Math.min(toNum(q.lowPrice, ltp), ltp) : ltp;
+      const open = toNum(q.openPrice, prevClose || ltp);
+      const volume = toNum(q.totalTradeQuantity, 0);
+      const turnover = toNum(q.totalTradeValue, volume * ltp);
+
+      // Record 1-minute intraday bar for TradingView intraday tape
+      if (!this.intradayBarsBySymbol[sym]) this.intradayBarsBySymbol[sym] = [];
+      const bars = this.intradayBarsBySymbol[sym];
+      const lastBar = bars[bars.length - 1];
+      if (!lastBar || lastBar.time < nowUnixMin) {
+        bars.push({ time: nowUnixMin, open: ltp, high: ltp, low: ltp, close: ltp, volume });
+        if (bars.length > 240) bars.shift();
+      } else {
+        lastBar.high = Math.max(lastBar.high, ltp);
+        lastBar.low = Math.min(lastBar.low, ltp);
+        lastBar.close = ltp;
+        lastBar.volume = Math.max(lastBar.volume, volume);
+      }
+
+      const existing = stockMap.get(sym);
+      if (existing) {
+        const fin = this.getLatestFinancialMetrics(sym);
+        const par = existing.sector === 'Mutual Funds' ? 10 : 100;
+        let marketCapCrores = existing.marketCapCrores;
+        if (fin.paidUpCapital > 0) {
+          marketCapCrores = Math.round(((fin.paidUpCapital / par) * ltp) / 10000000 * 100) / 100;
+        } else if (existing.ltp > 0 && marketCapCrores > 0) {
+          marketCapCrores = Math.round((marketCapCrores * (ltp / existing.ltp)) * 100) / 100;
+        }
+        const peRatio = existing.eps > 0 ? Math.round((ltp / existing.eps) * 100) / 100 : existing.peRatio;
+
+        stockMap.set(sym, {
+          ...existing,
+          ltp: Math.round(ltp * 100) / 100,
+          change,
+          changePercent: Math.round(changePct * 100) / 100,
+          high,
+          low,
+          open,
+          previousClose: prevClose,
+          volume,
+          turnover,
+          high52w: Math.max(existing.high52w || ltp, high),
+          low52w: existing.low52w > 0 ? Math.min(existing.low52w, low) : low,
+          marketCapCrores,
+          peRatio,
+          dividendYield: this.computeDividendYield(sym, ltp)
+        });
+      } else {
+        const sector = this.sectorBySymbol[sym] || 'Others';
+        const fin = this.getLatestFinancialMetrics(sym);
+        const par = sector === 'Mutual Funds' ? 10 : 100;
+        const marketCapCrores = fin.paidUpCapital > 0 ? Math.round(((fin.paidUpCapital / par) * ltp) / 10000000 * 100) / 100 : 0;
+        stockMap.set(sym, {
+          symbol: sym,
+          name: String(q.securityName || this.companyNameBySymbol[sym] || sym).trim(),
+          sector,
+          ltp: Math.round(ltp * 100) / 100,
+          change,
+          changePercent: Math.round(changePct * 100) / 100,
+          high,
+          low,
+          open,
+          previousClose: prevClose,
+          volume,
+          turnover,
+          marketCapCrores,
+          peRatio: fin.eps > 0 ? Math.round((ltp / fin.eps) * 100) / 100 : fin.pe,
+          eps: fin.eps,
+          bookValue: fin.bookValue,
+          dividendYield: this.computeDividendYield(sym, ltp),
+          high52w: high,
+          low52w: low,
+          historicalPrices: [{ date: activeDate.slice(5), price: ltp }],
+          quarterlyFinancials: fin.quarterlyFinancials,
+          description: `${q.securityName || sym} (${sym}) — Listed on Nepal Stock Exchange (${sector} Sector).`,
+          keyInsights: [`Live NEPSE quote: NPR ${ltp.toFixed(2)} | Volume ${volume.toLocaleString()} sh.`]
+        });
+      }
+    }
+
+    const updated = Array.from(stockMap.values()).sort((a, b) => b.turnover - a.turnover);
+    this.currentSnapshot.stocks = updated;
+    this.currentSnapshot.totalListedSecurities = updated.length;
+    this.currentSnapshot.date = activeDate;
+    this.currentSnapshot.displayDate = formatDisplayDate(activeDate);
+    this.currentSnapshot.syncMeta = {
+      lastSyncedAt: new Date().toISOString(),
+      sourceLabel: 'Official NEPSE Live API + yonepse + viking303'
+    };
+  }
+
+  private updateSubIndicesFromOfficial(subRaw: OfficialIndexEntry[], mainRaw: OfficialIndexEntry[]): void {
+    const combined = [...mainRaw, ...subRaw];
+    const byName = new Map<string, SubIndexItem>();
+    for (const entry of combined) {
+      if (!entry?.index) continue;
+      const name = String(entry.index).trim();
+      byName.set(name, {
+        id: Number(entry.id || 0),
+        name,
+        sectorKey: normalizeSubIndexSectorKey(name),
+        currentValue: toNum(entry.currentValue, 0),
+        change: toNum(entry.change, 0),
+        perChange: toNum(entry.perChange, 0),
+        high: entry.high !== undefined ? toNum(entry.high, 0) : undefined,
+        low: entry.low !== undefined ? toNum(entry.low, 0) : undefined,
+        previousClose: entry.previousClose !== undefined ? toNum(entry.previousClose, 0) : undefined
+      });
+    }
+    if (byName.size > 0) {
+      this.subIndices = Array.from(byName.values());
+    }
+  }
+
+  private updateSummaryFromOfficial(
+    indices: OfficialIndexEntry[],
+    summaryRows: Array<{ detail: string; value: number }>,
+    isLiveNow: boolean,
+    asOfRaw: string
+  ): void {
+    if (!this.currentSnapshot) return;
+    const nepseIdx = indices.find((i) => /nepse index/i.test(i.index)) || indices[0];
+    const sensIdx = indices.find((i) => /sensitive index/i.test(i.index));
+    const floatIdx = indices.find((i) => /^float index/i.test(i.index));
+
+    const turnoverObj = summaryRows.find((r) => /turnover/i.test(r.detail));
+    const sharesObj = summaryRows.find((r) => /traded shares/i.test(r.detail));
+    const txObj = summaryRows.find((r) => /transactions/i.test(r.detail));
+
+    const prev = this.currentSnapshot.marketSummary;
+    const nextTurnover = turnoverObj && toNum(turnoverObj.value, 0) > 0
+      ? Math.round((toNum(turnoverObj.value, 0) / 1_000_000_000) * 100) / 100
+      : prev.turnoverArba;
+
+    this.currentSnapshot.marketSummary = {
+      nepseIndex: nepseIdx ? toNum(nepseIdx.currentValue, prev.nepseIndex) : prev.nepseIndex,
+      nepseChange: nepseIdx ? toNum(nepseIdx.change, prev.nepseChange) : prev.nepseChange,
+      nepseChangePercent: nepseIdx ? toNum(nepseIdx.perChange, prev.nepseChangePercent) : prev.nepseChangePercent,
+      sensitiveIndex: sensIdx ? toNum(sensIdx.currentValue, prev.sensitiveIndex) : prev.sensitiveIndex,
+      sensitiveChange: sensIdx ? toNum(sensIdx.change, prev.sensitiveChange) : prev.sensitiveChange,
+      sensitiveChangePercent: sensIdx ? toNum(sensIdx.perChange, prev.sensitiveChangePercent) : prev.sensitiveChangePercent,
+      floatIndex: floatIdx ? toNum(floatIdx.currentValue, prev.floatIndex || 0) : prev.floatIndex,
+      floatChange: floatIdx ? toNum(floatIdx.change, prev.floatChange || 0) : prev.floatChange,
+      floatChangePercent: floatIdx ? toNum(floatIdx.perChange, prev.floatChangePercent || 0) : prev.floatChangePercent,
+      turnoverArba: nextTurnover,
+      totalSharesTraded: sharesObj ? Math.round(toNum(sharesObj.value, prev.totalSharesTraded)) : prev.totalSharesTraded,
+      totalTransactions: txObj ? Math.round(toNum(txObj.value, prev.totalTransactions)) : prev.totalTransactions,
+      marketStatus: isLiveNow ? 'OPEN' : 'CLOSED',
+      lastUpdated: asOfRaw ? `${asOfRaw.replace('T', ' ').slice(0, 19)} NPT` : prev.lastUpdated
+    };
+    this.currentSnapshot.eventName = isLiveNow ? 'Live NEPSE Trading Session' : 'Verified NEPSE Closing Session';
+  }
+
+  private mergeLiveFloorsheetPrints(records: OfficialFloorsheetRecord[], liveDate: string): number {
+    if (this.activeFloorsheetDate !== liveDate) {
+      // Starting live session for a new trading date — keep fresh live stream at head
+      this.activeFloorsheetDate = liveDate;
+      this.activeFloorsheetTrades = [];
+      this.seenLiveTradeIds.clear();
+    }
+
+    const newTrades: NepseFloorSheetTrade[] = [];
+    let hasMaskedBrokers = false;
+
+    for (const r of records) {
+      const id = toNum(r.contractId, 0);
+      if (id <= 0) continue;
+      const buyerBroker = toNum(r.buyerMemberId, 0);
+      const sellerBroker = toNum(r.sellerMemberId, 0);
+      if (buyerBroker === 0 && sellerBroker === 0) hasMaskedBrokers = true;
+
+      const sym = String(r.stockSymbol || '').trim().toUpperCase();
+      if (!sym) continue;
+      if (r.securityId && r.securityId > 0) this.securityIdBySymbol[sym] = r.securityId;
+
+      const tradeTime = r.tradeTime
+        ? String(r.tradeTime).includes('T')
+          ? String(r.tradeTime).split('T')[1].slice(0, 8)
+          : String(r.tradeTime).slice(0, 8)
+        : getNepseScheduleNpt().nptTime.slice(0, 8);
+
+      const formatted: NepseFloorSheetTrade = {
+        tradeId: id,
+        time: tradeTime,
+        symbol: sym,
+        buyerBroker,
+        sellerBroker,
+        quantity: toNum(r.contractQuantity, 0),
+        rate: toNum(r.contractRate, 0),
+        amount: toNum(r.contractAmount, 0)
+      };
+
+      if (!this.seenLiveTradeIds.has(id)) {
+        this.seenLiveTradeIds.add(id);
+        newTrades.push(formatted);
+      } else if (!hasMaskedBrokers && (buyerBroker > 0 || sellerBroker > 0)) {
+        // Post-close NEPSE unmasks buyerMemberId/sellerMemberId — update existing rows in place
+        const existingIdx = this.activeFloorsheetTrades.findIndex((t) => t.tradeId === id);
+        if (existingIdx >= 0 && this.activeFloorsheetTrades[existingIdx].buyerBroker === 0) {
+          this.activeFloorsheetTrades[existingIdx] = formatted;
+        }
+      }
+    }
+
+    this.status.brokersMaskedIntraday = hasMaskedBrokers;
+
+    if (newTrades.length > 0) {
+      this.activeFloorsheetTrades = [...newTrades, ...this.activeFloorsheetTrades]
+        .sort((a, b) => b.tradeId - a.tradeId)
+        .slice(0, 15000);
+    }
+
+    return newTrades.length;
   }
 
   public async syncAll(force = true): Promise<SyncStatus> {
@@ -431,7 +991,8 @@ class NepseRealDataService {
 
     this.syncPromise = (async () => {
       try {
-        console.log('[NepseRealData] Synchronizing live NEPSE datasets from yonepse, viking303/nepse-data, and NRB APIs...');
+        console.log('[NepseRealData] Synchronizing NEPSE live exchange feeds, yonepse, viking303/nepse-data, and NRB APIs...');
+        const schedule = getNepseScheduleNpt();
 
         const [
           nepseDataRaw,
@@ -459,7 +1020,13 @@ class NepseRealDataService {
           upcomingIpoRaw,
           nrbForexRaw,
           nrbMonetaryPostsRaw,
-          nrbSupervisionPostsRaw
+          nrbSupervisionPostsRaw,
+          officialCompanyList,
+          officialOpenStatus,
+          officialLiveQuotes,
+          officialMainIndices,
+          officialSubIndices,
+          officialSummary
         ] = await Promise.all([
           fetchJsonWithTimeout<any[]>(`${YONEPSE_RAW}/nepse_data.json`),
           fetchJsonWithTimeout<Record<string, Array<{ symbol: string; name: string }>>>(`${YONEPSE_RAW}/other/sector_codes.json`),
@@ -486,7 +1053,13 @@ class NepseRealDataService {
           fetchJsonWithTimeout<any>(`${YONEPSE_RAW}/ipo/upcoming.json`),
           fetchJsonWithTimeout<any>(`${NRB_API_BASE}/forex/v1/rates?from=${this.daysAgoIso(14)}&to=${this.todayIso()}&page=1&per_page=10`),
           fetchJsonWithTimeout<any>(`${NRB_API_BASE}/app/v1/posts?slug=monetary-policy&page=1&per_page=8`),
-          fetchJsonWithTimeout<any>(`${NRB_API_BASE}/app/v1/posts?slug=enforcement-action&page=1&per_page=8`)
+          fetchJsonWithTimeout<any>(`${NRB_API_BASE}/app/v1/posts?slug=enforcement-action&page=1&per_page=8`),
+          nepseLiveClient.getCompanyList(),
+          nepseLiveClient.getMarketOpenStatus(true),
+          nepseLiveClient.getLiveMarketQuotes(),
+          nepseLiveClient.getNepseIndices(),
+          nepseLiveClient.getSubIndices(),
+          nepseLiveClient.getMarketSummary()
         ]);
 
         // 1. Sector codes & company names
@@ -613,8 +1186,32 @@ class NepseRealDataService {
             }
           }
         }
-        this.brokersMap = brokers;
-        if (fsStocksRaw) this.stockIdToSymbol = fsStocksRaw;
+        // Populate securityId & official company list metadata
+        if (officialCompanyList && Array.isArray(officialCompanyList)) {
+          for (const c of officialCompanyList) {
+            const sym = String(c?.symbol || '').trim().toUpperCase();
+            if (!sym) continue;
+            if (c.id > 0) this.securityIdBySymbol[sym] = c.id;
+            if (c.companyName) this.companyNameBySymbol[sym] = c.companyName;
+            if (c.sectorName) this.sectorBySymbol[sym] = normalizeSectorName(c.sectorName);
+          }
+        }
+        if (fsStocksRaw) {
+          this.stockIdToSymbol = fsStocksRaw;
+          for (const [idStr, info] of Object.entries(fsStocksRaw)) {
+            const idNum = Number(idStr);
+            if (!Number.isNaN(idNum) && info?.symbol) {
+              const sym = info.symbol.toUpperCase();
+              if (!this.securityIdBySymbol[sym]) this.securityIdBySymbol[sym] = idNum;
+            }
+          }
+        }
+        if (officialLiveQuotes) {
+          for (const q of officialLiveQuotes) {
+            const sym = String(q?.symbol || '').trim().toUpperCase();
+            if (sym && q.securityId > 0) this.securityIdBySymbol[sym] = q.securityId;
+          }
+        }
 
         // 7. Fetch latest 2 monthly LTP shards for real 30-day sparklines & correlation matrix
         const months = this.ltpManifest?.availableMonths || [];
@@ -634,9 +1231,21 @@ class NepseRealDataService {
           }
         }
 
-        // 9. Determine best active trading date & reconcile stocks
-        const yonepseLatestDate = this.ltpManifest?.latestDate || (Array.isArray(marketHistoryRaw) && marketHistoryRaw[0]?.businessDate) || latestVikingPriceDate || this.todayIso();
-        const activeDate = latestVikingPriceDate && latestVikingPriceDate >= yonepseLatestDate ? latestVikingPriceDate : yonepseLatestDate;
+        // 9. Determine best active trading date & reconcile stocks (live official NEPSE takes top priority when live)
+        const isLiveSessionNow =
+          officialOpenStatus?.isOpen === 'OPEN' ||
+          (schedule.isWithinTradingHours && Boolean(marketStatusRaw?.is_open));
+
+        const yonepseLatestDate =
+          this.ltpManifest?.latestDate ||
+          (Array.isArray(marketHistoryRaw) && marketHistoryRaw[0]?.businessDate) ||
+          latestVikingPriceDate ||
+          schedule.nptDate;
+        const officialDate = officialOpenStatus?.asOf ? String(officialOpenStatus.asOf).slice(0, 10) : null;
+        let activeDate = latestVikingPriceDate && latestVikingPriceDate >= yonepseLatestDate ? latestVikingPriceDate : yonepseLatestDate;
+        if (officialDate && (isLiveSessionNow || officialDate > activeDate)) {
+          activeDate = officialDate;
+        }
 
         const mergedStocks = this.reconcileStocks({
           yonepseQuotes: Array.isArray(nepseDataRaw) ? nepseDataRaw : [],
@@ -644,15 +1253,21 @@ class NepseRealDataService {
           recentMonths
         });
 
-        // 10. Build Market Summary from real indices & market summary
+        // 10. Build Market Summary from official live indices or synced archives
+        const effectiveIndices = officialMainIndices?.length ? officialMainIndices : Array.isArray(marketIndicesRaw) ? marketIndicesRaw : [];
+        const effectiveSummary = officialSummary?.length ? officialSummary : Array.isArray(marketSummaryRaw) ? marketSummaryRaw : [];
         const summaryObj = this.buildMarketSummary({
-          marketSummaryRaw: Array.isArray(marketSummaryRaw) ? marketSummaryRaw : [],
+          marketSummaryRaw: effectiveSummary,
           marketHistoryRaw: Array.isArray(marketHistoryRaw) ? marketHistoryRaw : [],
-          marketIndicesRaw: Array.isArray(marketIndicesRaw) ? marketIndicesRaw : [],
+          marketIndicesRaw: effectiveIndices,
           marketStatusRaw,
+          officialOpenStatus,
           stocks: mergedStocks,
-          activeDate
+          activeDate,
+          isLiveSessionNow
         });
+
+        this.updateSubIndicesFromOfficial(officialSubIndices || [], effectiveIndices);
 
         const nowIso = new Date().toISOString();
         this.currentSnapshot = {
@@ -660,23 +1275,49 @@ class NepseRealDataService {
           date: activeDate,
           displayDate: formatDisplayDate(activeDate),
           eventName: summaryObj.marketStatus === 'OPEN' ? 'Live NEPSE Trading Session' : 'Verified NEPSE Closing Session',
-          eraDescription: `Synchronized from yonepse JSON store and viking303/nepse-data CSV archives as of ${formatDisplayDate(activeDate)}.`,
+          eraDescription: `Synchronized from Official NEPSE Live Exchange API, yonepse JSON store, and viking303/nepse-data archives as of ${formatDisplayDate(activeDate)}.`,
           category: 'CURRENT_SESSION',
           marketSummary: summaryObj,
           stocks: mergedStocks,
           totalListedSecurities: mergedStocks.length,
-          indices: Array.isArray(marketIndicesRaw) ? marketIndicesRaw : [],
+          indices: effectiveIndices,
           syncMeta: {
             lastSyncedAt: nowIso,
-            sourceLabel: 'yonepse + viking303/nepse-data'
+            sourceLabel: officialLiveQuotes?.length
+              ? 'Official NEPSE Live API + yonepse + viking303'
+              : 'yonepse + viking303/nepse-data'
           }
         };
 
-        // 11. Fetch latest floorsheet (prefer timestamped yonepse JSON, supplement with viking CSV)
-        const latestFsDate = this.floorsheetManifest?.latestDate || this.vikingFloorsheetDates[this.vikingFloorsheetDates.length - 1] || activeDate;
-        const trades = await this.fetchAndCacheFloorsheetForDate(latestFsDate, true);
-        this.activeFloorsheetDate = latestFsDate;
-        this.activeFloorsheetTrades = trades;
+        // Overlay official live quotes when NEPSE API responded
+        if (officialLiveQuotes && officialLiveQuotes.length > 0) {
+          this.mergeLiveQuotesIntoSnapshot(officialLiveQuotes, activeDate);
+        }
+
+        // 11. Fetch live official floorsheet if exchange is open or post-close today, else synced latest session
+        let trades: NepseFloorSheetTrade[] = [];
+        let latestFsDate =
+          this.floorsheetManifest?.latestDate ||
+          this.vikingFloorsheetDates[this.vikingFloorsheetDates.length - 1] ||
+          activeDate;
+
+        const officialLiveFs = isLiveSessionNow || officialDate === schedule.nptDate
+          ? await nepseLiveClient.getLiveFloorsheet(0, 500)
+          : null;
+
+        if (officialLiveFs && officialLiveFs.trades.length > 0) {
+          latestFsDate = activeDate;
+          this.activeFloorsheetDate = latestFsDate;
+          this.activeFloorsheetTrades = [];
+          this.seenLiveTradeIds.clear();
+          this.mergeLiveFloorsheetPrints(officialLiveFs.trades, latestFsDate);
+          trades = this.activeFloorsheetTrades;
+        } else {
+          trades = await this.fetchAndCacheFloorsheetForDate(latestFsDate, true);
+          this.activeFloorsheetDate = latestFsDate;
+          this.activeFloorsheetTrades = trades;
+          this.seenLiveTradeIds = new Set(trades.map((t) => t.tradeId));
+        }
         writeJsonCache('latest_floorsheet.json', { date: latestFsDate, trades });
 
         // 12. Macro FX & Regulatory Disclosures (NRB + NEPSE + IPO)
@@ -698,6 +1339,7 @@ class NepseRealDataService {
         writeJsonCache('lookups_bundle.json', {
           sectorBySymbol: this.sectorBySymbol,
           companyNameBySymbol: this.companyNameBySymbol,
+          securityIdBySymbol: this.securityIdBySymbol,
           financialsBySymbol: this.financialsBySymbol,
           financialsMeta: this.financialsMeta,
           profilesBySymbol: this.profilesBySymbol,
@@ -715,7 +1357,8 @@ class NepseRealDataService {
           yonepseUpdated: ltpManifestRaw?.latestDate || null,
           vikingUpdated: vikingUpdatedTxt ? vikingUpdatedTxt.trim() : latestVikingPriceDate,
           nrbForexDate: macroPayload.forexDate,
-          nrbPostsCount: macroPayload.nrbDocuments.length
+          nrbPostsCount: macroPayload.nrbDocuments.length,
+          liveApiConnected: Boolean(officialOpenStatus || officialLiveQuotes?.length)
         };
         writeJsonCache('sync_meta.json', { lastSyncedAt: nowIso, sources: sourcesMeta });
 
@@ -723,16 +1366,20 @@ class NepseRealDataService {
           initialized: true,
           isSyncing: false,
           lastSyncedAt: nowIso,
-          activeDate,
+          lastLiveTickAt: officialLiveQuotes?.length ? nowIso : this.status.lastLiveTickAt,
+          activeDate: this.currentSnapshot.date,
+          isLiveSession: isLiveSessionNow,
+          brokersMaskedIntraday: trades.some((t) => t.buyerBroker === 0),
           lastError: null,
-          totalStocks: mergedStocks.length,
+          totalStocks: this.currentSnapshot.stocks.length,
           totalFloorsheetTrades: trades.length,
           totalBrokers: Object.keys(this.brokersMap).length,
+          schedule,
           sources: sourcesMeta
         };
 
         console.log(
-          `[NepseRealData] Sync complete: ${mergedStocks.length} stocks (${activeDate}), ${trades.length} floorsheet prints (${latestFsDate}), ${Object.keys(this.brokersMap).length} brokers.`
+          `[NepseRealData] Sync complete: ${this.currentSnapshot.stocks.length} stocks (${this.currentSnapshot.date}), ${trades.length} floorsheet prints (${latestFsDate}), live=${isLiveSessionNow}, ${Object.keys(this.brokersMap).length} brokers.`
         );
       } catch (err: any) {
         console.error('[NepseRealData] Sync error:', err);
@@ -902,7 +1549,7 @@ class NepseRealDataService {
       const fin = this.getLatestFinancialMetrics(sym);
       const divYield = this.computeDividendYield(sym, ltp);
 
-      // Compute market cap in Crores from real Paid-Up Capital (face value NPR 100 or 10 for Mutual Funds)
+      // Compute market cap in Crores & derive P/E if omitted in filing table
       let marketCapCrores = 0;
       if (yq?.market_cap && toNum(yq.market_cap, 0) > 0) {
         marketCapCrores = Math.round((toNum(yq.market_cap) / 10000000) * 100) / 100;
@@ -911,6 +1558,7 @@ class NepseRealDataService {
         const listedShares = fin.paidUpCapital / par;
         marketCapCrores = Math.round(((listedShares * ltp) / 10000000) * 100) / 100;
       }
+      const computedPe = fin.pe > 0 ? fin.pe : fin.eps > 0 && ltp > 0 ? Math.round((ltp / fin.eps) * 100) / 100 : 0;
 
       const hist30 = this.getSeriesFromShards(sym, params.recentMonths);
       const hist4m = hist30.length > 0
@@ -946,7 +1594,7 @@ class NepseRealDataService {
         volume,
         turnover,
         marketCapCrores,
-        peRatio: fin.pe,
+        peRatio: computedPe,
         eps: fin.eps,
         bookValue: fin.bookValue,
         dividendYield: divYield,
@@ -969,13 +1617,19 @@ class NepseRealDataService {
     marketHistoryRaw: any[];
     marketIndicesRaw: any[];
     marketStatusRaw: any;
+    officialOpenStatus?: { isOpen: string; asOf: string } | null;
     stocks: NepseStock[];
     activeDate: string;
+    isLiveSessionNow?: boolean;
   }): MarketSummary {
-    const nepseIdx = params.marketIndicesRaw.find((i) => String(i?.index || '').toLowerCase() === 'nepse index') || params.marketIndicesRaw[0];
-    const sensIdx = params.marketIndicesRaw.find((i) => String(i?.index || '').toLowerCase() === 'sensitive index') || nepseIdx;
+    const nepseIdx =
+      params.marketIndicesRaw.find((i) => String(i?.index || '').toLowerCase() === 'nepse index') ||
+      params.marketIndicesRaw[0];
+    const sensIdx =
+      params.marketIndicesRaw.find((i) => String(i?.index || '').toLowerCase() === 'sensitive index') ||
+      nepseIdx;
+    const floatIdx = params.marketIndicesRaw.find((i) => String(i?.index || '').toLowerCase() === 'float index');
 
-    // Prefer full-day market history when intraday summary is early-session tiny, or use summary when available
     const latestHist = params.marketHistoryRaw[0];
     const sumTurnoverObj = params.marketSummaryRaw.find((r) => /turnover/i.test(r.detail));
     const sumSharesObj = params.marketSummaryRaw.find((r) => /traded shares/i.test(r.detail));
@@ -984,22 +1638,21 @@ class NepseRealDataService {
     const stocksTotalTurnover = params.stocks.reduce((acc, s) => acc + s.turnover, 0);
     const stocksTotalVol = params.stocks.reduce((acc, s) => acc + s.volume, 0);
 
-    const rawTurnover = Math.max(
-      toNum(sumTurnoverObj?.value, 0),
-      toNum(latestHist?.totalTurnover, 0),
-      stocksTotalTurnover
-    );
-    const rawShares = Math.max(
-      toNum(sumSharesObj?.value, 0),
-      toNum(latestHist?.totalTradedShares, 0),
-      stocksTotalVol
-    );
-    const rawTx = Math.max(
-      toNum(sumTxObj?.value, 0),
-      toNum(latestHist?.totalTransactions, 0)
-    );
+    const isOpen =
+      params.isLiveSessionNow !== undefined
+        ? params.isLiveSessionNow
+        : params.officialOpenStatus?.isOpen === 'OPEN' || Boolean(params.marketStatusRaw?.is_open);
 
-    const isOpen = Boolean(params.marketStatusRaw?.is_open);
+    // When live session is open, prefer official live summary counters so early-session isn't overwritten by yesterday's history
+    const rawTurnover = isOpen
+      ? toNum(sumTurnoverObj?.value, 0) || stocksTotalTurnover
+      : Math.max(toNum(sumTurnoverObj?.value, 0), toNum(latestHist?.totalTurnover, 0), stocksTotalTurnover);
+    const rawShares = isOpen
+      ? toNum(sumSharesObj?.value, 0) || stocksTotalVol
+      : Math.max(toNum(sumSharesObj?.value, 0), toNum(latestHist?.totalTradedShares, 0), stocksTotalVol);
+    const rawTx = isOpen
+      ? toNum(sumTxObj?.value, 0)
+      : Math.max(toNum(sumTxObj?.value, 0), toNum(latestHist?.totalTransactions, 0));
 
     return {
       nepseIndex: toNum(nepseIdx?.currentValue ?? nepseIdx?.close, 0),
@@ -1008,11 +1661,16 @@ class NepseRealDataService {
       sensitiveIndex: toNum(sensIdx?.currentValue ?? sensIdx?.close, 0),
       sensitiveChange: toNum(sensIdx?.change, 0),
       sensitiveChangePercent: toNum(sensIdx?.perChange, 0),
+      floatIndex: floatIdx ? toNum(floatIdx.currentValue ?? floatIdx.close, 0) : undefined,
+      floatChange: floatIdx ? toNum(floatIdx.change, 0) : undefined,
+      floatChangePercent: floatIdx ? toNum(floatIdx.perChange, 0) : undefined,
       turnoverArba: Math.round((rawTurnover / 1_000_000_000) * 100) / 100,
       totalSharesTraded: Math.round(rawShares),
       totalTransactions: Math.round(rawTx),
       marketStatus: isOpen ? 'OPEN' : 'CLOSED',
-      lastUpdated: `${params.activeDate} NPT`
+      lastUpdated: params.officialOpenStatus?.asOf
+        ? `${params.officialOpenStatus.asOf.replace('T', ' ').slice(0, 19)} NPT`
+        : `${params.activeDate} NPT`
     };
   }
 
@@ -1455,23 +2113,179 @@ class NepseRealDataService {
     return result;
   }
 
+  private async loadCompanyOhlcvCsv(symbol: string): Promise<HistoricalPricePoint[]> {
+    const cacheFile = `ohlcv_${symbol}.json`;
+    const cached = readJsonCache<{ fetchedAt: number; rows: HistoricalPricePoint[] }>(cacheFile);
+    if (cached && Date.now() - cached.fetchedAt < OHLCV_CACHE_TTL_MS && cached.rows.length > 0) {
+      return cached.rows;
+    }
+
+    const csvText = await fetchTextWithTimeout(`${AABISHKAR_OHLCV_RAW}/${encodeURIComponent(symbol)}.csv`, 10000);
+    if (csvText) {
+      const records = parseCsvRecords(csvText);
+      const parsed: HistoricalPricePoint[] = records
+        .map((r) => {
+          const date = String(r['published_date'] || r['date'] || r['Date'] || '').trim().slice(0, 10);
+          const open = toNum(r['open'] ?? r['Open'], 0);
+          const high = toNum(r['high'] ?? r['High'], 0);
+          const low = toNum(r['low'] ?? r['Low'], 0);
+          const close = toNum(r['close'] ?? r['Close'] ?? r['ltp'], 0);
+          const volume = toNum(r['traded_quantity'] ?? r['volume'] ?? r['Volume'], 0);
+          return {
+            date,
+            open: open > 0 ? open : close,
+            high: Math.max(high, close, open),
+            low: low > 0 ? Math.min(low, close, open || close) : close,
+            close,
+            volume
+          };
+        })
+        .filter((pt) => pt.date.length === 10 && pt.close > 0)
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      if (parsed.length > 0) {
+        writeJsonCache(cacheFile, { fetchedAt: Date.now(), rows: parsed });
+        return parsed;
+      }
+    }
+
+    return cached?.rows || [];
+  }
+
+  public async getOrderBook(symbolRaw: string): Promise<OrderBookPayload> {
+    await this.ensureInitialized();
+    const symbol = symbolRaw.trim().toUpperCase();
+    const cached = this.orderBookCache.get(symbol);
+    if (cached && Date.now() - cached.fetchedAt < 3200) {
+      return cached.payload;
+    }
+
+    const existingPromise = this.orderBookInFlight.get(symbol);
+    if (existingPromise) return existingPromise;
+
+    const promise = (async (): Promise<OrderBookPayload> => {
+      try {
+        let securityId = this.securityIdBySymbol[symbol] || null;
+        if (!securityId) {
+          const companies = await nepseLiveClient.getCompanyList();
+          if (companies) {
+            for (const c of companies) {
+              const s = String(c?.symbol || '').trim().toUpperCase();
+              if (s && c.id > 0) this.securityIdBySymbol[s] = c.id;
+            }
+            securityId = this.securityIdBySymbol[symbol] || null;
+          }
+        }
+
+        const snapStock = this.currentSnapshot?.stocks.find((s) => s.symbol === symbol);
+        const schedule = getNepseScheduleNpt();
+        const openInfo = await nepseLiveClient.getMarketOpenStatus();
+        const isOpen = openInfo?.isOpen === 'OPEN' || (schedule.isWithinTradingHours && this.status.isLiveSession);
+
+        const [depthRes, secRes] = securityId
+          ? await Promise.all([
+              nepseLiveClient.getMarketDepth(securityId),
+              nepseLiveClient.getSecurityDetail(securityId)
+            ])
+          : [null, null];
+
+        const buys: OrderBookLevel[] = (depthRes?.marketDepth?.buyMarketDepthList || [])
+          .filter((d) => toNum(d.orderBookOrderPrice, 0) > 0 && toNum(d.quantity, 0) > 0)
+          .sort((a, b) => toNum(b.orderBookOrderPrice, 0) - toNum(a.orderBookOrderPrice, 0))
+          .slice(0, 5)
+          .map((d) => ({
+            price: toNum(d.orderBookOrderPrice, 0),
+            quantity: toNum(d.quantity, 0),
+            orders: toNum(d.orderCount, 1)
+          }));
+
+        const sells: OrderBookLevel[] = (depthRes?.marketDepth?.sellMarketDepthList || [])
+          .filter((d) => toNum(d.orderBookOrderPrice, 0) > 0 && toNum(d.quantity, 0) > 0)
+          .sort((a, b) => toNum(a.orderBookOrderPrice, 0) - toNum(b.orderBookOrderPrice, 0))
+          .slice(0, 5)
+          .map((d) => ({
+            price: toNum(d.orderBookOrderPrice, 0),
+            quantity: toNum(d.quantity, 0),
+            orders: toNum(d.orderCount, 1)
+          }));
+
+        const secTrade = secRes?.securityDailyTradeDto || {};
+        const payload: OrderBookPayload = {
+          symbol,
+          securityId,
+          marketStatus: isOpen ? 'OPEN' : 'CLOSED',
+          scheduleNote: schedule.statusNote,
+          lastUpdated: String(secTrade.lastUpdatedDateTime || openInfo?.asOf || this.status.lastLiveTickAt || new Date().toISOString()),
+          totalBuyQty: toNum(depthRes?.totalBuyQty, buys.reduce((acc, b) => acc + b.quantity, 0)),
+          totalSellQty: toNum(depthRes?.totalSellQty, sells.reduce((acc, s) => acc + s.quantity, 0)),
+          ltp: toNum(secTrade.lastTradedPrice, snapStock?.ltp || 0),
+          prevClose: toNum(secTrade.previousClose, snapStock?.previousClose || 0),
+          open: toNum(secTrade.openPrice, snapStock?.open || 0),
+          high: toNum(secTrade.highPrice, snapStock?.high || 0),
+          low: toNum(secTrade.lowPrice, snapStock?.low || 0),
+          volume: toNum(secTrade.totalTradeQuantity, snapStock?.volume || 0),
+          turnover: snapStock?.turnover || 0,
+          totalTrades: toNum(secTrade.totalTrades, 0),
+          high52w: toNum(secTrade.fiftyTwoWeekHigh, snapStock?.high52w || 0),
+          low52w: toNum(secTrade.fiftyTwoWeekLow, snapStock?.low52w || 0),
+          buys,
+          sells,
+          source: depthRes ? 'NEPSE Official Order Book (marketdepth)' : 'NEPSE Session Closed / Cached Quote',
+          isLiveDepth: Boolean(depthRes && (buys.length > 0 || sells.length > 0))
+        };
+
+        this.orderBookCache.set(symbol, { payload, fetchedAt: Date.now() });
+        return payload;
+      } finally {
+        this.orderBookInFlight.delete(symbol);
+      }
+    })();
+
+    this.orderBookInFlight.set(symbol, promise);
+    return promise;
+  }
+
+  public async getSubIndices(): Promise<{
+    asOfDate: string | null;
+    marketStatus: 'OPEN' | 'CLOSED';
+    subIndices: SubIndexItem[];
+  }> {
+    await this.ensureInitialized();
+    if (this.subIndices.length === 0) {
+      const [subRaw, mainRaw] = await Promise.all([
+        nepseLiveClient.getSubIndices(),
+        nepseLiveClient.getNepseIndices()
+      ]);
+      if (subRaw || mainRaw) {
+        this.updateSubIndicesFromOfficial(subRaw || [], mainRaw || []);
+      }
+    }
+    return {
+      asOfDate: this.currentSnapshot?.date || this.status.activeDate,
+      marketStatus: this.status.isLiveSession ? 'OPEN' : 'CLOSED',
+      subIndices: this.subIndices
+    };
+  }
+
   public async getStockDetail(symbolRaw: string, includeLiveWorker = false): Promise<RealStockDetailPayload> {
     await this.ensureInitialized();
     const symbol = symbolRaw.trim().toUpperCase();
 
-    // Load last 12 months for accurate 30D + 1Y series, plus yearly sample across available months for 5Y/MAX
+    // Load true multi-year OHLCV CSV (open, high, low, close, volume) + recent yonepse monthly shards in parallel
     const allMonths = this.ltpManifest?.availableMonths || [];
     const recent12Months = allMonths.slice(-12);
-    // Sample 1 month per 6 months across earlier history for 5Y/MAX without slamming GitHub
     const olderMonths: string[] = [];
     for (let i = 0; i < Math.max(0, allMonths.length - 12); i += 4) {
       olderMonths.push(allMonths[i]);
     }
     const targetMonths = Array.from(new Set([...olderMonths, ...recent12Months])).sort();
 
-    const shards = await Promise.all(targetMonths.map((m) => this.loadLtpMonthlyShard(m)));
+    const [csvOhlcv, shards] = await Promise.all([
+      this.loadCompanyOhlcvCsv(symbol),
+      Promise.all(targetMonths.map((m) => this.loadLtpMonthlyShard(m)))
+    ]);
 
-    const fullPoints: Array<{ date: string; price: number; volume: number; turnover: number }> = [];
+    const shardPoints: Array<{ date: string; price: number; volume: number; turnover: number }> = [];
     for (const shard of shards) {
       if (!shard || !Array.isArray(shard.dates) || !shard.series) continue;
       const rows = shard.series[symbol];
@@ -1482,43 +2296,109 @@ class NepseRealDataService {
         const vol = toNum(r[2], 0);
         const turn = toNum(r[3], 0);
         if (dStr && ltp > 0) {
-          fullPoints.push({ date: dStr, price: ltp, volume: vol, turnover: turn });
+          shardPoints.push({ date: dStr, price: ltp, volume: vol, turnover: turn });
         }
       }
     }
-    fullPoints.sort((a, b) => a.date.localeCompare(b.date));
+    shardPoints.sort((a, b) => a.date.localeCompare(b.date));
 
-    const history30D = fullPoints.slice(-30);
-    const toOhlcPoint = (p: { date: string; price: number; volume: number }): HistoricalPricePoint => ({
-      date: p.date,
-      open: p.price,
-      high: p.price,
-      low: p.price,
-      close: p.price,
-      volume: p.volume
-    });
+    // Merge true Aabishkar2 CSV candles with any newer yonepse dates + live today's session candle
+    const ohlcvByDate = new Map<string, HistoricalPricePoint>();
+    for (const pt of csvOhlcv) {
+      ohlcvByDate.set(pt.date, pt);
+    }
+    for (const pt of shardPoints) {
+      if (!ohlcvByDate.has(pt.date)) {
+        ohlcvByDate.set(pt.date, {
+          date: pt.date,
+          open: pt.price,
+          high: pt.price,
+          low: pt.price,
+          close: pt.price,
+          volume: pt.volume
+        });
+      }
+    }
 
-    const recent1YPoints = fullPoints.filter((p) => p.date >= this.daysAgoIso(365));
-    const history1Y = (recent1YPoints.length > 0 ? recent1YPoints : history30D).map(toOhlcPoint);
-    const recent5YPoints = fullPoints.filter((p) => p.date >= this.daysAgoIso(365 * 5));
-    const history5Y = (recent5YPoints.length > 0 ? recent5YPoints : fullPoints).map(toOhlcPoint);
-    const historyMAX = fullPoints.map(toOhlcPoint);
+    const snapStock = this.currentSnapshot?.stocks.find((s) => s.symbol === symbol);
+    const snapDate = this.currentSnapshot?.date;
+    if (snapStock && snapDate && snapStock.ltp > 0) {
+      ohlcvByDate.set(snapDate, {
+        date: snapDate,
+        open: snapStock.open > 0 ? snapStock.open : snapStock.previousClose || snapStock.ltp,
+        high: snapStock.high > 0 ? snapStock.high : snapStock.ltp,
+        low: snapStock.low > 0 ? snapStock.low : snapStock.ltp,
+        close: snapStock.ltp,
+        volume: snapStock.volume || 0
+      });
+    }
+
+    const allOhlcv = Array.from(ohlcvByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const history30D = allOhlcv.slice(-30).map((pt) => ({
+      date: pt.date,
+      price: pt.close,
+      volume: pt.volume,
+      turnover: Math.round(pt.close * pt.volume)
+    }));
+
+    const cutoff1Y = this.daysAgoIso(365);
+    const cutoff5Y = this.daysAgoIso(365 * 5);
+    const recent1Y = allOhlcv.filter((p) => p.date >= cutoff1Y);
+    const recent5Y = allOhlcv.filter((p) => p.date >= cutoff5Y);
+
+    const history1Y = recent1Y.length > 0 ? recent1Y : allOhlcv.slice(-30);
+    const history5Y = recent5Y.length > 0 ? recent5Y : allOhlcv;
+    const historyMAX = allOhlcv;
 
     let allTimeHigh = 0;
     let allTimeHighDate = '—';
     let allTimeLow = Number.POSITIVE_INFINITY;
     let allTimeLowDate = '—';
-    for (const p of fullPoints) {
-      if (p.price > allTimeHigh) {
-        allTimeHigh = p.price;
+    for (const p of allOhlcv) {
+      if (p.high > allTimeHigh) {
+        allTimeHigh = p.high;
         allTimeHighDate = p.date;
       }
-      if (p.price < allTimeLow) {
-        allTimeLow = p.price;
+      if (p.low > 0 && p.low < allTimeLow) {
+        allTimeLow = p.low;
         allTimeLowDate = p.date;
       }
     }
     if (!Number.isFinite(allTimeLow)) allTimeLow = 0;
+
+    // Build session intraday bars from recorded live ticks + today's floorsheet prints
+    let intradayBars = [...(this.intradayBarsBySymbol[symbol] || [])];
+    if (intradayBars.length < 2) {
+      const fsTrades = this.activeFloorsheetTrades
+        .filter((t) => t.symbol === symbol && t.rate > 0)
+        .sort((a, b) => a.tradeId - b.tradeId);
+      if (fsTrades.length > 0) {
+        const fsDate = this.activeFloorsheetDate || snapDate || this.todayIso();
+        const buckets = new Map<number, IntradayBar>();
+        for (const t of fsTrades) {
+          const timePart = t.time && /^\d{2}:\d{2}/.test(t.time) ? t.time.slice(0, 5) : '13:00';
+          const ms = Date.parse(`${fsDate}T${timePart}:00+05:45`);
+          const unixSec = Number.isNaN(ms) ? Math.floor(Date.now() / 60000) * 60 : Math.floor(ms / 1000);
+          const bar = buckets.get(unixSec);
+          if (!bar) {
+            buckets.set(unixSec, {
+              time: unixSec,
+              open: t.rate,
+              high: t.rate,
+              low: t.rate,
+              close: t.rate,
+              volume: t.quantity
+            });
+          } else {
+            bar.high = Math.max(bar.high, t.rate);
+            bar.low = Math.min(bar.low, t.rate);
+            bar.close = t.rate;
+            bar.volume += t.quantity;
+          }
+        }
+        intradayBars = Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+      }
+    }
 
     // Financials + document URLs
     const docBase =
@@ -1580,6 +2460,7 @@ class NepseRealDataService {
       history1Y,
       history5Y,
       historyMAX,
+      intradayBars,
       allTimeHigh,
       allTimeHighDate,
       allTimeLow,
@@ -1598,15 +2479,25 @@ class NepseRealDataService {
     symbol?: string;
     broker?: number;
     limit?: number;
+    live?: boolean;
   }): Promise<{
     date: string;
     availableDates: string[];
     totalTradesInSession: number;
+    brokersMaskedIntraday: boolean;
+    isLiveSession: boolean;
     trades: NepseFloorSheetTrade[];
     brokers: Record<number, NepseBroker>;
   }> {
     await this.ensureInitialized();
     const targetDate = params?.date || this.activeFloorsheetDate || this.floorsheetManifest?.latestDate || this.todayIso();
+
+    if (params?.live && (!params?.date || params.date === this.activeFloorsheetDate)) {
+      const officialFs = await nepseLiveClient.getLiveFloorsheet(0, 200);
+      if (officialFs && officialFs.trades.length > 0) {
+        this.mergeLiveFloorsheetPrints(officialFs.trades, targetDate);
+      }
+    }
 
     let sourceTrades =
       targetDate === this.activeFloorsheetDate && this.activeFloorsheetTrades.length > 0
@@ -1625,9 +2516,14 @@ class NepseRealDataService {
     const totalTradesInSession = sourceTrades.length;
     const limit = Math.min(Math.max(params?.limit || 1500, 1), 50000);
     const trades = sourceTrades.slice(0, limit);
+    const brokersMaskedIntraday = trades.length > 0 && trades.every((t) => t.buyerBroker === 0 && t.sellerBroker === 0);
 
     const availableDates = Array.from(
-      new Set([...(this.floorsheetManifest?.availableDates || []).slice(-30), ...this.vikingFloorsheetDates.slice(-30)])
+      new Set([
+        ...(this.activeFloorsheetDate ? [this.activeFloorsheetDate] : []),
+        ...(this.floorsheetManifest?.availableDates || []).slice(-30),
+        ...this.vikingFloorsheetDates.slice(-30)
+      ])
     )
       .sort()
       .reverse();
@@ -1636,6 +2532,8 @@ class NepseRealDataService {
       date: targetDate,
       availableDates,
       totalTradesInSession,
+      brokersMaskedIntraday,
+      isLiveSession: this.status.isLiveSession && targetDate === this.activeFloorsheetDate,
       trades,
       brokers: this.brokersMap
     };

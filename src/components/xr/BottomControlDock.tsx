@@ -32,6 +32,7 @@ interface DockProps {
   setExplodedView: (v: number) => void;
   cameraPreset: 'iso' | 'top' | 'eye' | 'drone';
   setCameraPreset: (p: 'iso' | 'top' | 'eye' | 'drone') => void;
+  onTriggerCameraPreset?: () => void;
   autoRotate: boolean;
   setAutoRotate: (r: boolean) => void;
   xrStereoMode: boolean;
@@ -53,6 +54,7 @@ export const BottomControlDock: React.FC<DockProps> = ({
   setExplodedView,
   cameraPreset,
   setCameraPreset,
+  onTriggerCameraPreset,
   autoRotate,
   setAutoRotate,
   xrStereoMode,
@@ -70,7 +72,8 @@ export const BottomControlDock: React.FC<DockProps> = ({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'h' || e.key === 'H') {
-        if ((e.target as HTMLElement)?.tagName !== 'INPUT') {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
           setCollapsed((prev) => !prev);
         }
       }
@@ -86,6 +89,12 @@ export const BottomControlDock: React.FC<DockProps> = ({
     if (next) spatialAudio.playTick();
   };
 
+  const selectCamera = (preset: 'iso' | 'top' | 'eye' | 'drone') => {
+    setCameraPreset(preset);
+    if (onTriggerCameraPreset) onTriggerCameraPreset();
+    spatialAudio.playTransition();
+  };
+
   return (
     <div
       className={`fixed left-1/2 -translate-x-1/2 z-30 transition-all duration-300 ease-out select-none flex flex-col items-center pointer-events-auto ${
@@ -95,8 +104,9 @@ export const BottomControlDock: React.FC<DockProps> = ({
     >
       {/* Collapsible Zen/Cinema Mode Toggle */}
       <button
+        type="button"
         onClick={() => setCollapsed(!collapsed)}
-        className="px-4 py-1 mb-1.5 rounded-full bg-stone-900/90 hover:bg-stone-800 text-stone-300 hover:text-white border border-stone-700/80 text-xs font-mono tracking-wider flex items-center gap-1.5 shadow-lg backdrop-blur-md transition-all active:scale-95"
+        className="px-4 py-1 mb-1.5 rounded-full bg-stone-900/90 hover:bg-stone-800 text-stone-300 hover:text-white border border-stone-700/80 text-xs font-mono tracking-wider flex items-center gap-1.5 shadow-lg backdrop-blur-md transition-all active:scale-95 cursor-pointer"
         title="Toggle HUD (Shortcut: H)"
       >
         {collapsed ? (
@@ -445,52 +455,60 @@ export const BottomControlDock: React.FC<DockProps> = ({
                   Camera:
                 </span>
                 <button
-                  onClick={() => setCameraPreset('iso')}
-                  className={`px-3 py-1 rounded-lg text-xs font-medium border ${
+                  type="button"
+                  onClick={() => selectCamera('iso')}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-all ${
                     cameraPreset === 'iso'
                       ? 'bg-purple-600 text-white border-purple-400 font-semibold'
-                      : 'bg-stone-900 text-stone-300 border-stone-800'
+                      : 'bg-stone-900 text-stone-300 border-stone-800 hover:bg-stone-800'
                   }`}
                 >
                   Isometric
                 </button>
                 <button
-                  onClick={() => setCameraPreset('top')}
-                  className={`px-3 py-1 rounded-lg text-xs font-medium border ${
+                  type="button"
+                  onClick={() => selectCamera('top')}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-all ${
                     cameraPreset === 'top'
                       ? 'bg-purple-600 text-white border-purple-400 font-semibold'
-                      : 'bg-stone-900 text-stone-300 border-stone-800'
+                      : 'bg-stone-900 text-stone-300 border-stone-800 hover:bg-stone-800'
                   }`}
                 >
                   Top-Down
                 </button>
                 <button
-                  onClick={() => setCameraPreset('eye')}
-                  className={`px-3 py-1 rounded-lg text-xs font-medium border ${
+                  type="button"
+                  onClick={() => selectCamera('eye')}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-all ${
                     cameraPreset === 'eye'
                       ? 'bg-purple-600 text-white border-purple-400 font-semibold'
-                      : 'bg-stone-900 text-stone-300 border-stone-800'
+                      : 'bg-stone-900 text-stone-300 border-stone-800 hover:bg-stone-800'
                   }`}
                 >
                   Eye-Level
                 </button>
                 <button
-                  onClick={() => setCameraPreset('drone')}
-                  className={`px-3 py-1 rounded-lg text-xs font-medium border ${
+                  type="button"
+                  onClick={() => selectCamera('drone')}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer transition-all ${
                     cameraPreset === 'drone'
                       ? 'bg-purple-600 text-white border-purple-400 font-semibold'
-                      : 'bg-stone-900 text-stone-300 border-stone-800'
+                      : 'bg-stone-900 text-stone-300 border-stone-800 hover:bg-stone-800'
                   }`}
                 >
                   Drone View
                 </button>
 
                 <button
-                  onClick={() => setAutoRotate(!autoRotate)}
-                  className={`px-3 py-1 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-all ${
+                  type="button"
+                  onClick={() => {
+                    setAutoRotate(!autoRotate);
+                    spatialAudio.playTick();
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-all cursor-pointer ${
                     autoRotate
                       ? 'bg-purple-500/30 text-purple-200 border-purple-400'
-                      : 'bg-stone-900 text-stone-400 border-stone-800'
+                      : 'bg-stone-900 text-stone-400 border-stone-800 hover:text-white'
                   }`}
                 >
                   <RotateCw className={`w-3.5 h-3.5 ${autoRotate ? 'animate-spin' : ''}`} />
@@ -502,21 +520,29 @@ export const BottomControlDock: React.FC<DockProps> = ({
               <div className="flex items-center gap-2">
                 <span className="text-[11px] font-mono text-stone-400 uppercase tracking-wider">Style:</span>
                 <button
-                  onClick={() => setVisualTheme('cyber')}
-                  className={`px-2.5 py-1 rounded-lg text-xs border ${
+                  type="button"
+                  onClick={() => {
+                    setVisualTheme('cyber');
+                    spatialAudio.playTick();
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs border cursor-pointer transition-all ${
                     visualTheme === 'cyber'
                       ? 'bg-sky-500/30 text-sky-300 border-sky-400 font-semibold'
-                      : 'bg-stone-900 text-stone-400 border-stone-800'
+                      : 'bg-stone-900 text-stone-400 border-stone-800 hover:text-white'
                   }`}
                 >
                   Cyber XR
                 </button>
                 <button
-                  onClick={() => setVisualTheme('himalayan')}
-                  className={`px-2.5 py-1 rounded-lg text-xs border ${
+                  type="button"
+                  onClick={() => {
+                    setVisualTheme('himalayan');
+                    spatialAudio.playTick();
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs border cursor-pointer transition-all ${
                     visualTheme === 'himalayan'
                       ? 'bg-sky-500/30 text-sky-300 border-sky-400 font-semibold'
-                      : 'bg-stone-900 text-stone-400 border-stone-800'
+                      : 'bg-stone-900 text-stone-400 border-stone-800 hover:text-white'
                   }`}
                 >
                   Himalayan Slate

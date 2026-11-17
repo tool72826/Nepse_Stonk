@@ -37,8 +37,20 @@ import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
 import { getDirectConnections, RELATIONSHIP_TYPES } from '../../data/relationshipData';
 import { buildStockFullHistoryFromReal, CorporateAction, StockFullHistory } from '../../data/nepseHistoryData';
-import { generate30DayPriceHistory, SparklinePoint, SparklineSummary } from '../../utils/sparklineData';
-import { useMarketSnapshot, useStockDetail, useFloorsheetData } from '../../services/marketDataService';
+import {
+  computeTechnicalIndicators,
+  generate30DayPriceHistory,
+  SparklinePoint,
+  SparklineSummary
+} from '../../utils/sparklineData';
+import {
+  useMarketSnapshot,
+  useStockDetail,
+  useFloorsheetData,
+  useOrderBook,
+  useLiveChartPulse,
+  useStreamTelemetry
+} from '../../services/marketDataService';
 import { TradingViewCandlestickChart } from '../terminal/TradingViewCandlestickChart';
 import {
   ResponsiveContainer,
@@ -96,24 +108,53 @@ export const StockDetailDrawer: React.FC<Props> = ({
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
 
+  const [pulseIntervalMs, setPulseIntervalMs] = useState<number>(10_000);
+
   useEscapeToClose(true, onClose);
 
-  const isPositive = stock.changePercent >= 0;
-  const sectorMeta = NEPSE_SECTORS[stock.sector];
-
-  // Active Snapshot Service, Floorsheet & Real Stock Detail Context
+  // Active Snapshot Service, Floorsheet, Live Pulse & Real Stock Detail Context
   const { asOfDate, fullDate, stocks: snapshotStocks, history30dMap } = useMarketSnapshot();
+  const { pulsedStocks, lastPulseAt } = useLiveChartPulse(pulseIntervalMs);
+  const streamTelemetry = useStreamTelemetry();
   const { trades: floorsheetTrades, brokers: floorsheetBrokers } = useFloorsheetData();
   const { detail: stockDetail, isLoading: isDetailLoading } = useStockDetail(stock.symbol, true);
+  const { orderBook } = useOrderBook(stock.symbol, activeTab === 'overview');
 
-  // 30-Day historical daily price series for mini sparkline
+  const pulsedActiveStock = useMemo(() => {
+    return pulsedStocks.find((s) => s.symbol === stock.symbol) || stock;
+  }, [pulsedStocks, stock]);
+
+  const effectivePeerUniverse = pulsedStocks.length > 0 ? pulsedStocks : snapshotStocks;
+  const isPositive = pulsedActiveStock.changePercent >= 0;
+  const sectorMeta = NEPSE_SECTORS[pulsedActiveStock.sector];
+
+  // 30-Day historical daily price series + live session LTP for mini sparkline
   const sparklineSummary: SparklineSummary = useMemo(() => {
     const realSeries =
       stockDetail?.history30D && stockDetail.history30D.length > 0
         ? stockDetail.history30D.map((d) => ({ date: d.date, price: d.price }))
         : history30dMap[stock.symbol];
-    return generate30DayPriceHistory(stock, realSeries);
-  }, [stock, stockDetail, history30dMap]);
+    return generate30DayPriceHistory(pulsedActiveStock, realSeries);
+  }, [pulsedActiveStock, stock.symbol, stockDetail, history30dMap]);
+
+  // Live technical indicators pulse (RSI-14, MACD 12/26/9, SMA-20, EMA-50) from 1Y/30D + live LTP
+  const technicalPulse = useMemo(() => {
+    const hist1Y = stockDetail?.history1Y || [];
+    const baseSeries =
+      hist1Y.length > 0
+        ? hist1Y.map((pt) => ({ date: pt.date, price: pt.close }))
+        : sparklineSummary.points.map((pt) => ({ date: pt.fullDate, price: pt.price }));
+
+    const merged = [...baseSeries];
+    if (pulsedActiveStock.ltp > 0) {
+      if (merged.length > 0) {
+        merged[merged.length - 1] = { ...merged[merged.length - 1], price: pulsedActiveStock.ltp };
+      } else {
+        merged.push({ date: 'Live', price: pulsedActiveStock.ltp });
+      }
+    }
+    return computeTechnicalIndicators(merged, stock.symbol, lastPulseAt || new Date().toISOString());
+  }, [stockDetail?.history1Y, sparklineSummary.points, pulsedActiveStock.ltp, stock.symbol, lastPulseAt]);
 
   // Fetch 5-year dividend & corporate actions history from real API payload
   const stockHistory: StockFullHistory | null = useMemo(() => {
@@ -171,10 +212,10 @@ export const StockDetailDrawer: React.FC<Props> = ({
     );
   }, [stock.symbol, snapshotStocks, floorsheetTrades, floorsheetBrokers]);
 
-  // Peer-Average Dividend Yield Comparison for the same sector
+  // Peer-Average Dividend Yield Comparison for the same sector (driven by pulsed stocks)
   const sectorPeers = useMemo(() => {
-    return snapshotStocks.filter((s) => s.sector === stock.sector);
-  }, [snapshotStocks, stock.sector]);
+    return effectivePeerUniverse.filter((s) => s.sector === stock.sector);
+  }, [effectivePeerUniverse, stock.sector]);
 
   const peerAnalytics = useMemo(() => {
     if (sectorPeers.length === 0) {
@@ -405,7 +446,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
 
   return (
     <div
-      className="absolute inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -574,17 +615,30 @@ export const StockDetailDrawer: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* 30-Day Historical Price Movement Mini Sparkline Chart */}
-            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1.5 font-mono">
-                  <Activity className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="font-bold text-stone-200">30-Day Price Movement</span>
-                  <span className="text-[10px] text-stone-500 font-mono">
+            {/* 30-Day Historical Price Movement Mini Sparkline + Technical Indicators Pulse */}
+            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 font-mono min-w-0">
+                  <Activity className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="font-bold text-stone-200 truncate">30-Day Price &amp; Technicals</span>
+                  <span className="text-[10px] text-stone-500 font-mono hidden sm:inline">
                     ({sparklineSummary.startDate} – {sparklineSummary.endDate})
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-xs">
+                <div className="flex items-center gap-1.5 font-mono text-xs shrink-0">
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-stone-950 border border-stone-800 text-stone-400 tabular-nums">
+                    {streamTelemetry.mode}
+                  </span>
+                  <select
+                    aria-label="Live chart pulse cadence"
+                    value={pulseIntervalMs}
+                    onChange={(e) => setPulseIntervalMs(Number(e.target.value))}
+                    className="bg-stone-950 border border-stone-800 rounded px-1.5 py-0.5 text-[10px] text-sky-300 font-mono outline-none cursor-pointer"
+                  >
+                    <option value={5000}>5s pulse</option>
+                    <option value={10000}>10s pulse</option>
+                    <option value={15000}>15s pulse</option>
+                  </select>
                   <span className={`font-bold tabular-nums ${sparklineSummary.isPositive ? 'text-emerald-400' : 'text-rose-400'}`}>
                     {sparklineSummary.isPositive ? '+' : ''}{sparklineSummary.netChange.toFixed(1)} ({sparklineSummary.isPositive ? '+' : ''}{sparklineSummary.netChangePercent.toFixed(2)}%)
                   </span>
@@ -620,6 +674,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                       stroke={sparklineSummary.isPositive ? '#10b981' : '#f43f5e'}
                       strokeWidth={2}
                       dot={false}
+                      isAnimationActive={false}
                       activeDot={{
                         r: 4,
                         fill: '#ffffff',
@@ -629,6 +684,50 @@ export const StockDetailDrawer: React.FC<Props> = ({
                     />
                   </LineChart>
                 </ResponsiveContainer>
+              </div>
+
+              {/* Live Technical Indicator Telemetry Strip (RSI-14 / MACD / SMA-20 / EMA-50) */}
+              <div className="grid grid-cols-4 gap-1.5 pt-1.5 border-t border-stone-800/60 text-[10px] font-mono tabular-nums">
+                <div className="p-1.5 rounded bg-stone-950/70 border border-stone-800/60">
+                  <span className="text-stone-500 block text-[9px]">RSI (14)</span>
+                  <span
+                    className={`font-bold ${
+                      technicalPulse.rsi14 === null
+                        ? 'text-stone-400'
+                        : technicalPulse.rsi14 >= 70
+                        ? 'text-rose-400'
+                        : technicalPulse.rsi14 <= 30
+                        ? 'text-emerald-400'
+                        : 'text-sky-300'
+                    }`}
+                  >
+                    {technicalPulse.rsi14 !== null ? technicalPulse.rsi14.toFixed(1) : '—'}
+                  </span>
+                </div>
+                <div className="p-1.5 rounded bg-stone-950/70 border border-stone-800/60">
+                  <span className="text-stone-500 block text-[9px]">MACD</span>
+                  <span
+                    className={`font-bold ${
+                      technicalPulse.macdHistogram !== null && technicalPulse.macdHistogram >= 0
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    {technicalPulse.macd !== null ? `${technicalPulse.macd >= 0 ? '+' : ''}${technicalPulse.macd.toFixed(1)}` : '—'}
+                  </span>
+                </div>
+                <div className="p-1.5 rounded bg-stone-950/70 border border-stone-800/60">
+                  <span className="text-stone-500 block text-[9px]">SMA (20)</span>
+                  <span className="font-bold text-stone-200">
+                    {technicalPulse.sma20 !== null ? `रू ${technicalPulse.sma20.toFixed(0)}` : '—'}
+                  </span>
+                </div>
+                <div className="p-1.5 rounded bg-stone-950/70 border border-stone-800/60">
+                  <span className="text-stone-500 block text-[9px]">EMA (50)</span>
+                  <span className="font-bold text-amber-300">
+                    {technicalPulse.ema50 !== null ? `रू ${technicalPulse.ema50.toFixed(0)}` : '—'}
+                  </span>
+                </div>
               </div>
 
               {/* High / Low / 30D Spread Footnote */}
@@ -767,17 +866,58 @@ export const StockDetailDrawer: React.FC<Props> = ({
               </div>
 
               <div className="bg-stone-900/50 p-2.5 rounded-lg border border-stone-800/80">
-                <div className="text-[10px] text-stone-400 uppercase font-mono">P/E Ratio</div>
-                <div className="font-mono font-bold text-stone-200 mt-0.5">{stock.peRatio.toFixed(1)}x</div>
+                <div className="text-[10px] text-stone-400 uppercase font-mono">P/E &amp; EPS</div>
+                <div className="font-mono font-bold text-stone-200 mt-0.5">
+                  {(() => {
+                    const effectivePe = stock.peRatio > 0 ? stock.peRatio : stock.eps > 0 ? stock.ltp / stock.eps : 0;
+                    return effectivePe > 0 ? `${effectivePe.toFixed(1)}x` : 'N/A';
+                  })()}
+                </div>
                 <div className="text-[10px] text-stone-400">EPS: रू {stock.eps.toFixed(1)}</div>
               </div>
 
               <div className="bg-stone-900/50 p-2.5 rounded-lg border border-stone-800/80">
-                <div className="text-[10px] text-stone-400 uppercase font-mono">Book Value</div>
-                <div className="font-mono font-bold text-stone-200 mt-0.5">रू {stock.bookValue.toFixed(1)}</div>
-                <div className="text-[10px] text-stone-400">Yield: {stock.dividendYield}%</div>
+                <div className="text-[10px] text-stone-400 uppercase font-mono">P/B &amp; Book Value</div>
+                <div className="font-mono font-bold text-stone-200 mt-0.5">
+                  {stock.bookValue > 0 ? `${(stock.ltp / stock.bookValue).toFixed(2)}x` : 'N/A'} · रू {stock.bookValue.toFixed(1)}
+                </div>
+                <div className="text-[10px] text-stone-400">Div Yield: {stock.dividendYield}%</div>
               </div>
             </div>
+
+            {orderBook && orderBook.isLiveDepth && (orderBook.buys.length > 0 || orderBook.sells.length > 0) && (
+              <div className="bg-stone-900/50 border border-emerald-500/30 rounded-xl p-3 text-xs font-mono space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-emerald-400 font-bold flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    Official NEPSE Top-5 Depth
+                  </span>
+                  <span className="text-stone-400">
+                    {(() => {
+                      const bid = orderBook.buys[0]?.price || 0;
+                      const ask = orderBook.sells[0]?.price || 0;
+                      const spreadVal = bid > 0 && ask > 0 ? Math.max(0, ask - bid) : 0;
+                      const spreadPctVal = orderBook.ltp > 0 ? (spreadVal / orderBook.ltp) * 100 : 0;
+                      return `Spread: रू ${spreadVal.toFixed(1)} (${spreadPctVal.toFixed(2)}%)`;
+                    })()}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                  <div className="p-2 rounded bg-emerald-950/30 border border-emerald-900/40 flex items-center justify-between">
+                    <span className="text-stone-400">Best Bid</span>
+                    <span className="font-bold text-emerald-400">
+                      रू {(orderBook.buys[0]?.price || 0).toFixed(1)} × {(orderBook.buys[0]?.quantity || 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded bg-rose-950/30 border border-rose-900/40 flex items-center justify-between">
+                    <span className="text-stone-400">Best Ask</span>
+                    <span className="font-bold text-rose-400">
+                      रू {(orderBook.sells[0]?.price || 0).toFixed(1)} × {(orderBook.sells[0]?.quantity || 0).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 52-Week Range Bar */}
             <div className="bg-stone-900/40 border border-stone-800/80 rounded-xl p-3 text-xs">
@@ -794,7 +934,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                       5,
                       Math.min(
                         95,
-                        ((stock.ltp - stock.low52w) / (stock.high52w - stock.low52w)) * 100
+                        ((stock.ltp - stock.low52w) / (stock.high52w - stock.low52w || 1)) * 100
                       )
                     )}%`,
                   }}
@@ -862,8 +1002,8 @@ export const StockDetailDrawer: React.FC<Props> = ({
 
             {/* Peer Comparison Bar Chart Section (P/E Ratio & Market Cap vs Sector Avg) */}
             <PeerComparisonCard
-              stock={stock}
-              allStocks={snapshotStocks}
+              stock={pulsedActiveStock}
+              allStocks={effectivePeerUniverse}
               onOpenPeerScatter={() => setActiveTab('peerscatter')}
             />
 
@@ -1110,6 +1250,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                             strokeWidth={2.5}
                             dot={{ r: 4, fill: '#10b981', strokeWidth: 0 }}
                             activeDot={{ r: 6 }}
+                            isAnimationActive={false}
                           />
                           <Line
                             type="monotone"
@@ -1119,6 +1260,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                             strokeWidth={1.8}
                             strokeDasharray="3 3"
                             dot={{ r: 3, fill: '#38bdf8', strokeWidth: 0 }}
+                            isAnimationActive={false}
                           />
                           <Line
                             type="monotone"
@@ -1127,6 +1269,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                             stroke="#fbbf24"
                             strokeWidth={1.5}
                             dot={{ r: 3, fill: '#fbbf24', strokeWidth: 0 }}
+                            isAnimationActive={false}
                           />
                         </LineChart>
                       </ResponsiveContainer>
@@ -1157,8 +1300,8 @@ export const StockDetailDrawer: React.FC<Props> = ({
                             }}
                           />
                           <Legend wrapperStyle={{ fontSize: '10px', paddingTop: '4px' }} />
-                          <Bar dataKey="bonusSharePercent" name="Bonus Share %" fill="#10b981" radius={[3, 3, 0, 0]} />
-                          <Bar dataKey="cashDividendPercent" name="Cash Dividend %" fill="#0284c7" radius={[3, 3, 0, 0]} />
+                          <Bar dataKey="bonusSharePercent" name="Bonus Share %" fill="#10b981" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                          <Bar dataKey="cashDividendPercent" name="Cash Dividend %" fill="#0284c7" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                         </BarChart>
                       </ResponsiveContainer>
                     </div>
@@ -1319,7 +1462,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                           strokeDasharray="3 3"
                           label={{ value: 'Avg', fill: '#f59e0b', fontSize: 10, position: 'right' }}
                         />
-                        <Bar dataKey="dividendYield" radius={[4, 4, 0, 0]}>
+                        <Bar dataKey="dividendYield" radius={[4, 4, 0, 0]} isAnimationActive={false}>
                           {peerAnalytics.chartData.map((entry, index) => (
                             <Cell
                               key={`peer-cell-${index}`}

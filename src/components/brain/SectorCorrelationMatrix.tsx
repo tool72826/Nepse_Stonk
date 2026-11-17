@@ -25,7 +25,7 @@ import {
   Legend
 } from 'recharts';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
-import { useMarketSnapshot } from '../../services/marketDataService';
+import { useMarketSnapshot, useLiveChartPulse } from '../../services/marketDataService';
 import {
   computeSectorCorrelationMatrix,
   SectorCorrelationMatrixResult,
@@ -46,7 +46,8 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
   onSelectStock,
   onClose
 }) => {
-  const { stocks: allStocks, history30dMap } = useMarketSnapshot();
+  const { history30dMap } = useMarketSnapshot();
+  const { pulsedStocks: allStocks } = useLiveChartPulse(10_000);
 
   const [activeSymbol, setActiveSymbol] = useState<string>(initialSelectedSymbol);
   const [hoveredCell, setHoveredCell] = useState<{ row: string; col: string; r: number } | null>(null);
@@ -489,6 +490,7 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
                       stroke="#38bdf8"
                       strokeWidth={2.5}
                       dot={false}
+                      isAnimationActive={false}
                       name={currentStock.symbol}
                     />
                     <Line
@@ -498,6 +500,7 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
                       strokeWidth={2}
                       strokeDasharray="4 2"
                       dot={false}
+                      isAnimationActive={false}
                       name={activeComparisonPeer.symbol}
                     />
                   </LineChart>

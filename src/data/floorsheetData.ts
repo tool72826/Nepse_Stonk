@@ -119,11 +119,12 @@ export interface StockBrokerActivity {
   topBuyers: BrokerClusterItem[];
   topSellers: BrokerClusterItem[];
   matchedDirectTrades: NepseFloorSheetTrade[];
+  brokersMaskedIntraday: boolean;
 }
 
 /**
  * Computes institutional broker buy/sell clustering strictly from recorded session floorsheet prints.
- * Returns zeroed totals and empty lists when no prints occurred for the ticker in the active session.
+ * Guards against NEPSE intraday masked broker IDs (0) until post-close reconciliation.
  */
 export function getStockBrokerActivity(
   symbol: string,
@@ -145,7 +146,8 @@ export function getStockBrokerActivity(
       sentiment: 'NEUTRAL',
       topBuyers: [],
       topSellers: [],
-      matchedDirectTrades: []
+      matchedDirectTrades: [],
+      brokersMaskedIntraday: false
     };
   }
 
@@ -156,21 +158,30 @@ export function getStockBrokerActivity(
   let totalBuyAmount = 0;
   let totalSellShares = 0;
   let totalSellAmount = 0;
+  let hasMaskedPrint = false;
 
   for (const t of directTrades) {
-    if (!buyMap[t.buyerBroker]) buyMap[t.buyerBroker] = { shares: 0, amount: 0, count: 0 };
-    buyMap[t.buyerBroker].shares += t.quantity;
-    buyMap[t.buyerBroker].amount += t.amount;
-    buyMap[t.buyerBroker].count += 1;
-    totalBuyShares += t.quantity;
-    totalBuyAmount += t.amount;
+    if (t.buyerBroker > 0) {
+      if (!buyMap[t.buyerBroker]) buyMap[t.buyerBroker] = { shares: 0, amount: 0, count: 0 };
+      buyMap[t.buyerBroker].shares += t.quantity;
+      buyMap[t.buyerBroker].amount += t.amount;
+      buyMap[t.buyerBroker].count += 1;
+      totalBuyShares += t.quantity;
+      totalBuyAmount += t.amount;
+    } else {
+      hasMaskedPrint = true;
+    }
 
-    if (!sellMap[t.sellerBroker]) sellMap[t.sellerBroker] = { shares: 0, amount: 0, count: 0 };
-    sellMap[t.sellerBroker].shares += t.quantity;
-    sellMap[t.sellerBroker].amount += t.amount;
-    sellMap[t.sellerBroker].count += 1;
-    totalSellShares += t.quantity;
-    totalSellAmount += t.amount;
+    if (t.sellerBroker > 0) {
+      if (!sellMap[t.sellerBroker]) sellMap[t.sellerBroker] = { shares: 0, amount: 0, count: 0 };
+      sellMap[t.sellerBroker].shares += t.quantity;
+      sellMap[t.sellerBroker].amount += t.amount;
+      sellMap[t.sellerBroker].count += 1;
+      totalSellShares += t.quantity;
+      totalSellAmount += t.amount;
+    } else {
+      hasMaskedPrint = true;
+    }
   }
 
   const topBuyers: BrokerClusterItem[] = Object.entries(buyMap)
@@ -205,6 +216,8 @@ export function getStockBrokerActivity(
   const sentiment =
     netAmount > 100000 ? 'ACCUMULATION' : netAmount < -100000 ? 'DISTRIBUTION' : 'NEUTRAL';
 
+  const brokersMaskedIntraday = hasMaskedPrint && topBuyers.length === 0 && topSellers.length === 0;
+
   return {
     symbol: sym,
     totalBuyShares,
@@ -216,6 +229,7 @@ export function getStockBrokerActivity(
     sentiment,
     topBuyers,
     topSellers,
-    matchedDirectTrades: directTrades
+    matchedDirectTrades: directTrades,
+    brokersMaskedIntraday
   };
 }

@@ -607,7 +607,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
               NEPSE Corporate &amp; Institutional Nexus
             </span>
             <span className="text-[10px] px-2 py-0.5 rounded bg-sky-950 border border-sky-800 text-sky-300 font-mono">
-              190+ Tickers &amp; Promoters
+              {entityNodes.length} Entities &amp; Tickers
             </span>
           </div>
           <p className="text-xs text-stone-400">

@@ -1,7 +1,24 @@
-import { useState, useEffect, useCallback } from 'react';
-import { INITIAL_MARKET_SUMMARY, NepseStock, MarketSummary } from '../data/nepseData';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  INITIAL_MARKET_SUMMARY,
+  NepseStock,
+  MarketSummary,
+  SubIndexItem,
+  OrderBookPayload,
+  IntradayBar,
+  NepseScheduleStatus,
+  getNepseScheduleNpt
+} from '../data/nepseData';
 import type { NepseFloorSheetTrade, NepseBroker } from '../data/floorsheetData';
 import type { HistoricalPricePoint, CorporateAction, MultiYearFinancial, NepseIndexMilestone } from '../data/nepseHistoryData';
+import { adaptiveNepseClient } from '../../client/useAdaptiveNepseStream';
+import type {
+  FloorSheetEntry,
+  OrderBookSnapshot,
+  StreamConnectionStatus,
+  StreamQuoteItem,
+  TransportMode
+} from '../../types/marketStream';
 
 export interface SnapshotMetadata {
   id: string;
@@ -28,6 +45,7 @@ export interface MarketSnapshotPayload {
   stocks: NepseStock[];
   totalListedSecurities: number;
   indices?: any[];
+  subIndices?: SubIndexItem[];
   syncMeta?: {
     lastSyncedAt: string | null;
     sourceLabel: string;
@@ -80,6 +98,7 @@ export interface RealStockDetailPayload {
   history1Y: HistoricalPricePoint[];
   history5Y: HistoricalPricePoint[];
   historyMAX: HistoricalPricePoint[];
+  intradayBars?: IntradayBar[];
   allTimeHigh: number;
   allTimeHighDate: string;
   allTimeLow: number;
@@ -117,6 +136,8 @@ export interface FloorsheetPayload {
   totalTradesInSession: number;
   trades: NepseFloorSheetTrade[];
   brokers: Record<number, NepseBroker>;
+  brokersMaskedIntraday?: boolean;
+  isLiveSession?: boolean;
 }
 
 export interface SyncStatus {
@@ -128,6 +149,24 @@ export interface SyncStatus {
   totalStocks: number;
   totalFloorsheetTrades: number;
   totalBrokers: number;
+  isLiveSession?: boolean;
+  brokersMaskedIntraday?: boolean;
+  lastLiveTickAt?: string | null;
+  schedule?: NepseScheduleStatus;
+}
+
+interface LiveMarketBroadcast {
+  type: 'snapshot_delta';
+  ts: string;
+  activeDate: string;
+  isLiveSession: boolean;
+  brokersMaskedIntraday: boolean;
+  schedule: NepseScheduleStatus;
+  marketSummary: MarketSummary;
+  stocks: NepseStock[];
+  subIndices: SubIndexItem[];
+  latestTrades: NepseFloorSheetTrade[];
+  totalTradesInSession: number;
 }
 
 type Listener = () => void;
@@ -138,7 +177,7 @@ class CentralMarketDataService {
     date: '',
     displayDate: 'Syncing...',
     eventName: 'Synchronizing NEPSE Market Feeds',
-    eraDescription: 'Loading real NEPSE closing quotes, financials, and floorsheet prints.',
+    eraDescription: 'Loading real NEPSE quotes, financials, and floorsheet prints.',
     category: 'CURRENT_SESSION',
     marketSummary: INITIAL_MARKET_SUMMARY,
     stocks: [],
@@ -149,12 +188,15 @@ class CentralMarketDataService {
   private availableSnapshots: SnapshotMetadata[] = [];
   private history30dMap: Record<string, Array<{ date: string; price: number }>> = {};
   private macroRegulatory: MacroRegulatoryPayload | null = null;
+  private subIndices: SubIndexItem[] = [];
   private floorsheetPayload: FloorsheetPayload = {
     date: '',
     availableDates: [],
     totalTradesInSession: 0,
     trades: [],
-    brokers: {}
+    brokers: {},
+    brokersMaskedIntraday: false,
+    isLiveSession: false
   };
   private indexHistory: {
     seriesAllTime: Array<{ date: string; index: number; volumeArba: number }>;
@@ -170,15 +212,32 @@ class CentralMarketDataService {
     lastError: null,
     totalStocks: 0,
     totalFloorsheetTrades: 0,
-    totalBrokers: 0
+    totalBrokers: 0,
+    isLiveSession: false,
+    brokersMaskedIntraday: false,
+    lastLiveTickAt: null,
+    schedule: getNepseScheduleNpt()
+  };
+
+  private orderBooksMap: Record<string, OrderBookSnapshot> = {};
+  private streamTelemetry: {
+    status: StreamConnectionStatus;
+    mode: TransportMode;
+    lastUpdated: string | null;
+  } = {
+    status: 'CONNECTING',
+    mode: 'WS',
+    lastUpdated: null
   };
 
   private isBootstrapping = true;
   private errorMessage: string | null = null;
   private listeners: Set<Listener> = new Set();
+  private streamUnsubscribe: (() => void) | null = null;
 
   constructor() {
     void this.bootstrapAll();
+    this.initLiveStream();
   }
 
   public async bootstrapAll(): Promise<void> {
@@ -187,19 +246,23 @@ class CentralMarketDataService {
     this.notify();
 
     try {
-      const [currentRes, snapsRes, histRes, fsRes, macroRes, statusRes] = await Promise.all([
+      const [currentRes, snapsRes, histRes, fsRes, macroRes, statusRes, subIdxRes] = await Promise.all([
         fetch('/api/market/snapshot/current'),
         fetch('/api/market/snapshots'),
         fetch('/api/market/histories/30d'),
         fetch('/api/market/floorsheet?limit=2500'),
         fetch('/api/market/macro-regulatory'),
-        fetch('/api/market/status')
+        fetch('/api/market/status'),
+        fetch('/api/market/subindices')
       ]);
 
       if (currentRes.ok) {
         const snap = (await currentRes.json()) as MarketSnapshotPayload;
         if (snap && Array.isArray(snap.stocks)) {
           this.activeSnapshot = snap;
+          if (Array.isArray(snap.subIndices) && snap.subIndices.length > 0) {
+            this.subIndices = snap.subIndices;
+          }
         }
       } else {
         throw new Error(`Failed to fetch current NEPSE snapshot (${currentRes.status})`);
@@ -233,6 +296,13 @@ class CentralMarketDataService {
       if (statusRes.ok) {
         this.syncStatus = (await statusRes.json()) as SyncStatus;
       }
+
+      if (subIdxRes.ok) {
+        const data = await subIdxRes.json();
+        if (Array.isArray(data?.subIndices)) {
+          this.subIndices = data.subIndices;
+        }
+      }
     } catch (err: any) {
       console.error('[MarketDataService] Bootstrap error:', err);
       this.errorMessage = err?.message || 'Unable to reach NEPSE backend sync service.';
@@ -240,6 +310,146 @@ class CentralMarketDataService {
       this.isBootstrapping = false;
       this.notify();
     }
+  }
+
+  private mergeStreamQuoteIntoExisting(existingStocks: NepseStock[], incoming: StreamQuoteItem[]): NepseStock[] {
+    if (incoming.length === 0) return existingStocks;
+    const bySymbol = new Map<string, NepseStock>(existingStocks.map((s) => [s.symbol, s]));
+    for (const q of incoming) {
+      const prev = bySymbol.get(q.symbol);
+      if (prev) {
+        bySymbol.set(q.symbol, {
+          ...prev,
+          ltp: q.ltp,
+          change: q.change,
+          changePercent: q.changePercent,
+          high: q.high,
+          low: q.low,
+          open: q.open,
+          previousClose: q.previousClose,
+          volume: q.volume,
+          turnover: q.turnover,
+          marketCapCrores: q.marketCapCrores,
+          peRatio: q.peRatio,
+          eps: q.eps,
+          bookValue: q.bookValue,
+          dividendYield: q.dividendYield,
+          high52w: q.high52w,
+          low52w: q.low52w
+        });
+      } else {
+        bySymbol.set(q.symbol, {
+          symbol: q.symbol,
+          name: q.name,
+          sector: q.sector,
+          ltp: q.ltp,
+          change: q.change,
+          changePercent: q.changePercent,
+          high: q.high,
+          low: q.low,
+          open: q.open,
+          previousClose: q.previousClose,
+          volume: q.volume,
+          turnover: q.turnover,
+          marketCapCrores: q.marketCapCrores,
+          peRatio: q.peRatio,
+          eps: q.eps,
+          bookValue: q.bookValue,
+          dividendYield: q.dividendYield,
+          high52w: q.high52w,
+          low52w: q.low52w,
+          historicalPrices: [{ date: 'Live', price: q.ltp }],
+          quarterlyFinancials: [],
+          description: `${q.name} (${q.symbol}) — Listed on Nepal Stock Exchange (${q.sector} Sector).`,
+          keyInsights: [`Live NEPSE quote: NPR ${q.ltp.toFixed(2)}`]
+        });
+      }
+    }
+    return Array.from(bySymbol.values()).sort((a, b) => b.turnover - a.turnover);
+  }
+
+  private mapEntryToTrade(entry: FloorSheetEntry): NepseFloorSheetTrade {
+    return {
+      tradeId: entry.contractId,
+      time: entry.time,
+      symbol: entry.symbol,
+      buyerBroker: entry.buyerBroker,
+      sellerBroker: entry.sellerBroker,
+      quantity: entry.quantity,
+      rate: entry.rate,
+      amount: entry.amount
+    };
+  }
+
+  private initLiveStream(): void {
+    if (typeof window === 'undefined') return;
+    if (this.streamUnsubscribe) return;
+
+    this.streamUnsubscribe = adaptiveNepseClient.subscribe((streamState) => {
+      this.streamTelemetry = {
+        status: streamState.status,
+        mode: streamState.mode,
+        lastUpdated: streamState.lastUpdated
+      };
+
+      if (Object.keys(streamState.orderBooks).length > 0) {
+        this.orderBooksMap = {
+          ...this.orderBooksMap,
+          ...streamState.orderBooks
+        };
+      }
+
+      if (streamState.schedule) {
+        this.syncStatus = {
+          ...this.syncStatus,
+          isLiveSession: streamState.isLiveSession,
+          brokersMaskedIntraday: streamState.brokersMaskedIntraday,
+          schedule: streamState.schedule,
+          lastLiveTickAt: streamState.lastUpdated || this.syncStatus.lastLiveTickAt,
+          totalStocks: streamState.stocks.length || this.syncStatus.totalStocks,
+          totalFloorsheetTrades: streamState.totalTradesInSession || this.syncStatus.totalFloorsheetTrades
+        };
+      }
+
+      if (streamState.subIndices.length > 0) {
+        this.subIndices = streamState.subIndices;
+      }
+
+      if (this.activeSnapshot.category === 'CURRENT_SESSION') {
+        const nextStocks =
+          streamState.stocks.length > 0
+            ? this.mergeStreamQuoteIntoExisting(this.activeSnapshot.stocks, streamState.stocks)
+            : this.activeSnapshot.stocks;
+
+        this.activeSnapshot = {
+          ...this.activeSnapshot,
+          date: streamState.activeDate || this.activeSnapshot.date,
+          marketSummary: streamState.marketSummary || this.activeSnapshot.marketSummary,
+          stocks: nextStocks,
+          subIndices: this.subIndices
+        };
+      }
+
+      if (streamState.floorsheet.length > 0) {
+        const incomingTrades = streamState.floorsheet.map((entry) => this.mapEntryToTrade(entry));
+        const incomingIds = new Set(incomingTrades.map((t) => t.tradeId));
+        const preserved = this.floorsheetPayload.trades.filter((t) => !incomingIds.has(t.tradeId));
+        const merged = [...incomingTrades, ...preserved]
+          .sort((a, b) => b.tradeId - a.tradeId)
+          .slice(0, 3000);
+
+        this.floorsheetPayload = {
+          ...this.floorsheetPayload,
+          date: streamState.activeDate || this.floorsheetPayload.date,
+          totalTradesInSession: Math.max(streamState.totalTradesInSession, merged.length),
+          trades: merged,
+          brokersMaskedIntraday: streamState.brokersMaskedIntraday,
+          isLiveSession: streamState.isLiveSession
+        };
+      }
+
+      this.notify();
+    });
   }
 
   public async manualSync(): Promise<boolean> {
@@ -279,12 +489,14 @@ class CentralMarketDataService {
     symbol?: string;
     broker?: number;
     limit?: number;
+    live?: boolean;
   }): Promise<FloorsheetPayload> {
     const qs = new URLSearchParams();
     if (params?.date) qs.set('date', params.date);
     if (params?.symbol) qs.set('symbol', params.symbol);
     if (params?.broker) qs.set('broker', String(params.broker));
     if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.live) qs.set('live', 'true');
 
     const res = await fetch(`/api/market/floorsheet?${qs.toString()}`);
     if (res.ok) {
@@ -296,6 +508,34 @@ class CentralMarketDataService {
       return data;
     }
     return this.floorsheetPayload;
+  }
+
+  public async fetchOrderBook(symbol: string): Promise<OrderBookPayload | null> {
+    try {
+      const res = await fetch(`/api/market/orderbook/${encodeURIComponent(symbol.trim().toUpperCase())}`);
+      if (res.ok) {
+        return (await res.json()) as OrderBookPayload;
+      }
+    } catch (e) {
+      console.warn(`[MarketDataService] Order book fetch failed for ${symbol}:`, e);
+    }
+    return null;
+  }
+
+  public async fetchSubIndices(): Promise<SubIndexItem[]> {
+    try {
+      const res = await fetch('/api/market/subindices');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.subIndices)) {
+          this.subIndices = data.subIndices;
+          this.notify();
+        }
+      }
+    } catch (e) {
+      console.warn('[MarketDataService] Sub-indices fetch failed:', e);
+    }
+    return this.subIndices;
   }
 
   public async fetchStockDetail(symbol: string, live = false): Promise<RealStockDetailPayload | null> {
@@ -344,12 +584,24 @@ class CentralMarketDataService {
     return this.floorsheetPayload;
   }
 
+  public getSubIndices(): SubIndexItem[] {
+    return this.subIndices;
+  }
+
   public getSyncState() {
     return {
       isBootstrapping: this.isBootstrapping,
       syncStatus: this.syncStatus,
       errorMessage: this.errorMessage
     };
+  }
+
+  public getOrderBooksMap(): Record<string, OrderBookSnapshot> {
+    return this.orderBooksMap;
+  }
+
+  public getStreamTelemetry() {
+    return this.streamTelemetry;
   }
 
   public getIndexHistorySnapshot() {
@@ -412,6 +664,7 @@ export function useMarketSnapshot() {
     history30dMap: marketDataService.getHistory30dMap(),
     macroRegulatory: marketDataService.getMacroRegulatory(),
     floorsheet: marketDataService.getFloorsheetPayload(),
+    subIndices: marketDataService.getSubIndices(),
     syncStatus,
     errorMessage,
     selectSnapshot,
@@ -433,6 +686,135 @@ export function useMacroRegulatory() {
   const [, setTick] = useState(0);
   useEffect(() => marketDataService.subscribe(() => setTick((t) => t + 1)), []);
   return marketDataService.getMacroRegulatory();
+}
+
+export function useSubIndices() {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const unsub = marketDataService.subscribe(() => setTick((t) => t + 1));
+    if (marketDataService.getSubIndices().length === 0) {
+      void marketDataService.fetchSubIndices();
+    }
+    return unsub;
+  }, []);
+  return marketDataService.getSubIndices();
+}
+
+export function useOrderBook(symbol: string | null, enabled = true) {
+  const normalizedSymbol = symbol ? symbol.trim().toUpperCase() : null;
+  const [orderBook, setOrderBook] = useState<OrderBookPayload | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const refresh = useCallback(async () => {
+    if (!normalizedSymbol || !enabled) return;
+    const data = await marketDataService.fetchOrderBook(normalizedSymbol);
+    if (data) {
+      setOrderBook(data);
+    }
+  }, [normalizedSymbol, enabled]);
+
+  useEffect(() => {
+    if (!normalizedSymbol || !enabled) {
+      setOrderBook(null);
+      return;
+    }
+
+    adaptiveNepseClient.subscribeSymbols([normalizedSymbol]);
+    let cancelled = false;
+    setIsLoading(true);
+
+    const cachedPushed = marketDataService.getOrderBooksMap()[normalizedSymbol];
+    if (cachedPushed) {
+      setOrderBook(cachedPushed);
+      setIsLoading(false);
+    }
+
+    marketDataService.fetchOrderBook(normalizedSymbol).then((data) => {
+      if (!cancelled && data) {
+        setOrderBook(data);
+        setIsLoading(false);
+      } else if (!cancelled) {
+        setIsLoading(false);
+      }
+    });
+
+    const unsub = marketDataService.subscribe(() => {
+      const pushed = marketDataService.getOrderBooksMap()[normalizedSymbol];
+      if (!cancelled && pushed) {
+        setOrderBook(pushed);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+      adaptiveNepseClient.unsubscribeSymbols([normalizedSymbol]);
+    };
+  }, [normalizedSymbol, enabled]);
+
+  return { orderBook, isLoading, refresh };
+}
+
+export function useStreamTelemetry() {
+  const [, setTick] = useState(0);
+  useEffect(() => marketDataService.subscribe(() => setTick((t) => t + 1)), []);
+  return marketDataService.getStreamTelemetry();
+}
+
+export function useLiveChartPulse(intervalMs = 10_000) {
+  const clampedMs = Math.min(15_000, Math.max(5_000, intervalMs));
+  const [pulseState, setPulseState] = useState(() => {
+    const snap = marketDataService.getActiveSnapshot();
+    return {
+      pulseSeq: 0,
+      pulsedStocks: snap.stocks,
+      pulsedMarketSummary: snap.marketSummary,
+      pulsedSubIndices: marketDataService.getSubIndices(),
+      lastPulseAt: marketDataService.getStreamTelemetry().lastUpdated
+    };
+  });
+
+  const latestSnapRef = useRef(marketDataService.getActiveSnapshot());
+  const latestSubRef = useRef(marketDataService.getSubIndices());
+
+  useEffect(() => {
+    const unsub = marketDataService.subscribe(() => {
+      const snap = marketDataService.getActiveSnapshot();
+      latestSnapRef.current = snap;
+      latestSubRef.current = marketDataService.getSubIndices();
+
+      setPulseState((prev) => {
+        if (prev.pulsedStocks.length === 0 && snap.stocks.length > 0) {
+          return {
+            pulseSeq: prev.pulseSeq + 1,
+            pulsedStocks: snap.stocks,
+            pulsedMarketSummary: snap.marketSummary,
+            pulsedSubIndices: latestSubRef.current,
+            lastPulseAt: marketDataService.getStreamTelemetry().lastUpdated
+          };
+        }
+        return prev;
+      });
+    });
+
+    const timer = setInterval(() => {
+      const snap = latestSnapRef.current;
+      setPulseState((prev) => ({
+        pulseSeq: prev.pulseSeq + 1,
+        pulsedStocks: snap.stocks,
+        pulsedMarketSummary: snap.marketSummary,
+        pulsedSubIndices: latestSubRef.current,
+        lastPulseAt: marketDataService.getStreamTelemetry().lastUpdated || new Date().toISOString()
+      }));
+    }, clampedMs);
+
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
+  }, [clampedMs]);
+
+  return pulseState;
 }
 
 export function useStockDetail(symbol: string | null, live = false) {

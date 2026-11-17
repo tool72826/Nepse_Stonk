@@ -19,6 +19,7 @@ import {
   CustodialDematAccount,
   SimulatedTradeExecution
 } from '../../services/algorithmicExecutionEngine';
+import { useOrderBook } from '../../services/marketDataService';
 
 interface Props {
   isOpen: boolean;
@@ -45,6 +46,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
   const [executionMessage, setExecutionMessage] = useState<string | null>(null);
 
   useEscapeToClose(isOpen, onClose);
+  const { orderBook } = useOrderBook(selectedSymbol, isOpen && activeTab === 'staging');
 
   // Hydrate initial custodial demat once stocks load if empty
   useEffect(() => {
@@ -280,11 +282,11 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                 <div className="p-4 rounded-xl bg-stone-950 border border-stone-800 space-y-3 text-xs font-mono">
                   <div className="flex items-center justify-between border-b border-stone-800 pb-2">
                     <span className="font-bold text-white uppercase tracking-wider">Order Parameters</span>
-                    <span className="text-stone-400">NEPSE Session 11:00-15:00</span>
+                    <span className="text-stone-400">Mon–Fri 11:00–15:00 NPT</span>
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-stone-400 text-[11px]">Select Listed Ticker</label>
+                    <label className="text-stone-400 text-[11px]">Select Listed Ticker ({stocks.length})</label>
                     <select
                       value={selectedSymbol}
                       onChange={(e) => {
@@ -293,11 +295,13 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                       }}
                       className="w-full bg-stone-900 border border-stone-800 rounded-lg p-2 text-white font-bold text-xs outline-none focus:border-cyan-500"
                     >
-                      {stocks.slice(0, 60).map((s) => (
-                        <option key={s.symbol} value={s.symbol}>
-                          {s.symbol} · {s.name} (LTP रू {s.ltp.toFixed(1)})
-                        </option>
-                      ))}
+                      {[...stocks]
+                        .sort((a, b) => a.symbol.localeCompare(b.symbol))
+                        .map((s) => (
+                          <option key={s.symbol} value={s.symbol}>
+                            {s.symbol} · {s.name} (LTP रू {s.ltp.toFixed(1)})
+                          </option>
+                        ))}
                     </select>
                   </div>
 
@@ -378,6 +382,27 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                       </button>
                     ))}
                   </div>
+
+                  {(() => {
+                    const bestBid = orderBook?.buys?.[0];
+                    const bestAsk = orderBook?.sells?.[0];
+                    const spread = bestBid && bestAsk ? (bestAsk.price - bestBid.price).toFixed(1) : null;
+                    return (
+                      <div className="px-3 py-2 rounded-lg bg-stone-900/90 border border-stone-800 flex items-center justify-between text-[11px]">
+                        <div className="flex items-center gap-3">
+                          <span className="text-emerald-400 font-semibold tabular-nums">
+                            Bid: {bestBid ? `रू ${bestBid.price.toFixed(1)} (${bestBid.quantity})` : '—'}
+                          </span>
+                          <span className="text-rose-400 font-semibold tabular-nums">
+                            Ask: {bestAsk ? `रू ${bestAsk.price.toFixed(1)} (${bestAsk.quantity})` : '—'}
+                          </span>
+                        </div>
+                        <span className="text-stone-400 tabular-nums">
+                          {spread !== null ? `Spread: रू ${spread}` : orderBook?.marketStatus === 'OPEN' ? 'Depth Sync' : 'Market Closed'}
+                        </span>
+                      </div>
+                    );
+                  })()}
 
                   <button
                     onClick={handleExecutePlan}

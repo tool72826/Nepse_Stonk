@@ -371,6 +371,49 @@ export function buildEntityNodes(stocks: NepseStock[] = marketDataService.getAct
     }
   });
 
+  const fs = marketDataService.getFloorsheetPayload();
+  if (fs && fs.brokers) {
+    Object.values(fs.brokers).forEach((b) => {
+      if (!b || !b.brokerNo || b.brokerNo <= 0) return;
+      const bId = `broker_${b.brokerNo}`;
+      if (!nodeMap.has(bId)) {
+        nodeMap.set(bId, {
+          id: bId,
+          label: `Broker #${b.brokerNo}`,
+          sublabel: b.name,
+          type: 'broker',
+          category: b.status || 'Licensed NEPSE Broker',
+          importance: 6,
+          details: `${b.name} (Broker #${b.brokerNo}, ${b.location || 'Kathmandu'}). Active licensed NEPSE trading member.`,
+          evidenceSource: 'NEPSE Broker Member Directory'
+        });
+      }
+    });
+  }
+
+  if (fs && Array.isArray(fs.trades)) {
+    const activeBrokerIds = new Set<number>();
+    for (const t of fs.trades) {
+      if (t.buyerBroker > 0) activeBrokerIds.add(t.buyerBroker);
+      if (t.sellerBroker > 0) activeBrokerIds.add(t.sellerBroker);
+    }
+    activeBrokerIds.forEach((bNo) => {
+      const bId = `broker_${bNo}`;
+      if (!nodeMap.has(bId)) {
+        nodeMap.set(bId, {
+          id: bId,
+          label: `Broker #${bNo}`,
+          sublabel: fs.brokers?.[bNo]?.name || `NEPSE Member #${bNo}`,
+          type: 'broker',
+          category: 'Active Floor Desk',
+          importance: 6,
+          details: `Licensed NEPSE trading desk #${bNo} recorded in active floorsheet prints.`,
+          evidenceSource: `NEPSE Floorsheet (${fs.date || 'Active Session'})`
+        });
+      }
+    });
+  }
+
   return Array.from(nodeMap.values());
 }
 
@@ -731,7 +774,7 @@ export function buildRelationshipEdges(
       const bId = `broker_${realPrint.broker}`;
       generatedEdges.push({
         id: `gen_brk_${edgeIdCounter++}`,
-        source: CORE_PROMOTERS_AND_LEADERS.some((n) => n.id === bId) ? bId : 'broker_58',
+        source: bId,
         target: stockNodeId,
         type: 'broker_flow',
         label: `Floor Print Broker #${realPrint.broker}`,

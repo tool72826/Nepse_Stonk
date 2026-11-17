@@ -502,8 +502,8 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
                     fontSize: '12px'
                   }}
                 />
-                <Bar yAxisId="left" dataKey="delta15m" name="Session Change %" fill="#10b981" radius={[4, 4, 0, 0]} />
-                <Line yAxisId="right" type="monotone" dataKey="velocity" name="Prints / Activity" stroke="#f59e0b" strokeWidth={2} />
+                <Bar yAxisId="left" dataKey="delta15m" name="Session Change %" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                <Line yAxisId="right" type="monotone" dataKey="velocity" name="Prints / Activity" stroke="#f59e0b" strokeWidth={2} isAnimationActive={false} />
               </ComposedChart>
             </ResponsiveContainer>
           </div>

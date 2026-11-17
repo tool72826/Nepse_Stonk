@@ -128,7 +128,7 @@ export function AgentTimeline({ events, running, paused, hasReport, onViewReport
                <HelpCircle className="w-5 h-5 text-yellow-500 shrink-0" />
                <div>
                   <h3 className="font-bold text-white text-base tracking-tight">Strategic Decision Required</h3>
-                  <p className="text-sm text-white/70 font-medium mt-0.5">I found conflicting reports on their new EV timeline...</p>               </div>
+                  <p className="text-sm text-white/70 font-medium mt-0.5">Conflicting disclosures identified across NEPSE quarterly filings...</p>               </div>
              </div>
              <ChevronDown className="w-5 h-5 text-white/50 -rotate-90" />
            </motion.div>

@@ -113,9 +113,35 @@ function aggregateByBucket(
   return Array.from(buckets.values());
 }
 
+function toHeikinAshi(candles: CandlestickData<Time>[]): CandlestickData<Time>[] {
+  if (candles.length === 0) return candles;
+  const out: CandlestickData<Time>[] = [];
+  let prevHaOpen = candles[0].open;
+  let prevHaClose = candles[0].close;
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const haClose = (c.open + c.high + c.low + c.close) / 4;
+    const haOpen = i === 0 ? (c.open + c.close) / 2 : (prevHaOpen + prevHaClose) / 2;
+    const haHigh = Math.max(c.high, haOpen, haClose);
+    const haLow = Math.min(c.low, haOpen, haClose);
+    out.push({
+      time: c.time,
+      open: Number(haOpen.toFixed(2)),
+      high: Number(haHigh.toFixed(2)),
+      low: Number(haLow.toFixed(2)),
+      close: Number(haClose.toFixed(2))
+    });
+    prevHaOpen = haOpen;
+    prevHaClose = haClose;
+  }
+  return out;
+}
+
 function buildRealSeries(
   rawCandlesInput: RawCandle[],
-  stock: NepseStock
+  stock: NepseStock,
+  useHeikinAshi = false
 ): {
   candles: CandlestickData<Time>[];
   volumes: HistogramData<Time>[];
@@ -143,13 +169,14 @@ function buildRealSeries(
       }]
     : [];
 
-  const candles: CandlestickData<Time>[] = rawCandles.map((c) => ({
+  const standardCandles: CandlestickData<Time>[] = rawCandles.map((c) => ({
     time: c.time,
     open: c.open,
     high: c.high,
     low: c.low,
     close: c.close
   }));
+  const candles = useHeikinAshi ? toHeikinAshi(standardCandles) : standardCandles;
 
   const volumes: HistogramData<Time>[] = rawCandles.map((c) => ({
     time: c.time,
@@ -272,7 +299,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
   useEscapeToClose(showIndicatorsMenu, () => setShowIndicatorsMenu(false));
 
   const { detail, isLoading } = useStockDetail(stock.symbol, false);
-  const { trades } = useFloorsheetData();
+  const { trades, date: sessionDate } = useFloorsheetData();
 
   const [indicators, setIndicators] = useState<IndicatorConfig>({
     sma20: true,
@@ -299,27 +326,66 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
   const data = useMemo(() => {
     const isWeekly = timeframe === '1W';
     const isMonthly = timeframe === '1M_MONTH';
+    const useHeikin = chartStyle === 'HeikinAshi';
 
     if (timeframe === '1M' || timeframe === '5M' || timeframe === '15M') {
-      // Build session intraday bars from real floorsheet prints if present, else fallback to 1Y daily OHLCV
+      // 1. Prefer official NEPSE intraday bars if available for active/latest session
+      if (detail?.intradayBars && detail.intradayBars.length >= 2) {
+        const intradayBars: RawCandle[] = [];
+        let lastUnix = 0;
+        for (const bar of detail.intradayBars) {
+          let unixSec = Number(bar.time);
+          if (!Number.isFinite(unixSec) || unixSec <= 0) {
+            const parsed = Date.parse(String(bar.time));
+            unixSec = Number.isFinite(parsed) ? Math.floor(parsed / 1000) : 0;
+          }
+          if (unixSec <= 0 || !Number.isFinite(bar.close) || bar.close <= 0) continue;
+          if (unixSec <= lastUnix) unixSec = lastUnix + 60;
+          lastUnix = unixSec;
+          intradayBars.push({
+            time: unixSec as Time,
+            open: bar.open > 0 ? bar.open : bar.close,
+            high: bar.high > 0 ? bar.high : bar.close,
+            low: bar.low > 0 ? bar.low : bar.close,
+            close: bar.close,
+            volume: bar.volume || 0
+          });
+        }
+        if (intradayBars.length >= 2) {
+          return buildRealSeries(intradayBars, stock, useHeikin);
+        }
+      }
+
+      // 2. Fallback: Build intraday execution tape candles from real floorsheet prints
       const symTrades = trades
         .filter((t) => t.symbol === stock.symbol)
         .sort((a, b) => a.tradeId - b.tradeId);
 
       if (symTrades.length >= 3) {
-        const bucketCount = Math.min(40, Math.max(5, Math.floor(symTrades.length / 2)));
+        const bucketCount = Math.min(45, Math.max(5, Math.floor(symTrades.length / 2)));
         const chunkSize = Math.max(1, Math.ceil(symTrades.length / bucketCount));
-        const baseUnix = Math.floor(Date.now() / 1000) - bucketCount * 300;
+        const dateBase = sessionDate || new Date().toISOString().slice(0, 10);
         const bars: RawCandle[] = [];
+        let prevTime = 0;
+
         for (let idx = 0; idx < symTrades.length; idx += chunkSize) {
           const slice = symTrades.slice(idx, idx + chunkSize);
+          const firstTimeStr = (slice[0].time || '11:00:00').trim();
+          const hms = firstTimeStr.length === 5 ? `${firstTimeStr}:00` : firstTimeStr.slice(0, 8);
+          let unixSec = Math.floor(Date.parse(`${dateBase}T${hms}+05:45`) / 1000);
+          if (!Number.isFinite(unixSec) || unixSec <= 0) {
+            unixSec = Math.floor(Date.now() / 1000) - (bucketCount - bars.length) * 300;
+          }
+          if (unixSec <= prevTime) unixSec = prevTime + 60;
+          prevTime = unixSec;
+
           const open = slice[0].rate;
           const close = slice[slice.length - 1].rate;
           const high = Math.max(...slice.map((s) => s.rate));
           const low = Math.min(...slice.map((s) => s.rate));
           const volume = slice.reduce((acc, s) => acc + s.quantity, 0);
           bars.push({
-            time: (baseUnix + bars.length * 300) as Time,
+            time: unixSec as Time,
             open,
             high,
             low,
@@ -327,7 +393,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
             volume
           });
         }
-        return buildRealSeries(bars, stock);
+        return buildRealSeries(bars, stock, useHeikin);
       }
     }
 
@@ -346,8 +412,8 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
       dailySource,
       isMonthly ? 'MONTHLY' : isWeekly ? 'WEEKLY' : 'DAILY'
     );
-    return buildRealSeries(aggregated, stock);
-  }, [detail, trades, stock, timeframe]);
+    return buildRealSeries(aggregated, stock, useHeikin);
+  }, [detail, trades, sessionDate, stock, timeframe, chartStyle]);
 
   useEffect(() => {
     if (initialTimeFrame) setTimeframe(initialTimeFrame);
@@ -488,12 +554,49 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
         priceScaleId: 'volume'
       });
       chart.priceScale('volume').applyOptions({
-        scaleMargins: { top: 0.75, bottom: 0 }
+        scaleMargins: { top: indicators.rsi || indicators.macd ? 0.62 : 0.75, bottom: indicators.rsi || indicators.macd ? 0.22 : 0 }
       });
       volumeSeries.setData(data.volumes);
     }
 
-    if (indicators.institutionalFlow && !indicators.volume && data.instFlowData.length > 0) {
+    if (indicators.rsi && data.rsiData.length > 0) {
+      const rsiSeries = chart.addSeries(LineSeries, {
+        color: '#c084fc',
+        lineWidth: 2,
+        priceScaleId: 'rsi',
+        title: 'RSI(14)'
+      });
+      chart.priceScale('rsi').applyOptions({
+        scaleMargins: { top: 0.78, bottom: 0.02 }
+      });
+      rsiSeries.setData(data.rsiData);
+    }
+
+    if (indicators.macd && data.macdData.length > 0) {
+      const macdHist = chart.addSeries(HistogramSeries, {
+        priceScaleId: 'macd'
+      });
+      const macdLine = chart.addSeries(LineSeries, {
+        color: '#38bdf8',
+        lineWidth: 2,
+        priceScaleId: 'macd',
+        title: 'MACD'
+      });
+      const signalLine = chart.addSeries(LineSeries, {
+        color: '#f59e0b',
+        lineWidth: 2,
+        priceScaleId: 'macd',
+        title: 'Signal'
+      });
+      chart.priceScale('macd').applyOptions({
+        scaleMargins: { top: 0.8, bottom: 0.02 }
+      });
+      macdHist.setData(data.macdData);
+      macdLine.setData(data.macdLineData);
+      signalLine.setData(data.macdSignalData);
+    }
+
+    if (indicators.institutionalFlow && !indicators.volume && !indicators.rsi && !indicators.macd && data.instFlowData.length > 0) {
       const instSeries = chart.addSeries(HistogramSeries, {
         priceScaleId: 'instFlow'
       });
@@ -618,15 +721,20 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-1 p-0.5 bg-slate-950 rounded-lg border border-slate-800 text-[11px]">
-            {(['Candlestick', 'Line', 'Area'] as const).map((style) => (
+            {([
+              { value: 'Candlestick', label: 'Candle' },
+              { value: 'HeikinAshi', label: 'Heikin' },
+              { value: 'Line', label: 'Line' },
+              { value: 'Area', label: 'Area' }
+            ] as const).map((style) => (
               <button
-                key={style}
-                onClick={() => setChartStyle(style)}
-                className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
-                  chartStyle === style ? 'bg-slate-800 text-sky-400 font-bold' : 'text-slate-400 hover:text-white'
+                key={style.value}
+                onClick={() => setChartStyle(style.value)}
+                className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  chartStyle === style.value ? 'bg-slate-800 text-sky-400 font-bold' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                {style}
+                {style.label}
               </button>
             ))}
           </div>
@@ -634,7 +742,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
           <div className="relative" ref={indicatorsMenuRef}>
             <button
               onClick={() => setShowIndicatorsMenu(!showIndicatorsMenu)}
-              className={`px-2.5 py-1 rounded text-[11px] font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1 rounded text-[11px] font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showIndicatorsMenu
                   ? 'bg-sky-500/20 border-sky-500 text-sky-300'
                   : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
@@ -645,13 +753,13 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
             </button>
 
             {showIndicatorsMenu && (
-              <div className="absolute right-0 mt-2 w-56 bg-slate-900 border border-slate-800 rounded-lg shadow-2xl p-2 z-50 text-xs space-y-1">
+              <div className="absolute right-0 mt-2 w-60 bg-slate-900 border border-slate-800 rounded-lg shadow-2xl p-2 z-50 text-xs space-y-1">
                 <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase border-b border-slate-800 flex items-center justify-between">
                   <span>Technical Overlays</span>
                   <button
                     onClick={() => setShowIndicatorsMenu(false)}
                     aria-label="Close technical indicators menu"
-                    className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                    className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -662,12 +770,14 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
                   { key: 'ema20', label: 'EMA 20 (Exponential Avg)', color: 'text-cyan-400' },
                   { key: 'bollingerBands', label: 'Bollinger Bands (20, 2)', color: 'text-sky-400' },
                   { key: 'volume', label: 'Real Volume Sub-Chart', color: 'text-emerald-400' },
+                  { key: 'rsi', label: 'RSI (14) Momentum Pane', color: 'text-purple-300' },
+                  { key: 'macd', label: 'MACD (12, 26, 9) Histogram', color: 'text-sky-300' },
                   { key: 'institutionalFlow', label: 'Volume-Weighted Flow Layer', color: 'text-emerald-400' }
                 ].map((item) => (
                   <button
                     key={item.key}
                     onClick={() => toggleIndicator(item.key as keyof IndicatorConfig)}
-                    className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-800 flex items-center justify-between transition-colors"
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-800 flex items-center justify-between transition-colors cursor-pointer"
                   >
                     <span className={item.color}>{item.label}</span>
                     {indicators[item.key as keyof IndicatorConfig] && (

@@ -25,7 +25,7 @@ import {
   Bookmark,
   X
 } from 'lucide-react';
-import { NepseStock, NepseSector, NEPSE_SECTORS, MarketSummary } from '../../data/nepseData';
+import { NepseStock, NepseSector, NEPSE_SECTORS, MarketSummary, getNepseScheduleNpt } from '../../data/nepseData';
 import {
   computeBrokerAnalytics,
   NepseFloorSheetTrade,
@@ -33,7 +33,12 @@ import {
   getStockBrokerActivity,
   StockBrokerActivity
 } from '../../data/floorsheetData';
-import { useFloorsheetData } from '../../services/marketDataService';
+import {
+  useFloorsheetData,
+  useMarketSnapshot,
+  useLiveChartPulse,
+  useStreamTelemetry
+} from '../../services/marketDataService';
 import { getDirectConnections, RELATIONSHIP_TYPES } from '../../data/relationshipData';
 import { NepseRelationship2DMatrix } from '../brain/NepseRelationship2DMatrix';
 import { BrokerFloorAlertTicker } from './BrokerFloorAlertTicker';
@@ -82,11 +87,20 @@ export const NepseTerminalView: React.FC<Props> = ({
 
   const [historyModalStock, setHistoryModalStock] = useState<NepseStock | null>(null);
 
+  const { syncStatus } = useMarketSnapshot();
+  const streamTelemetry = useStreamTelemetry();
+  const [chartPulseMs, setChartPulseMs] = useState<number>(10_000);
+  const { pulsedStocks } = useLiveChartPulse(chartPulseMs);
+  const effectiveChartStocks = pulsedStocks.length > 0 ? pulsedStocks : stocks;
+  const schedule = syncStatus.schedule || getNepseScheduleNpt();
+  const isMarketLive = Boolean(syncStatus.isLiveSession) || marketSummary.marketStatus === 'OPEN';
+
   const {
     trades: floorsheetTrades,
     brokers: floorsheetBrokers,
     date: floorsheetDate,
     availableDates: floorsheetDates,
+    brokersMaskedIntraday: fsBrokersMasked,
     loadFloorsheet
   } = useFloorsheetData();
 
@@ -106,9 +120,33 @@ export const NepseTerminalView: React.FC<Props> = ({
   const [showBrokerPanel, setShowBrokerPanel] = useState(true);
   const [panelMode, setPanelMode] = useState<'broker_activity' | 'order_book' | 'news_feed'>('broker_activity');
 
-  // Floorsheet specific filters
+  // Floorsheet specific filters & pagination
   const [fsSymbolFilter, setFsSymbolFilter] = useState('');
   const [fsBrokerFilter, setFsBrokerFilter] = useState<string>('ALL');
+  const [fsPage, setFsPage] = useState(0);
+  const [fsLiveAuto, setFsLiveAuto] = useState(false);
+  const FS_PAGE_SIZE = 100;
+
+  React.useEffect(() => {
+    setFsPage(0);
+  }, [fsSymbolFilter, fsBrokerFilter, floorsheetDate]);
+
+  React.useEffect(() => {
+    if (activeTab !== 'floorsheet' || !fsLiveAuto) return;
+    // Unified WS/SSE backend pulse delivers real-time floorsheet deltas automatically; only fallback-poll cache if disconnected
+    if (streamTelemetry.status === 'LIVE') return;
+    const pull = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadFloorsheet({
+        symbol: fsSymbolFilter.trim().toUpperCase() || undefined,
+        limit: 2500,
+        live: false
+      });
+    };
+    pull();
+    const timer = setInterval(pull, 5000);
+    return () => clearInterval(timer);
+  }, [activeTab, fsLiveAuto, fsSymbolFilter, loadFloorsheet, streamTelemetry.status]);
 
   // Broker analytics strictly from real floorsheet trades
   const brokerAnalytics: BrokerPerformance[] = useMemo(() => {
@@ -389,11 +427,23 @@ export const NepseTerminalView: React.FC<Props> = ({
                 )}
               </button>
             )}
+            <select
+              aria-label="Terminal Recharts pulse cadence"
+              value={chartPulseMs}
+              onChange={(e) => setChartPulseMs(Number(e.target.value))}
+              className="hidden sm:block bg-stone-900 border border-stone-800 rounded px-2 py-1 text-[11px] font-mono text-sky-300 outline-none cursor-pointer"
+            >
+              <option value={5000}>Charts: 5s pulse</option>
+              <option value={10000}>Charts: 10s pulse</option>
+              <option value={15000}>Charts: 15s pulse</option>
+            </select>
             <div className="hidden sm:flex items-center gap-2">
-              <span>Trading Mode:</span>
-              <span className="font-mono text-emerald-400 font-semibold">Continuous Trading Floor</span>
+              <span>Trading Hours:</span>
+              <span className={`font-mono font-semibold ${isMarketLive ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {isMarketLive ? 'LIVE Continuous Matching' : 'Market Closed'}
+              </span>
               <span className="text-stone-600">·</span>
-              <span>Real-Time Matching</span>
+              <span className="font-mono text-stone-400">{schedule.tradingDaysLabel} {schedule.hoursLabel}</span>
             </div>
           </div>
         </div>
@@ -592,13 +642,13 @@ export const NepseTerminalView: React.FC<Props> = ({
                                   {isBullishSurge && (
                                     <span className="inline-flex items-center px-1 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 gap-0.5">
                                       <Zap className="w-2.5 h-2.5" />
-                                      <span>+{vol.delta15m}% 15m</span>
+                                      <span>+{vol.delta15m}%</span>
                                     </span>
                                   )}
                                   {isBearishPlunge && (
                                     <span className="inline-flex items-center px-1 py-0.5 rounded text-[9px] font-mono font-bold bg-rose-500/30 text-rose-300 border border-rose-400/50 animate-pulse gap-0.5">
                                       <Zap className="w-2.5 h-2.5" />
-                                      <span>{vol.delta15m}% 15m</span>
+                                      <span>{vol.delta15m}%</span>
                                     </span>
                                   )}
                                 </div>
@@ -645,7 +695,10 @@ export const NepseTerminalView: React.FC<Props> = ({
                                   : `${(stock.turnover / 100000).toFixed(1)} L`}
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums text-stone-400">
-                                {stock.peRatio.toFixed(1)}x
+                                {(() => {
+                                  const effectivePe = stock.peRatio > 0 ? stock.peRatio : stock.eps > 0 ? stock.ltp / stock.eps : 0;
+                                  return effectivePe > 0 ? `${effectivePe.toFixed(1)}x` : 'N/A';
+                                })()}
                               </td>
                               <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                                 <div className="flex items-center justify-center gap-1.5">
@@ -822,81 +875,89 @@ export const NepseTerminalView: React.FC<Props> = ({
                     <NepseOrderBook stock={selectedPanelStock} />
                   ) : (
                     <>
-                      {/* Top Buying Broker Clusters */}
-                      <div>
-                        <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-stone-800/80">
-                          <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
-                            <TrendingUp className="w-3.5 h-3.5" />
-                            <span>Top Buying Broker Clusters</span>
-                          </span>
-                          <span className="text-[10px] font-mono text-stone-400">
-                            {stockBrokerActivity.totalBuyShares.toLocaleString()} shares
-                          </span>
+                      {stockBrokerActivity.brokersMaskedIntraday ? (
+                        <div className="p-3 bg-stone-900/50 border border-amber-500/30 rounded-lg text-[11px] font-mono text-amber-300 leading-relaxed">
+                          NEPSE masks buyer/seller broker IDs during active intraday trading hours. Broker accumulation clusters populate automatically once NEPSE publishes unmasked floorsheet settlements (~15:15 NPT).
                         </div>
-                        <div className="space-y-2">
-                          {stockBrokerActivity.topBuyers.map((b) => (
-                            <div
-                              key={b.brokerNo}
-                              className="p-2 bg-stone-900/40 rounded border border-stone-800/60 text-xs font-mono space-y-1"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-bold text-emerald-400">Broker #{b.brokerNo}</span>
-                                <span className="text-stone-300">
-                                  रू {(b.amount / 100000).toFixed(1)} L ({b.shares.toLocaleString()} sh)
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] text-stone-400 font-sans">
-                                <span className="truncate max-w-[210px]">{b.name}</span>
-                                <span className="font-mono text-emerald-300 font-bold">{b.percent.toFixed(0)}%</span>
-                              </div>
-                              <div className="w-full h-1 bg-stone-800 rounded-full overflow-hidden">
-                                <div
-                                  className="h-full bg-emerald-500 rounded-full"
-                                  style={{ width: `${b.percent}%` }}
-                                />
-                              </div>
+                      ) : (
+                        <>
+                          {/* Top Buying Broker Clusters */}
+                          <div>
+                            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-stone-800/80">
+                              <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
+                                <TrendingUp className="w-3.5 h-3.5" />
+                                <span>Top Buying Broker Clusters</span>
+                              </span>
+                              <span className="text-[10px] font-mono text-stone-400">
+                                {stockBrokerActivity.totalBuyShares.toLocaleString()} shares
+                              </span>
                             </div>
-                          ))}
-                        </div>
-                      </div>
+                            <div className="space-y-2">
+                              {stockBrokerActivity.topBuyers.map((b) => (
+                                <div
+                                  key={b.brokerNo}
+                                  className="p-2 bg-stone-900/40 rounded border border-stone-800/60 text-xs font-mono space-y-1"
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-bold text-emerald-400">Broker #{b.brokerNo}</span>
+                                    <span className="text-stone-300">
+                                      रू {(b.amount / 100000).toFixed(1)} L ({b.shares.toLocaleString()} sh)
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between text-[11px] text-stone-400 font-sans">
+                                    <span className="truncate max-w-[210px]">{b.name}</span>
+                                    <span className="font-mono text-emerald-300 font-bold">{b.percent.toFixed(0)}%</span>
+                                  </div>
+                                  <div className="w-full h-1 bg-stone-800 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-emerald-500 rounded-full"
+                                      style={{ width: `${b.percent}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
 
-                      {/* Top Selling Broker Clusters */}
-                      <div>
-                        <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-stone-800/80">
-                          <span className="text-xs font-semibold text-rose-400 flex items-center gap-1.5">
-                            <TrendingDown className="w-3.5 h-3.5" />
-                            <span>Top Selling Broker Clusters</span>
-                          </span>
-                          <span className="text-[10px] font-mono text-stone-400">
-                            {stockBrokerActivity.totalSellShares.toLocaleString()} shares
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {stockBrokerActivity.topSellers.map((b) => (
-                            <div
-                              key={b.brokerNo}
-                              className="p-2 bg-stone-900/40 rounded border border-stone-800/60 text-xs font-mono space-y-1"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-bold text-rose-400">Broker #{b.brokerNo}</span>
-                                <span className="text-stone-300">
-                                  रू {(b.amount / 100000).toFixed(1)} L ({b.shares.toLocaleString()} sh)
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] text-stone-400 font-sans">
-                                <span className="truncate max-w-[210px]">{b.name}</span>
-                                <span className="font-mono text-rose-300 font-bold">{b.percent.toFixed(0)}%</span>
-                              </div>
-                              <div className="w-full h-1 bg-stone-800 rounded-full overflow-hidden">
-                                <div
-                                  className="h-full bg-rose-500 rounded-full"
-                                  style={{ width: `${b.percent}%` }}
-                                />
-                              </div>
+                          {/* Top Selling Broker Clusters */}
+                          <div>
+                            <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-stone-800/80">
+                              <span className="text-xs font-semibold text-rose-400 flex items-center gap-1.5">
+                                <TrendingDown className="w-3.5 h-3.5" />
+                                <span>Top Selling Broker Clusters</span>
+                              </span>
+                              <span className="text-[10px] font-mono text-stone-400">
+                                {stockBrokerActivity.totalSellShares.toLocaleString()} shares
+                              </span>
                             </div>
-                          ))}
-                        </div>
-                      </div>
+                            <div className="space-y-2">
+                              {stockBrokerActivity.topSellers.map((b) => (
+                                <div
+                                  key={b.brokerNo}
+                                  className="p-2 bg-stone-900/40 rounded border border-stone-800/60 text-xs font-mono space-y-1"
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-bold text-rose-400">Broker #{b.brokerNo}</span>
+                                    <span className="text-stone-300">
+                                      रू {(b.amount / 100000).toFixed(1)} L ({b.shares.toLocaleString()} sh)
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between text-[11px] text-stone-400 font-sans">
+                                    <span className="truncate max-w-[210px]">{b.name}</span>
+                                    <span className="font-mono text-rose-300 font-bold">{b.percent.toFixed(0)}%</span>
+                                  </div>
+                                  <div className="w-full h-1 bg-stone-800 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-rose-500 rounded-full"
+                                      style={{ width: `${b.percent}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
 
                       {/* Matched Direct Trades */}
                       {stockBrokerActivity.matchedDirectTrades.length > 0 && (
@@ -912,8 +973,14 @@ export const NepseTerminalView: React.FC<Props> = ({
                               >
                                 <span className="text-stone-400">{t.time}</span>
                                 <span>
-                                  <span className="text-emerald-400 font-bold">#{t.buyerBroker}</span> &rarr;{' '}
-                                  <span className="text-rose-400 font-bold">#{t.sellerBroker}</span>
+                                  {t.buyerBroker > 0 && t.sellerBroker > 0 ? (
+                                    <>
+                                      <span className="text-emerald-400 font-bold">#{t.buyerBroker}</span> &rarr;{' '}
+                                      <span className="text-rose-400 font-bold">#{t.sellerBroker}</span>
+                                    </>
+                                  ) : (
+                                    <span className="text-amber-300 font-bold">LIVE MATCH</span>
+                                  )}
                                 </span>
                                 <span className="text-stone-200">
                                   {t.quantity.toLocaleString()} @ {t.rate.toFixed(1)}
@@ -1029,10 +1096,38 @@ export const NepseTerminalView: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="text-xs text-stone-400 font-mono">
-                Showing {filteredTrades.length} of {floorsheetTrades.length} trades ({floorsheetDate || 'Active Session'})
+              <div className="flex items-center gap-2 flex-wrap text-xs text-stone-400 font-mono">
+                <button
+                  type="button"
+                  onClick={() => setFsLiveAuto((v) => !v)}
+                  className={`px-2.5 py-1 rounded border text-[11px] font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    fsLiveAuto
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                      : 'bg-stone-900 border-stone-700 text-stone-300 hover:text-white'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${fsLiveAuto ? 'bg-emerald-400 animate-pulse' : 'bg-stone-500'}`} />
+                  <span>{fsLiveAuto ? 'Live Tape ON (2s)' : 'Live Tape OFF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadFloorsheet({ symbol: fsSymbolFilter.trim().toUpperCase() || undefined, limit: 2500, live: true })}
+                  className="px-2.5 py-1 rounded bg-stone-900 border border-stone-700 hover:border-sky-500/60 text-sky-300 text-[11px] font-bold transition-colors flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCw className="w-3 h-3" />
+                  <span>Pull Latest</span>
+                </button>
+                <span>
+                  Page {fsPage + 1}/{Math.max(1, Math.ceil(filteredTrades.length / FS_PAGE_SIZE))} · {filteredTrades.length} trades ({floorsheetDate || 'Active Session'})
+                </span>
               </div>
             </div>
+
+            {fsBrokersMasked && (
+              <div className="px-3.5 py-2 rounded-lg bg-amber-950/30 border border-amber-500/30 text-amber-300 text-xs font-mono">
+                Intraday live prints stream with NEPSE masked clearing counterparties until official post-close settlement reconciliation (~15:15 NPT).
+              </div>
+            )}
 
             {/* Floorsheet Ledger Table */}
             <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-950/80 shadow-md">
@@ -1051,41 +1146,82 @@ export const NepseTerminalView: React.FC<Props> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-900 font-mono">
-                    {filteredTrades.slice(0, 250).map((t) => {
-                      const buyer = floorsheetBrokers[t.buyerBroker];
-                      const seller = floorsheetBrokers[t.sellerBroker];
-                      return (
-                        <tr key={t.tradeId} className="hover:bg-stone-900/50 transition-colors">
-                          <td className="py-2 px-3 text-stone-400 text-[11px]">#{t.tradeId}</td>
-                          <td className="py-2 px-3 text-stone-400">{t.time}</td>
-                          <td className="py-2 px-3 font-bold text-white font-sans">{t.symbol}</td>
-                          <td className="py-2 px-3 text-right">
-                            <span className="text-emerald-400 font-bold">#{t.buyerBroker}</span>{' '}
-                            <span className="text-stone-400 text-[11px] font-sans">
-                              ({buyer ? buyer.name.split(' ')[0] : 'Broker'})
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <span className="text-rose-400 font-bold">#{t.sellerBroker}</span>{' '}
-                            <span className="text-stone-400 text-[11px] font-sans">
-                              ({seller ? seller.name.split(' ')[0] : 'Broker'})
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-right text-stone-200">
-                            {t.quantity.toLocaleString()}
-                          </td>
-                          <td className="py-2 px-3 text-right text-stone-100 font-semibold">
-                            {t.rate.toFixed(1)}
-                          </td>
-                          <td className="py-2 px-3 text-right text-sky-300 font-bold">
-                            रू {t.amount.toLocaleString()}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {filteredTrades
+                      .slice(fsPage * FS_PAGE_SIZE, (fsPage + 1) * FS_PAGE_SIZE)
+                      .map((t) => {
+                        const buyer = floorsheetBrokers[t.buyerBroker];
+                        const seller = floorsheetBrokers[t.sellerBroker];
+                        return (
+                          <tr key={t.tradeId} className="hover:bg-stone-900/50 transition-colors">
+                            <td className="py-2 px-3 text-stone-400 text-[11px]">#{t.tradeId}</td>
+                            <td className="py-2 px-3 text-stone-400">{t.time}</td>
+                            <td className="py-2 px-3 font-bold text-white font-sans">{t.symbol}</td>
+                            <td className="py-2 px-3 text-right">
+                              {t.buyerBroker > 0 ? (
+                                <>
+                                  <span className="text-emerald-400 font-bold">#{t.buyerBroker}</span>{' '}
+                                  <span className="text-stone-400 text-[11px] font-sans">
+                                    ({buyer ? buyer.name.split(' ')[0] : 'Broker'})
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                  LIVE MATCH
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              {t.sellerBroker > 0 ? (
+                                <>
+                                  <span className="text-rose-400 font-bold">#{t.sellerBroker}</span>{' '}
+                                  <span className="text-stone-400 text-[11px] font-sans">
+                                    ({seller ? seller.name.split(' ')[0] : 'Broker'})
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[10px] font-bold">
+                                  LIVE MATCH
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right text-stone-200">
+                              {t.quantity.toLocaleString()}
+                            </td>
+                            <td className="py-2 px-3 text-right text-stone-100 font-semibold">
+                              {t.rate.toFixed(1)}
+                            </td>
+                            <td className="py-2 px-3 text-right text-sky-300 font-bold">
+                              रू {t.amount.toLocaleString()}
+                            </td>
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
+              {filteredTrades.length > FS_PAGE_SIZE && (
+                <div className="px-4 py-2.5 bg-stone-900/70 border-t border-stone-800 flex items-center justify-between text-xs font-mono">
+                  <button
+                    type="button"
+                    disabled={fsPage === 0}
+                    onClick={() => setFsPage((p) => Math.max(0, p - 1))}
+                    className="px-3 py-1 rounded bg-stone-900 border border-stone-700 text-stone-200 disabled:opacity-40 hover:border-sky-500 cursor-pointer"
+                  >
+                    Previous 100
+                  </button>
+                  <span className="text-stone-400">
+                    Showing {fsPage * FS_PAGE_SIZE + 1}–{Math.min((fsPage + 1) * FS_PAGE_SIZE, filteredTrades.length)} of {filteredTrades.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={(fsPage + 1) * FS_PAGE_SIZE >= filteredTrades.length}
+                    onClick={() => setFsPage((p) => p + 1)}
+                    className="px-3 py-1 rounded bg-stone-900 border border-stone-700 text-stone-200 disabled:opacity-40 hover:border-sky-500 cursor-pointer"
+                  >
+                    Next 100
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1373,13 +1509,13 @@ export const NepseTerminalView: React.FC<Props> = ({
 
         {/* TAB 7: SEASONAL EARNINGS HEATMAP (4 QUARTERS) */}
         {activeTab === 'earnings_heatmap' && (
-          <SeasonalEarningsHeatmap stocks={stocks} onSelectStock={onSelectStock} />
+          <SeasonalEarningsHeatmap stocks={effectiveChartStocks} onSelectStock={onSelectStock} />
         )}
 
         {/* TAB 8: VOLATILITY VOLTMETER (REAL-TIME SURGE SCANNER) */}
         {activeTab === 'volatility_voltmeter' && (
           <VolatilityVoltmeter
-            stocks={stocks}
+            stocks={effectiveChartStocks}
             onSelectStock={onSelectStock}
             onSelectVolatileStock={(s) => {
               setSelectedPanelStock(s);
@@ -1391,7 +1527,7 @@ export const NepseTerminalView: React.FC<Props> = ({
         {/* TAB 9: SECTOR ROTATION & CAPITAL FLOW MONITOR */}
         {activeTab === 'sector_rotation' && (
           <SectorRotationMonitor
-            stocks={stocks}
+            stocks={effectiveChartStocks}
             onSelectSector={(sec) => {
               setSelectedSector(sec);
               setActiveTab('screener');

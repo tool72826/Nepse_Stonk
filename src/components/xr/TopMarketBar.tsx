@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Search, Sparkles, TrendingUp, TrendingDown, Layers, FileText, Network, BarChart3, Calendar, ChevronDown, ShieldCheck, Zap, Cpu, ShieldAlert, RefreshCw, X } from 'lucide-react';
-import { MarketSummary, NepseStock } from '../../data/nepseData';
-import { SnapshotMetadata, MacroRegulatoryPayload } from '../../services/marketDataService';
+import { MarketSummary, NepseStock, getNepseScheduleNpt } from '../../data/nepseData';
+import { SnapshotMetadata, MacroRegulatoryPayload, SyncStatus } from '../../services/marketDataService';
 import { useClickOutside, useEscapeToClose } from '../../hooks/useOverlayDismiss';
 
 interface Props {
@@ -23,6 +23,7 @@ interface Props {
   macroRegulatory?: MacroRegulatoryPayload | null;
   onSyncData?: () => void;
   isSyncing?: boolean;
+  syncStatus?: SyncStatus;
   onOpenBrokerRadar?: () => void;
   onOpenStressTest?: () => void;
   onOpenRegulatoryRadar?: () => void;
@@ -50,12 +51,15 @@ export const TopMarketBar: React.FC<Props> = ({
   macroRegulatory,
   onSyncData,
   isSyncing = false,
+  syncStatus,
   onOpenBrokerRadar,
   onOpenStressTest,
   onOpenRegulatoryRadar,
   onOpenExecutionSandbox,
 }) => {
   const usdRate = macroRegulatory?.forexRates?.find((r) => r.iso3 === 'USD');
+  const schedule = syncStatus?.schedule || getNepseScheduleNpt();
+  const isLiveNow = isCurrentSession && (Boolean(syncStatus?.isLiveSession) || marketSummary.marketStatus === 'OPEN');
   const [openMenu, setOpenMenu] = useState<HeaderMenu>(null);
 
   const eraRef = useRef<HTMLDivElement>(null);
@@ -119,6 +123,21 @@ export const TopMarketBar: React.FC<Props> = ({
             </div>
           </div>
 
+          {typeof marketSummary.floatIndex === 'number' && marketSummary.floatIndex > 0 && (
+            <div className="hidden 2xl:flex flex-col pl-3 border-l border-stone-800/60">
+              <span className="text-[10px] font-mono uppercase text-stone-400">Float</span>
+              <div className="flex items-center gap-1 text-xs font-mono font-bold text-white tabular-nums whitespace-nowrap">
+                <span>{marketSummary.floatIndex.toFixed(2)}</span>
+                {typeof marketSummary.floatChangePercent === 'number' && (
+                  <span className={`text-[11px] ${marketSummary.floatChangePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {marketSummary.floatChangePercent >= 0 ? '+' : ''}
+                    {marketSummary.floatChangePercent.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="hidden xl:flex flex-col pl-3 border-l border-stone-800/60">
             <span className="text-[10px] font-mono uppercase text-stone-400">Turnover</span>
             <div className="text-xs font-mono font-bold text-stone-200 tabular-nums whitespace-nowrap">
@@ -141,14 +160,19 @@ export const TopMarketBar: React.FC<Props> = ({
               type="button"
               onClick={() => setOpenMenu((prev) => (prev === 'era' ? null : 'era'))}
               className="flex items-center gap-1.5 text-stone-300 hover:text-white transition-colors cursor-pointer select-none py-1 px-1.5 rounded hover:bg-stone-900 whitespace-nowrap"
-              title="Browse Synchronized NEPSE Trading Sessions"
+              title={`NEPSE Hours: ${schedule.tradingDaysLabel} ${schedule.hoursLabel} (${schedule.statusNote})`}
             >
               <Calendar className="w-3.5 h-3.5 text-sky-400" />
               <span>{asOfDate || 'Syncing...'}</span>
               <span className="text-stone-500">·</span>
-              <span className={isCurrentSession ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                {isCurrentSession ? marketSummary.marketStatus : 'Archive'}
-              </span>
+              {isCurrentSession ? (
+                <span className={`inline-flex items-center gap-1 font-semibold ${isLiveNow ? 'text-emerald-400' : 'text-stone-300'}`}>
+                  {isLiveNow && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
+                  {isLiveNow ? 'LIVE · Mon–Fri' : `CLOSED · ${schedule.tradingDaysLabel}`}
+                </span>
+              ) : (
+                <span className="text-amber-400 font-semibold">Archive</span>
+              )}
               <ChevronDown className="w-3 h-3 text-stone-500 ml-0.5" />
             </button>
 

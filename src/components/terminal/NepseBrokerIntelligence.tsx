@@ -352,8 +352,8 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
                     ]}
                   />
                   <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
-                  <Bar dataKey="buyLakhs" name="Buy Volume (रू Lakhs)" fill="#10b981" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="sellLakhs" name="Sell Volume (रू Lakhs)" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="buyLakhs" name="Buy Volume (रू Lakhs)" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="sellLakhs" name="Sell Volume (रू Lakhs)" fill="#ef4444" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               ) : selectedMetric === 'net' ? (
                 <BarChart
@@ -371,7 +371,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
                     contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
                     formatter={(value: any) => [`रू ${value} Lakhs`, 'Net Accumulation']}
                   />
-                  <Bar dataKey="netLakhs" name="Net Stance (Buy - Sell)" radius={[4, 4, 0, 0]}>
+                  <Bar dataKey="netLakhs" name="Net Stance (Buy - Sell)" radius={[4, 4, 0, 0]} isAnimationActive={false}>
                     {chartData.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={entry.netLakhs >= 0 ? '#10b981' : '#ef4444'} />
                     ))}
@@ -393,7 +393,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
                     contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
                     formatter={(value: any) => [`${value}%`, 'Market Volume Share']}
                   />
-                  <Bar dataKey="sharePct" name="Floor Market Share %" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="sharePct" name="Floor Market Share %" fill="#f59e0b" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               ) : (
                 <BarChart
@@ -411,7 +411,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
                     contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
                     formatter={(value: any) => [`${value} Matched Executions`, 'Trade Count']}
                   />
-                  <Bar dataKey="trades" name="Matched Trades Count" fill="#a855f7" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="trades" name="Matched Trades Count" fill="#a855f7" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 </BarChart>
               )}
             </ResponsiveContainer>
@@ -439,6 +439,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
                     outerRadius={75}
                     innerRadius={42}
                     paddingAngle={3}
+                    isAnimationActive={false}
                   >
                     {marketSharePieData.map((entry, index) => (
                       <Cell key={`pie-cell-${index}`} fill={entry.color} />

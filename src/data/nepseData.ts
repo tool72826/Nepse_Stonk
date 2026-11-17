@@ -165,11 +165,113 @@ export interface MarketSummary {
   sensitiveIndex: number;
   sensitiveChange: number;
   sensitiveChangePercent: number;
+  floatIndex?: number;
+  floatChange?: number;
+  floatChangePercent?: number;
   turnoverArba: number;
   totalSharesTraded: number;
   totalTransactions: number;
   marketStatus: 'OPEN' | 'CLOSED';
   lastUpdated: string;
+}
+
+export interface SubIndexItem {
+  id: number;
+  name: string;
+  sectorKey: NepseSector | 'Market';
+  currentValue: number;
+  change: number;
+  perChange: number;
+  high?: number;
+  low?: number;
+  previousClose?: number;
+}
+
+export interface OrderBookLevel {
+  price: number;
+  quantity: number;
+  orders: number;
+}
+
+export interface OrderBookPayload {
+  symbol: string;
+  securityId: number | null;
+  marketStatus: 'OPEN' | 'CLOSED';
+  scheduleNote: string;
+  lastUpdated: string;
+  totalBuyQty: number;
+  totalSellQty: number;
+  ltp: number;
+  prevClose: number;
+  open: number;
+  high: number;
+  low: number;
+  volume: number;
+  turnover: number;
+  totalTrades: number;
+  high52w: number;
+  low52w: number;
+  buys: OrderBookLevel[];
+  sells: OrderBookLevel[];
+  source: string;
+  isLiveDepth: boolean;
+}
+
+export interface IntradayBar {
+  time: number; // unix seconds
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface NepseScheduleStatus {
+  isTradingDay: boolean;
+  isWithinTradingHours: boolean;
+  nptDate: string;
+  nptTime: string;
+  nptDayName: string;
+  tradingDaysLabel: string;
+  hoursLabel: string;
+  statusNote: string;
+}
+
+export function getNepseScheduleNpt(nowMs = Date.now()): NepseScheduleStatus {
+  const nptMs = nowMs + (5 * 60 + 45) * 60 * 1000;
+  const d = new Date(nptMs);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  const minute = d.getUTCMinutes();
+  const second = d.getUTCSeconds();
+  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const nptDayName = dayNames[day] || 'Unknown';
+  const nptDate = d.toISOString().slice(0, 10);
+  const nptTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')} NPT`;
+  // Mon–Fri trading days; Sun & Sat CLOSED until further official notice
+  const isTradingDay = day >= 1 && day <= 5;
+  const mins = hour * 60 + minute;
+  const isWithinTradingHours = isTradingDay && mins >= 11 * 60 && mins < 15 * 60;
+
+  let statusNote = 'Live Continuous Trading (Mon–Fri 11:00–15:00 NPT)';
+  if (!isTradingDay) {
+    statusNote = `Closed (${nptDayName} · Sun & Sat Closed)`;
+  } else if (mins < 11 * 60) {
+    statusNote = mins >= 10 * 60 + 30 ? 'Pre-Open Session (10:30–10:45 NPT)' : 'Pre-Market (Opens 11:00 NPT)';
+  } else if (mins >= 15 * 60) {
+    statusNote = 'Closed (Post-Close 15:00 NPT)';
+  }
+
+  return {
+    isTradingDay,
+    isWithinTradingHours,
+    nptDate,
+    nptTime,
+    nptDayName,
+    tradingDaysLabel: 'Mon–Fri (Sun & Sat Closed)',
+    hoursLabel: '11:00–15:00 NPT',
+    statusNote
+  };
 }
 
 export const INITIAL_MARKET_SUMMARY: MarketSummary = {

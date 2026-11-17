@@ -1,21 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { NepseStock } from '../../data/nepseData';
-import { useFloorsheetData } from '../../services/marketDataService';
-import { Layers, ArrowUpRight, ArrowDownRight, Calculator, Zap, CheckCircle2 } from 'lucide-react';
+import { NepseStock, OrderBookLevel, getNepseScheduleNpt } from '../../data/nepseData';
+import { useFloorsheetData, useOrderBook, useMarketSnapshot } from '../../services/marketDataService';
+import { Layers, ArrowUpRight, ArrowDownRight, Calculator, Zap, CheckCircle2, RefreshCw, Activity } from 'lucide-react';
 
 interface Props {
   stock: NepseStock;
 }
 
-export interface ExecutionPriceLevel {
-  tradesCount: number;
-  quantity: number;
-  amount: number;
-  price: number;
-}
-
 export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
   const { trades, date: sessionDate } = useFloorsheetData();
+  const { syncStatus } = useMarketSnapshot();
+  const { orderBook, isLoading, refresh } = useOrderBook(stock.symbol, true);
 
   const [orderSide, setOrderSide] = useState<'BUY' | 'SELL'>('BUY');
   const [orderPrice, setOrderPrice] = useState<number>(stock.ltp);
@@ -29,71 +24,89 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
     setOrderPrice(stock.ltp);
   }, [stock.symbol, stock.ltp]);
 
-  // Aggregate real floorsheet trades for this stock into execution price buckets
-  const { lowerPrints, upperPrints, totalMatchedBuyVol, totalMatchedSellVol, lastTradeDir, symTradesCount } =
-    useMemo(() => {
-      const symTrades = trades.filter((t) => t.symbol === stock.symbol);
-      const refPrice = stock.previousClose > 0 ? stock.previousClose : stock.ltp;
+  const schedule = syncStatus.schedule || getNepseScheduleNpt();
+  const hasOfficialDepth =
+    Boolean(orderBook?.isLiveDepth) &&
+    ((orderBook?.buys?.length || 0) > 0 || (orderBook?.sells?.length || 0) > 0);
 
-      const byPrice = new Map<number, ExecutionPriceLevel>();
-      for (const t of symTrades) {
-        const p = Number(t.rate.toFixed(1));
-        const cur = byPrice.get(p) || { tradesCount: 0, quantity: 0, amount: 0, price: p };
-        cur.tradesCount += 1;
-        cur.quantity += t.quantity;
-        cur.amount += t.amount;
-        byPrice.set(p, cur);
-      }
+  // Build fallback execution levels from recorded session floorsheet only when market is closed / depth unavailable
+  const fallbackData = useMemo(() => {
+    const symTrades = trades.filter((t) => t.symbol === stock.symbol);
+    const refPrice = stock.previousClose > 0 ? stock.previousClose : stock.ltp;
 
-      const allLevels = Array.from(byPrice.values());
-      const buys = allLevels
-        .filter((l) => l.price <= stock.ltp)
-        .sort((a, b) => b.price - a.price)
-        .slice(0, 6);
-      const sells = allLevels
-        .filter((l) => l.price > stock.ltp)
-        .sort((a, b) => a.price - b.price)
-        .slice(0, 6);
+    const byPrice = new Map<number, OrderBookLevel>();
+    for (const t of symTrades) {
+      const p = Number(t.rate.toFixed(1));
+      const cur = byPrice.get(p) || { price: p, quantity: 0, orders: 0 };
+      cur.orders += 1;
+      cur.quantity += t.quantity;
+      byPrice.set(p, cur);
+    }
 
-      // If all session prints occurred at <= LTP or > LTP, still show balanced split around VWAP
-      const lower = buys.length > 0 ? buys : allLevels.sort((a, b) => b.quantity - a.quantity).slice(0, 5);
-      const upper = sells.length > 0 ? sells : allLevels.filter((l) => l.price >= refPrice).sort((a, b) => a.price - b.price).slice(0, 5);
+    const allLevels = Array.from(byPrice.values());
+    const buys = allLevels
+      .filter((l) => l.price <= stock.ltp)
+      .sort((a, b) => b.price - a.price)
+      .slice(0, 5);
+    const sells = allLevels
+      .filter((l) => l.price > stock.ltp)
+      .sort((a, b) => a.price - b.price)
+      .slice(0, 5);
 
-      const buyVol = lower.reduce((acc, l) => acc + l.quantity, 0);
-      const sellVol = upper.reduce((acc, l) => acc + l.quantity, 0);
-      const latest = symTrades[0];
-      const dir: 'BUY' | 'SELL' | null = latest
-        ? latest.rate >= refPrice
-          ? 'BUY'
-          : 'SELL'
-        : stock.change >= 0
+    const lower = buys.length > 0 ? buys : [...allLevels].sort((a, b) => b.quantity - a.quantity).slice(0, 5);
+    const upper =
+      sells.length > 0
+        ? sells
+        : allLevels.filter((l) => l.price >= refPrice).sort((a, b) => a.price - b.price).slice(0, 5);
+
+    const buyVol = lower.reduce((acc, l) => acc + l.quantity, 0);
+    const sellVol = upper.reduce((acc, l) => acc + l.quantity, 0);
+    const latest = symTrades[0];
+    const dir: 'BUY' | 'SELL' = latest
+      ? latest.rate >= refPrice
         ? 'BUY'
-        : 'SELL';
+        : 'SELL'
+      : stock.change >= 0
+      ? 'BUY'
+      : 'SELL';
 
-      return {
-        lowerPrints: lower,
-        upperPrints: upper,
-        totalMatchedBuyVol: buyVol,
-        totalMatchedSellVol: sellVol,
-        lastTradeDir: dir,
-        symTradesCount: symTrades.length
-      };
-    }, [trades, stock.symbol, stock.ltp, stock.previousClose, stock.change]);
+    return {
+      buys: lower,
+      sells: upper,
+      buyVol,
+      sellVol,
+      lastTradeDir: dir,
+      symTradesCount: symTrades.length
+    };
+  }, [trades, stock.symbol, stock.ltp, stock.previousClose, stock.change]);
 
-  const totalQty = totalMatchedBuyVol + totalMatchedSellVol || 1;
-  const bidRatio = Math.round((totalMatchedBuyVol / totalQty) * 100);
+  const bidLevels = hasOfficialDepth ? orderBook!.buys.slice(0, 5) : fallbackData.buys;
+  const askLevels = hasOfficialDepth ? orderBook!.sells.slice(0, 5) : fallbackData.sells;
+  const totalBidQty = hasOfficialDepth ? orderBook!.totalBuyQty : fallbackData.buyVol;
+  const totalAskQty = hasOfficialDepth ? orderBook!.totalSellQty : fallbackData.sellVol;
+
+  const totalQty = totalBidQty + totalAskQty || 1;
+  const bidRatio = Math.round((totalBidQty / totalQty) * 100);
   const askRatio = 100 - bidRatio;
 
-  const bestLower = lowerPrints[0]?.price || stock.low || stock.ltp;
-  const bestUpper = upperPrints[0]?.price || stock.high || stock.ltp;
-  const rangeSpread = Math.max(0, bestUpper - bestLower);
-  const spreadPercent = stock.ltp > 0 ? ((rangeSpread / stock.ltp) * 100).toFixed(2) : '0.00';
+  const bestBid = bidLevels[0]?.price || stock.low || stock.ltp;
+  const bestAsk = askLevels[0]?.price || stock.high || stock.ltp;
+  const spread = Math.max(0, bestAsk - bestBid);
+  const spreadPercent =
+    stock.ltp > 0 ? ((spread / stock.ltp) * 100).toFixed(2) : '0.00';
 
-  const maxBidQty = Math.max(...lowerPrints.map((b) => b.quantity), 1);
-  const maxAskQty = Math.max(...upperPrints.map((a) => a.quantity), 1);
+  const maxBidQty = Math.max(...bidLevels.map((b) => b.quantity), 1);
+  const maxAskQty = Math.max(...askLevels.map((a) => a.quantity), 1);
 
   const computeMarketImpact = (targetQty: number, side: 'BUY' | 'SELL') => {
-    const levels = side === 'BUY' ? (upperPrints.length ? upperPrints : lowerPrints) : (lowerPrints.length ? lowerPrints : upperPrints);
+    const levels =
+      side === 'BUY'
+        ? askLevels.length
+          ? askLevels
+          : bidLevels
+        : bidLevels.length
+        ? bidLevels
+        : askLevels;
     let remaining = targetQty;
     let totalCost = 0;
     let levelsConsumed = 0;
@@ -138,101 +151,134 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
         <div className="flex items-center gap-2">
           <Layers className="w-4 h-4 text-sky-400" />
           <span className="font-bold text-white text-xs uppercase tracking-wider font-sans">
-            Floorsheet Execution Price Ladder ({stock.symbol})
+            {hasOfficialDepth
+              ? `Official NEPSE Top-5 Order Book (${stock.symbol})`
+              : `Session Price Depth Ladder (${stock.symbol})`}
           </span>
+          {hasOfficialDepth ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[10px] font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              LIVE TOP-5
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-stone-900 border border-stone-700 text-stone-400 text-[10px]">
+              {schedule.isTradingDay ? 'Closed Session' : 'Weekend (Sun & Sat Closed)'}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 text-[10px] tabular-nums">
-          <span className="text-stone-400">Range Spread:</span>
+          <span className="text-stone-400">{hasOfficialDepth ? 'Bid/Ask Spread:' : 'Range Spread:'}</span>
           <span className="text-stone-200 font-bold">
-            रू {rangeSpread.toFixed(1)} ({spreadPercent}%)
+            रू {spread.toFixed(1)} ({spreadPercent}%)
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-stone-900 border border-stone-800 text-sky-300">
-            {symTradesCount} prints {sessionDate ? `(${sessionDate})` : ''}
-          </span>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            title="Refresh NEPSE Order Book Depth"
+            className="p-1 rounded bg-stone-900 hover:bg-stone-800 border border-stone-800 text-stone-300 hover:text-sky-300 transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin text-sky-400' : ''}`} />
+          </button>
         </div>
       </div>
 
-      {/* Matched Lower vs Upper Volume Pressure Bar */}
+      {/* Order Imbalance Bar */}
       <div className="space-y-1">
         <div className="flex items-center justify-between text-[10px] text-stone-400 font-sans">
           <span className="text-emerald-400 font-bold flex items-center gap-1 tabular-nums">
-            <ArrowUpRight className="w-3 h-3" /> ≤ LTP Vol {bidRatio}% ({totalMatchedBuyVol.toLocaleString()} sh)
+            <ArrowUpRight className="w-3 h-3" />
+            {hasOfficialDepth ? 'Buy Depth' : '≤ LTP Prints'} {bidRatio}% ({totalBidQty.toLocaleString()} sh)
           </span>
           <span className="text-rose-400 font-bold flex items-center gap-1 tabular-nums">
-            &gt; LTP Vol {askRatio}% ({totalMatchedSellVol.toLocaleString()} sh) <ArrowDownRight className="w-3 h-3" />
+            {hasOfficialDepth ? 'Sell Depth' : '> LTP Prints'} {askRatio}% ({totalAskQty.toLocaleString()} sh)
+            <ArrowDownRight className="w-3 h-3" />
           </span>
         </div>
         <div className="w-full h-2 bg-stone-900 rounded-full flex overflow-hidden border border-stone-800">
-          <div className="h-full bg-emerald-500 transition-all duration-500" style={{ width: `${bidRatio}%` }} />
-          <div className="h-full bg-rose-500 transition-all duration-500" style={{ width: `${askRatio}%` }} />
+          <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${bidRatio}%` }} />
+          <div className="h-full bg-rose-500 transition-all duration-300" style={{ width: `${askRatio}%` }} />
         </div>
       </div>
 
-      {/* Dual Column Execution Price Ladder */}
-      {symTradesCount === 0 ? (
-        <div className="p-4 rounded border border-stone-800 bg-stone-900/40 text-center text-xs text-stone-400 font-sans">
-          No individual floorsheet prints recorded for {stock.symbol} in the current session sample. Intraday OHLC range: Low रू {stock.low.toFixed(1)} – High रू {stock.high.toFixed(1)} (Vol: {stock.volume.toLocaleString()}).
+      {/* Dual Column Order Book / Execution Depth */}
+      {bidLevels.length === 0 && askLevels.length === 0 ? (
+        <div className="p-4 rounded border border-stone-800 bg-stone-900/40 text-center text-xs text-stone-400 font-sans space-y-1.5">
+          <div className="flex items-center justify-center gap-1.5 text-stone-300 font-medium">
+            <Activity className="w-3.5 h-3.5 text-sky-400" />
+            <span>
+              {schedule.isWithinTradingHours
+                ? `Awaiting active Top-5 order book quotes for ${stock.symbol}...`
+                : `NEPSE Market Closed (${schedule.tradingDaysLabel} ${schedule.hoursLabel}). Official Top-5 depth streams automatically at market open.`}
+            </span>
+          </div>
+          <div className="text-[11px] font-mono text-stone-400">
+            Session OHLC: Open रू {stock.open.toFixed(1)} · Low रू {stock.low.toFixed(1)} · High रू {stock.high.toFixed(1)} · Vol {stock.volume.toLocaleString()} sh
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-2 text-xs">
-          {/* LOWER / DEMAND PRINTS */}
+          {/* BUY / BID SIDE */}
           <div className="border border-emerald-950/60 bg-emerald-950/10 rounded p-2 space-y-1">
             <div className="flex items-center justify-between text-[10px] text-emerald-400/80 uppercase font-bold border-b border-emerald-900/40 pb-1">
-              <span>Prints</span>
+              <span>{hasOfficialDepth ? 'Orders' : 'Prints'}</span>
               <span>Qty</span>
-              <span>Exec Price</span>
+              <span>{hasOfficialDepth ? 'Bid Price' : 'Exec Price'}</span>
             </div>
             <div className="space-y-1">
-              {lowerPrints.map((b) => {
-                const widthPct = Math.min(100, Math.round((b.quantity / maxBidQty) * 100));
-                return (
-                  <div
-                    key={b.price}
-                    onClick={() => {
-                      setOrderSide('SELL');
-                      setOrderPrice(b.price);
-                      setOrderQty(b.quantity);
-                    }}
-                    className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-emerald-500/20 transition-colors tabular-nums"
-                    title="Click to populate ticket at this traded price"
-                  >
+              {bidLevels.length === 0 ? (
+                <div className="py-3 text-center text-[11px] text-stone-500">No active bids</div>
+              ) : (
+                bidLevels.map((b, idx) => {
+                  const widthPct = Math.min(100, Math.round((b.quantity / maxBidQty) * 100));
+                  return (
                     <div
-                      className="absolute right-0 top-0 bottom-0 bg-emerald-500/15 transition-all duration-300 pointer-events-none"
-                      style={{ width: `${widthPct}%` }}
-                    />
-                    <span className="text-stone-400 text-[10px] z-10">{b.tradesCount}</span>
-                    <span className="text-stone-200 z-10">{b.quantity.toLocaleString()}</span>
-                    <span className="font-bold text-emerald-400 z-10">रू {b.price.toFixed(1)}</span>
-                  </div>
-                );
-              })}
+                      key={`${b.price}-${idx}`}
+                      onClick={() => {
+                        setOrderSide('SELL');
+                        setOrderPrice(b.price);
+                        setOrderQty(b.quantity);
+                      }}
+                      className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-emerald-500/20 transition-colors tabular-nums"
+                      title="Click to populate SELL ticket at this bid level"
+                    >
+                      <div
+                        className="absolute right-0 top-0 bottom-0 bg-emerald-500/15 transition-all duration-300 pointer-events-none"
+                        style={{ width: `${widthPct}%` }}
+                      />
+                      <span className="text-stone-400 text-[10px] z-10">{b.orders}</span>
+                      <span className="text-stone-200 z-10">{b.quantity.toLocaleString()}</span>
+                      <span className="font-bold text-emerald-400 z-10">रू {b.price.toFixed(1)}</span>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
-          {/* UPPER / SUPPLY PRINTS */}
+          {/* SELL / ASK SIDE */}
           <div className="border border-rose-950/60 bg-rose-950/10 rounded p-2 space-y-1">
             <div className="flex items-center justify-between text-[10px] text-rose-400/80 uppercase font-bold border-b border-rose-900/40 pb-1">
-              <span>Exec Price</span>
+              <span>{hasOfficialDepth ? 'Ask Price' : 'Exec Price'}</span>
               <span>Qty</span>
-              <span>Prints</span>
+              <span>{hasOfficialDepth ? 'Orders' : 'Prints'}</span>
             </div>
             <div className="space-y-1">
-              {upperPrints.length === 0 ? (
-                <div className="py-3 text-center text-[11px] text-stone-500">All trades printed ≤ LTP</div>
+              {askLevels.length === 0 ? (
+                <div className="py-3 text-center text-[11px] text-stone-500">No active asks</div>
               ) : (
-                upperPrints.map((a) => {
+                askLevels.map((a, idx) => {
                   const widthPct = Math.min(100, Math.round((a.quantity / maxAskQty) * 100));
                   return (
                     <div
-                      key={a.price}
+                      key={`${a.price}-${idx}`}
                       onClick={() => {
                         setOrderSide('BUY');
                         setOrderPrice(a.price);
                         setOrderQty(a.quantity);
                       }}
                       className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-rose-500/20 transition-colors tabular-nums"
-                      title="Click to populate ticket at this traded price"
+                      title="Click to populate BUY ticket at this ask level"
                     >
                       <div
                         className="absolute left-0 top-0 bottom-0 bg-rose-500/15 transition-all duration-300 pointer-events-none"
@@ -240,7 +286,7 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
                       />
                       <span className="font-bold text-rose-400 z-10">रू {a.price.toFixed(1)}</span>
                       <span className="text-stone-200 z-10">{a.quantity.toLocaleString()}</span>
-                      <span className="text-stone-400 text-[10px] z-10">{a.tradesCount}</span>
+                      <span className="text-stone-400 text-[10px] z-10">{a.orders}</span>
                     </div>
                   );
                 })
@@ -258,8 +304,9 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
             <span>Quick Ticket &amp; Liquidity Check</span>
           </div>
           <button
+            type="button"
             onClick={() => setShowImpactModal(!showImpactModal)}
-            className="text-[10px] text-sky-400 hover:text-sky-300 flex items-center gap-1 font-sans"
+            className="text-[10px] text-sky-400 hover:text-sky-300 flex items-center gap-1 font-sans cursor-pointer"
           >
             <Calculator className="w-3 h-3" />
             <span>Market Impact Calculator</span>
@@ -276,16 +323,18 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs font-mono">
           <div className="flex items-center gap-1 bg-stone-950 p-0.5 rounded border border-stone-800">
             <button
+              type="button"
               onClick={() => setOrderSide('BUY')}
-              className={`flex-1 py-1 rounded text-[10px] font-bold transition-colors ${
+              className={`flex-1 py-1 rounded text-[10px] font-bold transition-colors cursor-pointer ${
                 orderSide === 'BUY' ? 'bg-emerald-500 text-black' : 'text-stone-400 hover:text-stone-200'
               }`}
             >
               BUY
             </button>
             <button
+              type="button"
               onClick={() => setOrderSide('SELL')}
-              className={`flex-1 py-1 rounded text-[10px] font-bold transition-colors ${
+              className={`flex-1 py-1 rounded text-[10px] font-bold transition-colors cursor-pointer ${
                 orderSide === 'SELL' ? 'bg-rose-500 text-black' : 'text-stone-400 hover:text-stone-200'
               }`}
             >
@@ -310,8 +359,9 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
           />
 
           <button
+            type="button"
             onClick={handleStageLocalPreview}
-            className={`py-1 rounded font-bold text-xs font-sans transition-colors ${
+            className={`py-1 rounded font-bold text-xs font-sans transition-colors cursor-pointer ${
               orderSide === 'BUY'
                 ? 'bg-emerald-500 hover:bg-emerald-400 text-black'
                 : 'bg-rose-500 hover:bg-rose-400 text-white'
@@ -327,9 +377,14 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
         <div className="p-3 bg-stone-900/90 border border-sky-800/60 rounded-md space-y-2 text-xs font-sans">
           <div className="flex items-center justify-between pb-1 border-b border-stone-800 font-mono text-[11px]">
             <span className="font-bold text-sky-400 flex items-center gap-1">
-              <Calculator className="w-3.5 h-3.5" /> Traded Liquidity Impact Estimator
+              <Calculator className="w-3.5 h-3.5" />
+              {hasOfficialDepth ? 'Live Order Book Impact Estimator' : 'Session Liquidity Impact Estimator'}
             </span>
-            <button onClick={() => setShowImpactModal(false)} className="text-stone-400 hover:text-white">
+            <button
+              type="button"
+              onClick={() => setShowImpactModal(false)}
+              className="text-stone-400 hover:text-white cursor-pointer"
+            >
               ✕
             </button>
           </div>
@@ -359,7 +414,7 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
               <div className="font-bold text-amber-400 text-xs mt-0.5">±{impactResult.slippagePct}%</div>
             </div>
             <div className="p-2 bg-stone-950 rounded border border-stone-800">
-              <span className="text-[10px] text-stone-400">Matched Buckets</span>
+              <span className="text-[10px] text-stone-400">Depth Levels</span>
               <div className="font-bold text-sky-400 text-xs mt-0.5">
                 {impactResult.levelsConsumed} / {impactResult.totalLevels} Levels
               </div>
@@ -370,11 +425,15 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
 
       {/* Footer Status */}
       <div className="flex items-center justify-between text-[10px] text-stone-400 pt-1 border-t border-stone-800/80">
-        <span>Derived strictly from verified session floorsheet executions</span>
+        <span>
+          {hasOfficialDepth
+            ? `Official NEPSE Market Depth · Updated ${orderBook?.lastUpdated ? new Date(orderBook.lastUpdated).toLocaleTimeString() : 'Live'}`
+            : `Session Floorsheet Fallback (${fallbackData.symTradesCount} prints${sessionDate ? ` · ${sessionDate}` : ''})`}
+        </span>
         <span className="flex items-center gap-1 font-mono">
           Session Bias:{' '}
-          <span className={lastTradeDir === 'BUY' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-            {lastTradeDir === 'BUY' ? '↑ AT/ABOVE PREV CLOSE' : '↓ BELOW PREV CLOSE'}
+          <span className={fallbackData.lastTradeDir === 'BUY' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+            {fallbackData.lastTradeDir === 'BUY' ? '↑ AT/ABOVE PREV CLOSE' : '↓ BELOW PREV CLOSE'}
           </span>
         </span>
       </div>

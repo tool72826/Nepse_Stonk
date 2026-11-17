@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { NepseStock } from '../../data/nepseData';
 import { computeStock30DayVolatility } from '../../utils/volatilityCalculator';
-import { useMarketSnapshot } from '../../services/marketDataService';
+import { useLiveChartPulse } from '../../services/marketDataService';
 
 export type ScatterMetricKey = 'peRatio' | 'dividendYield' | 'marketCapArba' | 'stdDev30D' | 'eps' | 'changePercent';
 
@@ -44,7 +44,7 @@ const METRICS: Record<ScatterMetricKey, MetricConfig> = {
     shortLabel: 'P/E Ratio',
     unit: 'x',
     format: (val) => `${val.toFixed(1)}x`,
-    getValue: (s) => (s.peRatio > 0 ? s.peRatio : 0)
+    getValue: (s) => (s.peRatio > 0 ? s.peRatio : s.eps > 0 ? Number((s.ltp / s.eps).toFixed(1)) : 0)
   },
   dividendYield: {
     key: 'dividendYield',
@@ -99,7 +99,7 @@ export const PeerComparisonScatterPlot: React.FC<Props> = ({
   allStocks: propAllStocks,
   onSelectStock
 }) => {
-  const { stocks: snapshotStocks } = useMarketSnapshot();
+  const { pulsedStocks: snapshotStocks } = useLiveChartPulse(10_000);
   const allStocks = propAllStocks && propAllStocks.length > 0 ? propAllStocks : snapshotStocks;
 
   const [xMetricKey, setXMetricKey] = useState<ScatterMetricKey>('peRatio');
@@ -352,6 +352,7 @@ export const PeerComparisonScatterPlot: React.FC<Props> = ({
               />
               <Scatter
                 data={scatterData}
+                isAnimationActive={false}
                 onClick={(entry: any) => {
                   if (entry && entry.stockRef) {
                     setSelectedPeer(entry.stockRef);
