@@ -19,8 +19,7 @@ import {
   Award
 } from 'lucide-react';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, Legend } from 'recharts';
-import { NepseStock, NEPSE_STOCKS } from './data/nepseData';
-import { ZERO_DIVIDEND_SYMBOLS } from './data/nepseHistoryData';
+import { NepseStock } from './data/nepseData';
 import { useMarketSnapshot } from './services/marketDataService';
 import { ReportData, exportReportAsJSON, exportReportAsPDF } from './services/reportSynthesisService';
 
@@ -61,11 +60,12 @@ export default function ReportTemplate({
   tokenCount = 0,
   documentCount = 0,
   onSelectTicker,
-  availableStocks = NEPSE_STOCKS
+  availableStocks
 }: Props) {
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
-  const { asOfDate } = useMarketSnapshot();
+  const { asOfDate, stocks: snapshotStocks } = useMarketSnapshot();
+  const effectiveStocks = availableStocks && availableStocks.length > 0 ? availableStocks : snapshotStocks;
 
   const scoreColor = (score: number) => {
     if (score >= 80) return 'text-[#0b5a4b]';
@@ -77,23 +77,28 @@ export default function ReportTemplate({
   const findings = data.findings || [];
 
   const matchedStock = useMemo(() => {
-    return availableStocks.find((s) => s.symbol === ticker) || NEPSE_STOCKS.find((s) => s.symbol === ticker) || null;
-  }, [availableStocks, ticker]);
+    return effectiveStocks.find((s) => s.symbol === ticker) || null;
+  }, [effectiveStocks, ticker]);
 
   const isZeroDividend = useMemo(() => {
-    return ZERO_DIVIDEND_SYMBOLS.has(ticker) || (matchedStock && matchedStock.dividendYield === 0);
-  }, [ticker, matchedStock]);
+    return matchedStock ? matchedStock.dividendYield === 0 : false;
+  }, [matchedStock]);
+
+  const topTurnoverStocks = useMemo(
+    () => [...effectiveStocks].sort((a, b) => b.turnover - a.turnover).slice(0, 12),
+    [effectiveStocks]
+  );
 
   // Handler for Exporting Structured JSON
   const handleExportJSON = () => {
-    exportReportAsJSON(data, ticker, asOfDate || 'Nov 6, 2026');
+    exportReportAsJSON(data, ticker, asOfDate || 'Latest');
     setExportNotice('Exported structured JSON');
     setTimeout(() => setExportNotice(null), 3000);
   };
 
   // Handler for Exporting Executive PDF Summary
   const handleExportPDF = () => {
-    exportReportAsPDF(data, ticker, matchedStock || undefined, asOfDate || 'Nov 6, 2026');
+    exportReportAsPDF(data, ticker, matchedStock || undefined, asOfDate || 'Latest');
     setExportNotice('Exported PDF Summary');
     setTimeout(() => setExportNotice(null), 3000);
   };
@@ -112,7 +117,7 @@ export default function ReportTemplate({
           </div>
 
           {/* Quick Ticker Switcher */}
-          {onSelectTicker && (
+          {onSelectTicker && effectiveStocks.length > 0 && (
             <div className="relative">
               <select
                 value={ticker}
@@ -120,23 +125,16 @@ export default function ReportTemplate({
                 className="bg-white border border-stone-300 rounded-lg px-2.5 py-1 text-xs font-mono font-semibold text-stone-800 hover:border-stone-400 focus:outline-none focus:ring-1 focus:ring-[#0b5a4b] cursor-pointer shadow-xs"
                 title="Switch ticker for synthesized market analysis report"
               >
-                <optgroup label="Core Tracked Tickers">
-                  <option value="UPPER">UPPER (Upper Tamakoshi)</option>
-                  <option value="NABIL">NABIL (Nabil Bank)</option>
-                  <option value="CHCL">CHCL (Chilime Hydro)</option>
-                  <option value="NTC">NTC (Nepal Telecom)</option>
-                  <option value="SCB">SCB (Standard Chartered)</option>
-                  <option value="EBL">EBL (Everest Bank)</option>
-                  <option value="SHIVM">SHIVM (Shivam Cements)</option>
-                  <option value="CIT">CIT (Citizen Investment)</option>
-                  <option value="BPCL">BPCL (Butwal Power)</option>
-                  <option value="NIFRA">NIFRA (Nepal Infra)</option>
-                  <option value="GBIME">GBIME (Global IME)</option>
-                  <option value="HDL">HDL (Himalayan Distillery)</option>
+                <optgroup label="Top Liquidity Tickers">
+                  {topTurnoverStocks.map((s) => (
+                    <option key={s.symbol} value={s.symbol}>
+                      {s.symbol} ({s.name})
+                    </option>
+                  ))}
                 </optgroup>
-                <optgroup label="All NEPSE Universe">
-                  {availableStocks
-                    .filter((s) => !['UPPER', 'NABIL', 'CHCL', 'NTC', 'SCB', 'EBL', 'SHIVM', 'CIT', 'BPCL', 'NIFRA', 'GBIME', 'HDL'].includes(s.symbol))
+                <optgroup label="All NEPSE Securities">
+                  {effectiveStocks
+                    .filter((s) => !topTurnoverStocks.some((t) => t.symbol === s.symbol))
                     .map((s) => (
                       <option key={s.symbol} value={s.symbol}>
                         {s.symbol} ({s.name})
@@ -151,7 +149,7 @@ export default function ReportTemplate({
         {/* Center: Live Snapshot Status Badge */}
         <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-stone-200/60 border border-stone-300 text-xs font-mono text-stone-600">
           <ShieldCheck className="w-3.5 h-3.5 text-[#0b5a4b]" />
-          <span>Verified Snapshot: {asOfDate || 'Nov 6, 2026'}</span>
+          <span>Synchronized Session: {asOfDate || 'Latest'}</span>
         </div>
 
         {/* Right: Export Actions & Close */}

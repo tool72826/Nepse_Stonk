@@ -1,5 +1,6 @@
 import React from 'react';
-import { Layers, Sparkles, Building2, Eye, Compass, X } from 'lucide-react';
+import { Layers, Sparkles, Building2, Eye, X } from 'lucide-react';
+import { useEscapeToClose } from './hooks/useOverlayDismiss';
 
 interface Props {
   onClose: () => void;
@@ -7,13 +8,22 @@ interface Props {
 }
 
 export function LandingView({ onClose, onExplore }: Props) {
+  useEscapeToClose(true, onClose);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto no-scrollbar">
-      <div className="relative w-full max-w-3xl bg-stone-950 border border-stone-800 rounded-2xl p-6 sm:p-8 shadow-2xl text-stone-100 my-8">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto no-scrollbar"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-3xl bg-stone-950 border border-stone-800 rounded-2xl p-6 sm:p-8 shadow-2xl text-stone-100 my-8"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Close Button */}
         <button
           onClick={onClose}
-          className="absolute top-5 right-5 p-2 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 transition-colors"
+          aria-label="Close XR guide"
+          className="sticky top-0 float-right p-2 rounded-lg bg-stone-900 border border-stone-800 text-stone-300 hover:text-white hover:bg-stone-800 transition-colors"
         >
           <X className="w-5 h-5" />
         </button>

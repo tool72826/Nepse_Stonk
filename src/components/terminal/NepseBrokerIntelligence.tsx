@@ -13,10 +13,9 @@ import {
 } from 'recharts';
 import {
   BrokerPerformance,
-  computeBrokerAnalytics,
-  NEPSE_BROKERS,
-  RECENT_FLOORSHEET_TRADES
+  computeBrokerAnalytics
 } from '../../data/floorsheetData';
+import { useFloorsheetData } from '../../services/marketDataService';
 import {
   TrendingUp,
   TrendingDown,
@@ -34,29 +33,22 @@ import {
   Calendar,
   Layers
 } from 'lucide-react';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 
 interface Props {
   onSelectBrokerFilter?: (brokerNo: number) => void;
 }
 
 export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter }) => {
+  const { trades, brokers, date: activeSessionDate, availableDates, loadFloorsheet } = useFloorsheetData();
   const [selectedMetric, setSelectedMetric] = useState<'total' | 'net' | 'trades' | 'share'>('total');
-  const [timeframe, setTimeframe] = useState<'TODAY' | '1W' | '1M' | 'YTD'>('TODAY');
   const [inspectBrokerNo, setInspectBrokerNo] = useState<number | null>(null);
 
+  useEscapeToClose(inspectBrokerNo !== null, () => setInspectBrokerNo(null));
+
   const analytics: BrokerPerformance[] = useMemo(() => {
-    // Apply timeframe multiplier simulation for depth
-    const mult = timeframe === '1W' ? 4.5 : timeframe === '1M' ? 18 : timeframe === 'YTD' ? 120 : 1;
-    const base = computeBrokerAnalytics(RECENT_FLOORSHEET_TRADES);
-    return base.map((b) => ({
-      ...b,
-      buyTurnover: b.buyTurnover * mult,
-      sellTurnover: b.sellTurnover * mult,
-      totalTurnover: b.totalTurnover * mult,
-      netTurnover: b.netTurnover * mult,
-      tradeCount: Math.round(b.tradeCount * mult)
-    }));
-  }, [timeframe]);
+    return computeBrokerAnalytics(trades, brokers);
+  }, [trades, brokers]);
 
   // Format data for Recharts
   const totalMarketVolumeLakhs = useMemo(() => {
@@ -109,12 +101,12 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
   // Selected Broker Detail Object
   const inspectedBroker = useMemo(() => {
     if (!inspectBrokerNo) return null;
-    const meta = NEPSE_BROKERS[inspectBrokerNo];
+    const meta = brokers[inspectBrokerNo];
     const perf = analytics.find((b) => b.brokerNo === inspectBrokerNo);
-    
-    // Calculate counterparties
+
+    // Calculate counterparties from real floorsheet ledger
     const counterpartiesMap: Record<number, number> = {};
-    RECENT_FLOORSHEET_TRADES.forEach((t) => {
+    trades.forEach((t) => {
       if (t.buyerBroker === inspectBrokerNo) {
         counterpartiesMap[t.sellerBroker] = (counterpartiesMap[t.sellerBroker] || 0) + t.amount;
       } else if (t.sellerBroker === inspectBrokerNo) {
@@ -125,7 +117,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
     const counterparties = Object.entries(counterpartiesMap)
       .map(([bNo, amt]) => ({
         brokerNo: Number(bNo),
-        name: NEPSE_BROKERS[Number(bNo)]?.name || `Broker #${bNo}`,
+        name: brokers[Number(bNo)]?.name || `Broker #${bNo}`,
         amountLakhs: Math.round((amt / 100000) * 10) / 10
       }))
       .sort((a, b) => b.amountLakhs - a.amountLakhs)
@@ -136,7 +128,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
       perf,
       counterparties
     };
-  }, [inspectBrokerNo, analytics]);
+  }, [inspectBrokerNo, analytics, trades, brokers]);
 
   const handleExportLeaderboard = () => {
     const headers = ['Rank', 'BrokerNo', 'BrokerName', 'BuyVolumeLakhs', 'SellVolumeLakhs', 'TotalTurnoverLakhs', 'NetTurnoverLakhs', 'MatchedTrades', 'TopBought', 'TopSold'];
@@ -156,7 +148,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `nepse_broker_intelligence_leaderboard_${timeframe}.csv`);
+    link.setAttribute('download', `nepse_broker_intelligence_${activeSessionDate || 'latest'}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -164,7 +156,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
 
   return (
     <div className="w-full space-y-4 font-sans text-stone-200">
-      {/* Top Controls & Timeframe Selector Bar */}
+      {/* Top Controls & Session Date Selector Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-stone-950/90 border border-stone-800 rounded-lg font-mono text-xs">
         <div className="flex items-center gap-2">
           <Award className="w-4 h-4 text-sky-400" />
@@ -174,21 +166,23 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
         </div>
 
         <div className="flex items-center gap-3">
-          {/* Timeframe Selector */}
-          <div className="flex items-center gap-1 p-1 bg-stone-900 rounded border border-stone-800">
-            <Calendar className="w-3.5 h-3.5 text-stone-400 ml-1" />
-            {(['TODAY', '1W', '1M', 'YTD'] as const).map((tf) => (
-              <button
-                key={tf}
-                onClick={() => setTimeframe(tf)}
-                className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${
-                  timeframe === tf ? 'bg-sky-500 text-black' : 'text-stone-400 hover:text-stone-200'
-                }`}
+          {/* Real Floorsheet Session Date Selector */}
+          {availableDates.length > 0 && (
+            <div className="flex items-center gap-1.5 px-2 py-1 bg-stone-900 rounded border border-stone-800">
+              <Calendar className="w-3.5 h-3.5 text-stone-400" />
+              <select
+                value={activeSessionDate}
+                onChange={(e) => void loadFloorsheet({ date: e.target.value, limit: 2500 })}
+                className="bg-transparent text-sky-300 text-[11px] font-bold outline-none cursor-pointer"
               >
-                {tf}
-              </button>
-            ))}
-          </div>
+                {availableDates.map((d) => (
+                  <option key={d} value={d} className="bg-stone-950 text-stone-200">
+                    Session {d}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <button
             onClick={handleExportLeaderboard}
@@ -226,7 +220,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
           <div className="font-mono font-bold text-emerald-400 text-base tabular-nums">
             रू {(totalMarketVolumeLakhs / 100).toFixed(2)} Crore
           </div>
-          <div className="text-[11px] text-stone-400 mt-0.5">Across {timeframe} active ledger</div>
+          <div className="text-[11px] text-stone-400 mt-0.5">Session {activeSessionDate || 'Latest'} ledger ({trades.length} prints)</div>
         </div>
 
         <div className="p-3.5 bg-stone-950/80 border border-stone-800 rounded-lg">
@@ -475,10 +469,16 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
 
       {/* Broker Profile Modal / Drawer */}
       {inspectedBroker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-xl bg-stone-950 border border-stone-800 rounded-xl p-4 shadow-2xl space-y-4 font-sans text-stone-200">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+          onClick={() => setInspectBrokerNo(null)}
+        >
+          <div
+            className="w-full max-w-xl max-h-[90vh] bg-stone-950 border border-stone-800 rounded-xl shadow-2xl flex flex-col overflow-hidden font-sans text-stone-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-stone-800">
+            <div className="shrink-0 sticky top-0 z-10 px-4 py-3 bg-stone-950/95 backdrop-blur-sm flex items-center justify-between border-b border-stone-800">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-sky-500/10 border border-sky-500/30 rounded-lg">
                   <Building2 className="w-5 h-5 text-sky-400" />
@@ -494,21 +494,23 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
               </div>
               <button
                 onClick={() => setInspectBrokerNo(null)}
-                className="p-1 rounded bg-stone-900 text-stone-400 hover:text-white"
+                aria-label="Close broker profile"
+                className="p-1.5 rounded bg-stone-900 border border-stone-800 text-stone-300 hover:text-white shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
 
             {/* Meta Directory Info Grid */}
             <div className="grid grid-cols-2 gap-2 text-xs font-mono bg-stone-900/60 p-3 rounded-lg border border-stone-800/80">
               <div className="flex items-center gap-2 text-stone-300">
                 <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="truncate">{inspectedBroker.meta?.location || 'Kathmandu, Nepal'}</span>
+                <span className="truncate">{inspectedBroker.meta?.location || 'Nepal'}</span>
               </div>
               <div className="flex items-center gap-2 text-stone-300">
-                <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">+977-1-422{(inspectedBroker.meta?.brokerNo || 58) * 100}</span>
+                <Building2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">NEPSE Member #{inspectedBroker.meta?.brokerNo || inspectBrokerNo}</span>
               </div>
               <div className="flex items-center gap-2 text-sky-400">
                 <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -524,7 +526,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
               </div>
               <div className="flex items-center gap-2 text-stone-300">
                 <Layers className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                <span>SEBON License #{100 + (inspectedBroker.meta?.brokerNo || 58)}</span>
+                <span>{inspectedBroker.perf?.tradeCount || 0} Matched Prints</span>
               </div>
             </div>
 
@@ -603,6 +605,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
               >
                 Close Dossier
               </button>
+            </div>
             </div>
           </div>
         </div>

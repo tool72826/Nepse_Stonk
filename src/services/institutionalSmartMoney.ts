@@ -1,10 +1,6 @@
 import { NepseStock } from '../data/nepseData';
-import {
-  NEPSE_BROKERS,
-  RECENT_FLOORSHEET_TRADES,
-  NepseFloorSheetTrade,
-  NepseBroker
-} from '../data/floorsheetData';
+import { NepseFloorSheetTrade, NepseBroker } from '../data/floorsheetData';
+import { marketDataService } from './marketDataService';
 
 export interface BlockTradeAlert {
   tradeId: number;
@@ -28,7 +24,7 @@ export interface BrokerSyndicateSummary {
   totalTurnover: number;
   buyTurnover: number;
   sellTurnover: number;
-  netTurnover: number; // positive = accumulating, negative = distributing
+  netTurnover: number;
   accumulatingTickers: string[];
   distributingTickers: string[];
   blockTradeCount: number;
@@ -37,91 +33,118 @@ export interface BrokerSyndicateSummary {
 
 export interface StockSmartMoneyProfile {
   symbol: string;
-  smartMoneyRatio: number; // -1.00 to +1.00
-  sentiment: 'HEAVY ACCUMULATION' | 'MILD ACCUMULATION' | 'NEUTRAL' | 'MILD DISTRIBUTION' | 'AGGRESSIVE DISTRIBUTION';
-  institutionalNetTurnover: number; // in NPR
+  smartMoneyRatio: number;
+  sentiment:
+    | 'HEAVY ACCUMULATION'
+    | 'MILD ACCUMULATION'
+    | 'NEUTRAL'
+    | 'MILD DISTRIBUTION'
+    | 'AGGRESSIVE DISTRIBUTION';
+  institutionalNetTurnover: number;
   institutionalBuyVolume: number;
   institutionalSellVolume: number;
   topAccumulatingBrokers: Array<{ brokerNo: number; name: string; netAmount: number; sharePercent: number }>;
   topDistributingBrokers: Array<{ brokerNo: number; name: string; netAmount: number; sharePercent: number }>;
   blockTrades: BlockTradeAlert[];
-  institutionalConcentrationHHI: number; // Herfindahl-Hirschman Index (0 - 10,000)
+  institutionalConcentrationHHI: number;
   totalDailyVolume: number;
 }
 
-// Generate comprehensive block trades and smart money metrics
-export function getInstitutionalSmartMoneyOverview(stocks: NepseStock[]): {
+export function getInstitutionalSmartMoneyOverview(
+  stocks: NepseStock[],
+  tradesParam?: NepseFloorSheetTrade[],
+  brokersParam?: Record<number, NepseBroker>
+): {
   brokerSummaries: BrokerSyndicateSummary[];
   recentBlockTrades: BlockTradeAlert[];
   topAccumulatedStocks: Array<{ symbol: string; smr: number; netFlow: number; sector: string }>;
   topDistributedStocks: Array<{ symbol: string; smr: number; netFlow: number; sector: string }>;
   marketSmartMoneyIndex: number;
 } {
+  const fs = marketDataService.getFloorsheetPayload();
+  const allTrades = tradesParam || fs.trades || [];
+  const brokers = brokersParam || fs.brokers || {};
+
   const stockMap = new Map<string, NepseStock>();
   stocks.forEach((s) => stockMap.set(s.symbol, s));
 
-  const allTrades = RECENT_FLOORSHEET_TRADES;
   const totalMarketTurnover = allTrades.reduce((acc, t) => acc + t.amount, 0);
-
-  // Group by broker
-  const brokerMap = new Map<number, { buyAmt: number; sellAmt: number; buys: Map<string, number>; sells: Map<string, number>; blockCount: number }>();
-  
-  // Track block trades
+  const brokerMap = new Map<
+    number,
+    {
+      buyAmt: number;
+      sellAmt: number;
+      buys: Map<string, number>;
+      sells: Map<string, number>;
+      blockCount: number;
+    }
+  >();
   const blockTrades: BlockTradeAlert[] = [];
 
   allTrades.forEach((t) => {
     const stock = stockMap.get(t.symbol);
     const ltp = stock ? stock.ltp : t.rate;
-    const vwapDev = Number((((t.rate - ltp) / ltp) * 100).toFixed(2));
+    const vwapDev = ltp > 0 ? Number((((t.rate - ltp) / ltp) * 100).toFixed(2)) : 0;
 
-    // Register buyer broker
-    if (!brokerMap.has(t.buyerBroker)) {
-      brokerMap.set(t.buyerBroker, { buyAmt: 0, sellAmt: 0, buys: new Map(), sells: new Map(), blockCount: 0 });
-    }
-    const bEntry = brokerMap.get(t.buyerBroker)!;
-    bEntry.buyAmt += t.amount;
-    bEntry.buys.set(t.symbol, (bEntry.buys.get(t.symbol) || 0) + t.amount);
-
-    // Register seller broker
-    if (!brokerMap.has(t.sellerBroker)) {
-      brokerMap.set(t.sellerBroker, { buyAmt: 0, sellAmt: 0, buys: new Map(), sells: new Map(), blockCount: 0 });
-    }
-    const sEntry = brokerMap.get(t.sellerBroker)!;
-    sEntry.sellAmt += t.amount;
-    sEntry.sells.set(t.symbol, (sEntry.sells.get(t.symbol) || 0) + t.amount);
-
-    // Block trade detection (> 3,000 shares or > 1,500,000 NPR)
-    if (t.quantity >= 3000 || t.amount >= 1500000) {
-      bEntry.blockCount += 1;
-      sEntry.blockCount += 1;
-
-      let sentiment: 'BULLISH_BLOCK' | 'BEARISH_BLOCK' | 'NEUTRAL_CROSS' = 'NEUTRAL_CROSS';
-      if (t.rate >= ltp) {
-        sentiment = 'BULLISH_BLOCK';
-      } else {
-        sentiment = 'BEARISH_BLOCK';
+    if (t.buyerBroker > 0) {
+      if (!brokerMap.has(t.buyerBroker)) {
+        brokerMap.set(t.buyerBroker, {
+          buyAmt: 0,
+          sellAmt: 0,
+          buys: new Map(),
+          sells: new Map(),
+          blockCount: 0
+        });
       }
+      const bEntry = brokerMap.get(t.buyerBroker)!;
+      bEntry.buyAmt += t.amount;
+      bEntry.buys.set(t.symbol, (bEntry.buys.get(t.symbol) || 0) + t.amount);
+    }
+
+    if (t.sellerBroker > 0) {
+      if (!brokerMap.has(t.sellerBroker)) {
+        brokerMap.set(t.sellerBroker, {
+          buyAmt: 0,
+          sellAmt: 0,
+          buys: new Map(),
+          sells: new Map(),
+          blockCount: 0
+        });
+      }
+      const sEntry = brokerMap.get(t.sellerBroker)!;
+      sEntry.sellAmt += t.amount;
+      sEntry.sells.set(t.symbol, (sEntry.sells.get(t.symbol) || 0) + t.amount);
+    }
+
+    if (t.quantity >= 3000 || t.amount >= 1500000) {
+      const bEntry = brokerMap.get(t.buyerBroker);
+      const sEntry = brokerMap.get(t.sellerBroker);
+      if (bEntry) bEntry.blockCount += 1;
+      if (sEntry) sEntry.blockCount += 1;
+
+      const sentiment: BlockTradeAlert['sentiment'] =
+        t.rate >= ltp ? 'BULLISH_BLOCK' : 'BEARISH_BLOCK';
 
       blockTrades.push({
         tradeId: t.tradeId,
         time: t.time,
         symbol: t.symbol,
         buyerBroker: t.buyerBroker,
-        buyerName: NEPSE_BROKERS[t.buyerBroker]?.name || `Broker #${t.buyerBroker}`,
+        buyerName: brokers[t.buyerBroker]?.name || `Broker #${t.buyerBroker}`,
         sellerBroker: t.sellerBroker,
-        sellerName: NEPSE_BROKERS[t.sellerBroker]?.name || `Broker #${t.sellerBroker}`,
+        sellerName: brokers[t.sellerBroker]?.name || `Broker #${t.sellerBroker}`,
         quantity: t.quantity,
         rate: t.rate,
         amount: t.amount,
         vwapDeviationPercent: vwapDev,
-        sentiment,
+        sentiment
       });
     }
   });
 
   const brokerSummaries: BrokerSyndicateSummary[] = [];
   brokerMap.forEach((data, brokerNo) => {
-    const meta = NEPSE_BROKERS[brokerNo] || { name: `Broker #${brokerNo}`, location: 'Kathmandu' };
+    const meta = brokers[brokerNo] || { name: `Broker #${brokerNo}`, location: 'Nepal' };
     const totalTurnover = data.buyAmt + data.sellAmt;
     const netTurnover = data.buyAmt - data.sellAmt;
 
@@ -140,7 +163,7 @@ export function getInstitutionalSmartMoneyOverview(stocks: NepseStock[]): {
     brokerSummaries.push({
       brokerNo,
       name: meta.name,
-      location: meta.location,
+      location: meta.location || 'Nepal',
       totalTurnover,
       buyTurnover: data.buyAmt,
       sellTurnover: data.sellAmt,
@@ -148,47 +171,58 @@ export function getInstitutionalSmartMoneyOverview(stocks: NepseStock[]): {
       accumulatingTickers,
       distributingTickers,
       blockTradeCount: data.blockCount,
-      marketSharePercent: totalMarketTurnover > 0 ? (totalTurnover / totalMarketTurnover) * 100 : 0,
+      marketSharePercent: totalMarketTurnover > 0 ? (totalTurnover / totalMarketTurnover) * 100 : 0
     });
   });
 
   brokerSummaries.sort((a, b) => b.totalTurnover - a.totalTurnover);
 
-  // Compute per-stock SMR rankings
-  const stockSmrList = stocks.map((s) => {
-    const profile = getStockSmartMoneyProfile(s.symbol, stocks);
-    return {
-      symbol: s.symbol,
-      smr: profile.smartMoneyRatio,
-      netFlow: profile.institutionalNetTurnover,
-      sector: s.sector,
-    };
-  });
+  // Rank only actively printed stocks in the floorsheet
+  const activeSymbols = Array.from(new Set(allTrades.map((t) => t.symbol)));
+  const stockSmrList = activeSymbols
+    .map((sym) => {
+      const s = stockMap.get(sym);
+      const profile = getStockSmartMoneyProfile(sym, stocks, allTrades, brokers);
+      return {
+        symbol: sym,
+        smr: profile.smartMoneyRatio,
+        netFlow: profile.institutionalNetTurnover,
+        sector: s?.sector || 'Others'
+      };
+    })
+    .filter((item) => item.netFlow !== 0);
 
   const topAccumulatedStocks = [...stockSmrList].sort((a, b) => b.smr - a.smr).slice(0, 6);
   const topDistributedStocks = [...stockSmrList].sort((a, b) => a.smr - b.smr).slice(0, 6);
 
-  const marketSmartMoneyIndex = Number(
-    (stockSmrList.reduce((acc, s) => acc + s.smr, 0) / (stockSmrList.length || 1)).toFixed(2)
-  );
+  const marketSmartMoneyIndex =
+    stockSmrList.length > 0
+      ? Number((stockSmrList.reduce((acc, s) => acc + s.smr, 0) / stockSmrList.length).toFixed(2))
+      : 0;
 
   return {
     brokerSummaries,
-    recentBlockTrades: blockTrades.slice(0, 30),
+    recentBlockTrades: blockTrades.slice(0, 40),
     topAccumulatedStocks,
     topDistributedStocks,
-    marketSmartMoneyIndex,
+    marketSmartMoneyIndex
   };
 }
 
-// Detailed Smart Money Profile for an individual stock
-export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]): StockSmartMoneyProfile {
-  const sym = symbol.toUpperCase();
+export function getStockSmartMoneyProfile(
+  symbol: string,
+  stocks: NepseStock[],
+  tradesParam?: NepseFloorSheetTrade[],
+  brokersParam?: Record<number, NepseBroker>
+): StockSmartMoneyProfile {
+  const sym = symbol.trim().toUpperCase();
+  const fs = marketDataService.getFloorsheetPayload();
+  const allTrades = tradesParam || fs.trades || [];
+  const brokers = brokersParam || fs.brokers || {};
   const stock = stocks.find((s) => s.symbol === sym);
-  const trades = RECENT_FLOORSHEET_TRADES.filter((t) => t.symbol === sym);
+  const trades = allTrades.filter((t) => t.symbol === sym);
 
-  // Institutional active brokers in NEPSE known for mutual funds and smart capital
-  const institutionalBrokers = new Set([58, 45, 34, 49, 57, 28, 17, 38]);
+  const institutionalBrokers = new Set([58, 45, 34, 49, 57, 28, 17, 38, 42, 44]);
 
   let instBuyAmt = 0;
   let instSellAmt = 0;
@@ -203,7 +237,7 @@ export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]):
   trades.forEach((t) => {
     totalVol += t.quantity;
     const ltp = stock ? stock.ltp : t.rate;
-    const vwapDev = Number((((t.rate - ltp) / ltp) * 100).toFixed(2));
+    const vwapDev = ltp > 0 ? Number((((t.rate - ltp) / ltp) * 100).toFixed(2)) : 0;
 
     if (institutionalBrokers.has(t.buyerBroker)) {
       instBuyAmt += t.amount;
@@ -214,13 +248,11 @@ export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]):
       instSellVol += t.quantity;
     }
 
-    // Buyer aggregation
     const bCurrent = buyerMap.get(t.buyerBroker) || { amt: 0, vol: 0 };
     bCurrent.amt += t.amount;
     bCurrent.vol += t.quantity;
     buyerMap.set(t.buyerBroker, bCurrent);
 
-    // Seller aggregation
     const sCurrent = sellerMap.get(t.sellerBroker) || { amt: 0, vol: 0 };
     sCurrent.amt += t.amount;
     sCurrent.vol += t.quantity;
@@ -232,37 +264,32 @@ export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]):
         time: t.time,
         symbol: t.symbol,
         buyerBroker: t.buyerBroker,
-        buyerName: NEPSE_BROKERS[t.buyerBroker]?.name || `Broker #${t.buyerBroker}`,
+        buyerName: brokers[t.buyerBroker]?.name || `Broker #${t.buyerBroker}`,
         sellerBroker: t.sellerBroker,
-        sellerName: NEPSE_BROKERS[t.sellerBroker]?.name || `Broker #${t.sellerBroker}`,
+        sellerName: brokers[t.sellerBroker]?.name || `Broker #${t.sellerBroker}`,
         quantity: t.quantity,
         rate: t.rate,
         amount: t.amount,
         vwapDeviationPercent: vwapDev,
-        sentiment: t.rate >= ltp ? 'BULLISH_BLOCK' : 'BEARISH_BLOCK',
+        sentiment: t.rate >= ltp ? 'BULLISH_BLOCK' : 'BEARISH_BLOCK'
       });
     }
   });
 
-  // Calculate HHI (Herfindahl-Hirschman Index) of broker market share
-  const totalStockTurnover = trades.reduce((acc, t) => acc + t.amount, 0) || 1;
+  const totalStockTurnover = trades.reduce((acc, t) => acc + t.amount, 0);
   let hhi = 0;
-  buyerMap.forEach((v) => {
-    const share = (v.amt / totalStockTurnover) * 100;
-    hhi += share * share;
-  });
-
-  // Calculate Smart Money Ratio (SMR): bounded between -1.00 and +1.00
-  const totalInstTurnover = instBuyAmt + instSellAmt;
-  let smr = 0;
-  if (totalInstTurnover > 0) {
-    smr = Number(((instBuyAmt - instSellAmt) / totalInstTurnover).toFixed(2));
-  } else {
-    // Deterministic fallback based on stock price change
-    if (stock) {
-      smr = Number(Math.max(-0.85, Math.min(0.85, (stock.changePercent / 8))).toFixed(2));
-    }
+  if (totalStockTurnover > 0) {
+    buyerMap.forEach((v) => {
+      const share = (v.amt / totalStockTurnover) * 100;
+      hhi += share * share;
+    });
   }
+
+  const totalInstTurnover = instBuyAmt + instSellAmt;
+  const smr =
+    totalInstTurnover > 0
+      ? Number(((instBuyAmt - instSellAmt) / totalInstTurnover).toFixed(2))
+      : 0;
 
   let sentiment: StockSmartMoneyProfile['sentiment'] = 'NEUTRAL';
   if (smr >= 0.45) sentiment = 'HEAVY ACCUMULATION';
@@ -270,12 +297,13 @@ export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]):
   else if (smr <= -0.45) sentiment = 'AGGRESSIVE DISTRIBUTION';
   else if (smr <= -0.15) sentiment = 'MILD DISTRIBUTION';
 
+  const denom = totalStockTurnover || 1;
   const topAccumulatingBrokers = Array.from(buyerMap.entries())
     .map(([brokerNo, data]) => ({
       brokerNo,
-      name: NEPSE_BROKERS[brokerNo]?.name || `Broker #${brokerNo}`,
+      name: brokers[brokerNo]?.name || `Broker #${brokerNo}`,
       netAmount: data.amt - (sellerMap.get(brokerNo)?.amt || 0),
-      sharePercent: Number(((data.amt / totalStockTurnover) * 100).toFixed(1)),
+      sharePercent: Number(((data.amt / denom) * 100).toFixed(1))
     }))
     .filter((b) => b.netAmount > 0)
     .sort((a, b) => b.netAmount - a.netAmount)
@@ -284,9 +312,9 @@ export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]):
   const topDistributingBrokers = Array.from(sellerMap.entries())
     .map(([brokerNo, data]) => ({
       brokerNo,
-      name: NEPSE_BROKERS[brokerNo]?.name || `Broker #${brokerNo}`,
+      name: brokers[brokerNo]?.name || `Broker #${brokerNo}`,
       netAmount: data.amt - (buyerMap.get(brokerNo)?.amt || 0),
-      sharePercent: Number(((data.amt / totalStockTurnover) * 100).toFixed(1)),
+      sharePercent: Number(((data.amt / denom) * 100).toFixed(1))
     }))
     .filter((b) => b.netAmount > 0)
     .sort((a, b) => b.netAmount - a.netAmount)
@@ -303,6 +331,6 @@ export function getStockSmartMoneyProfile(symbol: string, stocks: NepseStock[]):
     topDistributingBrokers,
     blockTrades,
     institutionalConcentrationHHI: Math.round(hhi),
-    totalDailyVolume: totalVol || (stock ? stock.volume : 50000),
+    totalDailyVolume: totalVol || (stock ? stock.volume : 0)
   };
 }

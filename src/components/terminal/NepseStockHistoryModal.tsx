@@ -1,38 +1,20 @@
 import React, { useState, useMemo } from 'react';
 import { NepseStock } from '../../data/nepseData';
 import {
-  generateStockFullHistory,
+  buildStockFullHistoryFromReal,
   StockFullHistory
 } from '../../data/nepseHistoryData';
-import { TradingViewCandlestickChart, TimeFrame } from './TradingViewCandlestickChart';
-import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  ComposedChart,
-  Legend
-} from 'recharts';
+import { useStockDetail } from '../../services/marketDataService';
+import { TradingViewCandlestickChart } from './TradingViewCandlestickChart';
 import {
   X,
-  History,
-  TrendingUp,
-  Award,
-  DollarSign,
-  PieChart,
   Building2,
-  Calendar,
-  Layers,
-  ShieldCheck,
   Download,
-  Zap,
-  Activity,
-  FileText
+  FileText,
+  ExternalLink,
+  RefreshCw
 } from 'lucide-react';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 
 interface Props {
   stock: NepseStock;
@@ -42,42 +24,43 @@ interface Props {
 export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
   const [timeframe, setTimeframe] = useState<'1Y' | '5Y' | 'MAX'>('1Y');
   const [activeTab, setActiveTab] = useState<'chart' | 'dividends' | 'financials'>('chart');
-  const [showInstitutionalFlow, setShowInstitutionalFlow] = useState<boolean>(true);
+
+  useEscapeToClose(true, onClose);
+
+  const { detail, isLoading } = useStockDetail(stock.symbol, true);
 
   const fullHistory: StockFullHistory = useMemo(() => {
-    return generateStockFullHistory(stock.symbol, stock.ltp, stock.high52w, stock.low52w, stock.dividendYield);
-  }, [stock]);
-
-  const activeChartData = useMemo(() => {
-    if (timeframe === '1Y') return fullHistory.priceHistory1Y;
-    if (timeframe === '5Y') return fullHistory.priceHistory5Y;
-    return fullHistory.priceHistoryMAX;
-  }, [timeframe, fullHistory]);
-
-  // Augment chart data with Institutional Flow buy/sell intensity layer
-  const augmentedChartData = useMemo(() => {
-    let hash = 0;
-    for (let i = 0; i < stock.symbol.length; i++) {
-      hash = (hash << 5) - hash + stock.symbol.charCodeAt(i);
-      hash |= 0;
-    }
-    const normHash = Math.abs(hash) / 2147483647;
-
-    return activeChartData.map((pt, idx) => {
-      const isUp = pt.close >= pt.open;
-      const netFlowLakhs = Number(
-        (isUp ? (pt.close - pt.open) * (15 + normHash * 20) : (pt.close - pt.open) * (18 + normHash * 25)).toFixed(1)
-      );
-      const instIntensity = Math.min(100, Math.max(10, Math.round(50 + netFlowLakhs * 1.8)));
-
+    if (!detail) {
       return {
-        ...pt,
-        instNetFlowLakhs: netFlowLakhs,
-        instIntensity,
-        instFlowSentiment: netFlowLakhs >= 0 ? 'ACCUMULATION' : 'DISTRIBUTION'
+        symbol: stock.symbol,
+        priceHistory1Y: [],
+        priceHistory5Y: [],
+        priceHistoryMAX: [],
+        corporateActions: [],
+        financials5Y: [],
+        allTimeHigh: stock.high52w || stock.ltp,
+        allTimeHighDate: '—',
+        allTimeLow: stock.low52w || stock.ltp,
+        allTimeLowDate: '—',
+        cagr5YPercent: 0
       };
+    }
+    return buildStockFullHistoryFromReal({
+      symbol: detail.symbol,
+      history1Y: detail.history1Y,
+      history5Y: detail.history5Y,
+      historyMAX: detail.historyMAX,
+      corporateActions: detail.corporateActions,
+      financials5Y: detail.financials5Y,
+      allTimeHigh: detail.allTimeHigh,
+      allTimeHighDate: detail.allTimeHighDate,
+      allTimeLow: detail.allTimeLow,
+      allTimeLowDate: detail.allTimeLowDate
     });
-  }, [activeChartData, stock.symbol]);
+  }, [detail, stock.symbol, stock.high52w, stock.low52w, stock.ltp]);
+
+  const activeTimeFrameForChart =
+    timeframe === '1Y' ? '1D' : timeframe === '5Y' ? '1W' : '1M_MONTH';
 
   const handleExportHistoryCSV = () => {
     const headers = ['FiscalYear', 'BonusSharePercent', 'CashDividendPercent', 'TotalDividendPercent', 'BookClosureDate', 'AGMDate'];
@@ -100,76 +83,88 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
-      <div className="w-full max-w-4xl bg-stone-950 border border-stone-800 rounded-xl p-5 shadow-2xl space-y-4 font-sans text-stone-200">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-stone-800 font-mono">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-4xl max-h-[92vh] bg-stone-950 border border-stone-800 rounded-xl shadow-2xl flex flex-col overflow-hidden font-sans text-stone-200"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Sticky Header */}
+        <div className="shrink-0 sticky top-0 z-10 px-5 py-4 bg-stone-950/95 backdrop-blur-sm flex items-center justify-between border-b border-stone-800 font-mono">
           <div className="flex items-center gap-2.5">
             <div className="p-2 bg-sky-500/10 border border-sky-500/30 rounded-lg">
               <Building2 className="w-5 h-5 text-sky-400" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-bold text-white text-base">{stock.symbol} - {stock.name}</h3>
                 <span className="text-xs px-2 py-0.5 rounded bg-stone-800 text-stone-300">
                   {stock.sector}
                 </span>
               </div>
               <p className="text-xs text-stone-400">
-                Full Historical Market Performance, Dividends, &amp; Financial Statement Archive
+                Synchronized NEPSE Historical OHLCV, Dividend Registry, &amp; Quarterly Reports
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1 rounded bg-stone-900 text-stone-400 hover:text-white">
+          <button
+            onClick={onClose}
+            aria-label="Close stock history archive"
+            className="p-1.5 rounded-lg bg-stone-900 border border-stone-800 text-stone-300 hover:text-white hover:bg-stone-800 transition-colors shrink-0"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+
         {/* All-Time Performance KPI Banner */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
           <div className="p-3 bg-stone-900/60 border border-stone-800 rounded-lg">
-            <span className="text-[10px] text-stone-400 uppercase">All-Time High</span>
-            <div className="font-bold text-emerald-400 text-sm mt-0.5">
-              रू {fullHistory.allTimeHigh}
+            <span className="text-[10px] text-stone-400 uppercase">Historical High</span>
+            <div className="font-bold text-emerald-400 text-sm mt-0.5 tabular-nums">
+              रू {fullHistory.allTimeHigh.toLocaleString(undefined, { maximumFractionDigits: 1 })}
             </div>
-            <div className="text-[10px] text-stone-500">Record Date: {fullHistory.allTimeHighDate}</div>
+            <div className="text-[10px] text-stone-500">Date: {fullHistory.allTimeHighDate}</div>
           </div>
 
           <div className="p-3 bg-stone-900/60 border border-stone-800 rounded-lg">
-            <span className="text-[10px] text-stone-400 uppercase">All-Time Low</span>
-            <div className="font-bold text-rose-400 text-sm mt-0.5">
-              रू {fullHistory.allTimeLow}
+            <span className="text-[10px] text-stone-400 uppercase">Historical Low</span>
+            <div className="font-bold text-rose-400 text-sm mt-0.5 tabular-nums">
+              रू {fullHistory.allTimeLow.toLocaleString(undefined, { maximumFractionDigits: 1 })}
             </div>
-            <div className="text-[10px] text-stone-500">Record Date: {fullHistory.allTimeLowDate}</div>
+            <div className="text-[10px] text-stone-500">Date: {fullHistory.allTimeLowDate}</div>
           </div>
 
           <div className="p-3 bg-stone-900/60 border border-stone-800 rounded-lg">
-            <span className="text-[10px] text-stone-400 uppercase">5-Year Price CAGR</span>
-            <div className="font-bold text-sky-400 text-sm mt-0.5">
-              +{fullHistory.cagr5YPercent}% p.a.
+            <span className="text-[10px] text-stone-400 uppercase">Multi-Year Price CAGR</span>
+            <div className={`font-bold text-sm mt-0.5 tabular-nums ${fullHistory.cagr5YPercent >= 0 ? 'text-sky-400' : 'text-rose-400'}`}>
+              {fullHistory.cagr5YPercent >= 0 ? '+' : ''}{fullHistory.cagr5YPercent}% p.a.
             </div>
-            <div className="text-[10px] text-stone-500">Compounded Growth</div>
+            <div className="text-[10px] text-stone-500">Compounded Annual Return</div>
           </div>
 
           <div className="p-3 bg-stone-900/60 border border-stone-800 rounded-lg">
             <span className="text-[10px] text-stone-400 uppercase">Latest Dividend Payout</span>
-            {fullHistory.corporateActions.length > 0 ? (
+            {isLoading ? (
+              <div className="text-stone-400 text-xs mt-1 flex items-center gap-1">
+                <RefreshCw className="w-3 h-3 animate-spin" /> Loading...
+              </div>
+            ) : fullHistory.corporateActions.length > 0 ? (
               <>
-                <div className="font-bold text-amber-400 text-sm mt-0.5">
+                <div className="font-bold text-amber-400 text-sm mt-0.5 tabular-nums">
                   {fullHistory.corporateActions[0].totalDividendPercent}% Total
                 </div>
-                <div className="text-[10px] text-stone-500">
+                <div className="text-[10px] text-stone-500 tabular-nums">
                   Bonus {fullHistory.corporateActions[0].bonusSharePercent}% / Cash {fullHistory.corporateActions[0].cashDividendPercent}%
                 </div>
               </>
             ) : (
               <>
-                <div className="font-bold text-stone-400 text-sm mt-0.5">
-                  0.00%
-                </div>
-                <div className="text-[10px] text-stone-500">
-                  No dividend declared
-                </div>
+                <div className="font-bold text-stone-400 text-sm mt-0.5 tabular-nums">0.00%</div>
+                <div className="text-[10px] text-stone-500">No dividend recorded</div>
               </>
             )}
           </div>
@@ -180,7 +175,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
           <div className="flex items-center gap-1.5 p-1 bg-stone-900 rounded-lg border border-stone-800">
             <button
               onClick={() => setActiveTab('chart')}
-              className={`px-3 py-1 rounded transition-colors ${
+              className={`px-3 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'chart' ? 'bg-sky-500 text-black font-bold' : 'text-stone-400 hover:text-stone-200'
               }`}
             >
@@ -188,7 +183,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
             </button>
             <button
               onClick={() => setActiveTab('dividends')}
-              className={`px-3 py-1 rounded transition-colors ${
+              className={`px-3 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'dividends' ? 'bg-amber-500 text-black font-bold' : 'text-stone-400 hover:text-stone-200'
               }`}
             >
@@ -196,11 +191,11 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
             </button>
             <button
               onClick={() => setActiveTab('financials')}
-              className={`px-3 py-1 rounded transition-colors ${
+              className={`px-3 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'financials' ? 'bg-emerald-500 text-black font-bold' : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              5-Year Financial Statements
+              Financials &amp; Quarterly Filings
             </button>
           </div>
 
@@ -210,7 +205,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
                 <button
                   key={tf}
                   onClick={() => setTimeframe(tf)}
-                  className={`px-2.5 py-0.5 rounded font-bold text-[11px] ${
+                  className={`px-2.5 py-0.5 rounded font-bold text-[11px] whitespace-nowrap shrink-0 ${
                     timeframe === tf ? 'bg-sky-500 text-black' : 'text-stone-400 hover:text-stone-200'
                   }`}
                 >
@@ -223,7 +218,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
           {activeTab === 'dividends' && (
             <button
               onClick={handleExportHistoryCSV}
-              className="px-2.5 py-1 rounded bg-stone-900 border border-stone-800 hover:border-stone-700 text-sky-400 hover:text-white flex items-center gap-1 text-xs"
+              className="px-2.5 py-1 rounded bg-stone-900 border border-stone-800 hover:border-stone-700 text-sky-400 hover:text-white flex items-center gap-1 text-xs whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
@@ -237,7 +232,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
             <TradingViewCandlestickChart
               stock={stock}
               height={380}
-              initialTimeFrame="1D"
+              initialTimeFrame={activeTimeFrameForChart}
             />
           </div>
         )}
@@ -257,7 +252,13 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-800/80">
-                {fullHistory.corporateActions.length === 0 ? (
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-stone-400">
+                      Loading corporate actions registry...
+                    </td>
+                  </tr>
+                ) : fullHistory.corporateActions.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-12 text-center text-stone-400 font-sans">
                       <div className="flex flex-col items-center justify-center space-y-2">
@@ -266,21 +267,18 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
                           No Dividend Distributions or Bonus Shares Recorded
                         </span>
                         <p className="text-xs text-stone-400 max-w-md">
-                          {stock.name} ({stock.symbol}) has not declared or distributed cash dividends or bonus shares to shareholders since listing on NEPSE.
+                          {stock.name} ({stock.symbol}) has no synchronized dividend payouts in the historical register.
                         </p>
-                        <span className="text-[10px] text-stone-500 font-mono">
-                          Official NEPSE Listing Register • Status: 0% Historical Payout
-                        </span>
                       </div>
                     </td>
                   </tr>
                 ) : (
                   fullHistory.corporateActions.map((c) => (
-                    <tr key={c.fiscalYear} className="hover:bg-stone-900/80 transition-colors">
+                    <tr key={`${c.fiscalYear}-${c.bookClosureDate}`} className="hover:bg-stone-900/80 transition-colors">
                       <td className="py-2.5 px-3 font-bold text-white">{c.fiscalYear} ({c.year})</td>
-                      <td className="py-2.5 px-3 text-right text-emerald-400 font-bold">{c.bonusSharePercent}%</td>
-                      <td className="py-2.5 px-3 text-right text-sky-400 font-bold">{c.cashDividendPercent}%</td>
-                      <td className="py-2.5 px-3 text-right font-bold text-amber-400">{c.totalDividendPercent}%</td>
+                      <td className="py-2.5 px-3 text-right text-emerald-400 font-bold tabular-nums">{c.bonusSharePercent}%</td>
+                      <td className="py-2.5 px-3 text-right text-sky-400 font-bold tabular-nums">{c.cashDividendPercent}%</td>
+                      <td className="py-2.5 px-3 text-right font-bold text-amber-400 tabular-nums">{c.totalDividendPercent}%</td>
                       <td className="py-2.5 px-3 text-stone-400">{c.bookClosureDate}</td>
                       <td className="py-2.5 px-3 text-stone-400">{c.agmDate}</td>
                     </tr>
@@ -291,33 +289,74 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
           </div>
         )}
 
-        {/* Tab 3: 5-Year Financial Statements */}
+        {/* Tab 3: Financial Statements & Official Filing PDFs */}
         {activeTab === 'financials' && (
-          <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-900/50 font-mono text-xs">
-            <table className="w-full text-left">
-              <thead className="bg-stone-900 text-stone-400 uppercase text-[10px] border-b border-stone-800">
-                <tr>
-                  <th className="py-2.5 px-3">Fiscal Year</th>
-                  <th className="py-2.5 px-3 text-right">Revenue (रू Cr)</th>
-                  <th className="py-2.5 px-3 text-right">Net Profit (रू Cr)</th>
-                  <th className="py-2.5 px-3 text-right">EPS (रू)</th>
-                  <th className="py-2.5 px-3 text-right">Book Value (रू)</th>
-                  <th className="py-2.5 px-3 text-right">Paid-up Capital (रू Cr)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-800/80">
-                {fullHistory.financials5Y.map((f) => (
-                  <tr key={f.fiscalYear} className="hover:bg-stone-900/80 transition-colors">
-                    <td className="py-2.5 px-3 font-bold text-white">{f.fiscalYear}</td>
-                    <td className="py-2.5 px-3 text-right text-stone-200">रू {f.revenueCrores} Cr</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-emerald-400">रू {f.netIncomeCrores} Cr</td>
-                    <td className="py-2.5 px-3 text-right text-sky-300 font-bold">{f.eps}</td>
-                    <td className="py-2.5 px-3 text-right text-stone-300">{f.bookValue}</td>
-                    <td className="py-2.5 px-3 text-right text-stone-400">रू {f.paidUpCapitalCrores} Cr</td>
+          <div className="space-y-4 font-mono text-xs">
+            <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-900/50">
+              <table className="w-full text-left">
+                <thead className="bg-stone-900 text-stone-400 uppercase text-[10px] border-b border-stone-800">
+                  <tr>
+                    <th className="py-2.5 px-3">Fiscal Year</th>
+                    <th className="py-2.5 px-3 text-right">Revenue (रू Cr)</th>
+                    <th className="py-2.5 px-3 text-right">Net Profit (रू Cr)</th>
+                    <th className="py-2.5 px-3 text-right">EPS (रू)</th>
+                    <th className="py-2.5 px-3 text-right">Book Value (रू)</th>
+                    <th className="py-2.5 px-3 text-right">Paid-up Capital (रू Cr)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-stone-800/80">
+                  {isLoading ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-stone-400">Loading historical statements...</td>
+                    </tr>
+                  ) : fullHistory.financials5Y.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-stone-400">No multi-year financial rows synced for {stock.symbol}</td>
+                    </tr>
+                  ) : (
+                    fullHistory.financials5Y.map((f) => (
+                      <tr key={f.fiscalYear} className="hover:bg-stone-900/80 transition-colors">
+                        <td className="py-2.5 px-3 font-bold text-white">{f.fiscalYear}</td>
+                        <td className="py-2.5 px-3 text-right text-stone-200 tabular-nums">रू {f.revenueCrores} Cr</td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-400 tabular-nums">रू {f.netIncomeCrores} Cr</td>
+                        <td className="py-2.5 px-3 text-right text-sky-300 font-bold tabular-nums">{f.eps}</td>
+                        <td className="py-2.5 px-3 text-right text-stone-300 tabular-nums">{f.bookValue}</td>
+                        <td className="py-2.5 px-3 text-right text-stone-400 tabular-nums">रू {f.paidUpCapitalCrores} Cr</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {detail?.filingDocuments && detail.filingDocuments.length > 0 && (
+              <div className="p-3 bg-stone-900/50 border border-stone-800 rounded-lg space-y-2">
+                <div className="text-[11px] font-bold text-stone-300 uppercase">Official Quarterly Filings &amp; PDFs</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {detail.filingDocuments.slice(0, 6).map((doc, idx) => (
+                    <div key={`${doc.fiscalYear}-${doc.quarter}-${idx}`} className="p-2 rounded bg-stone-950 border border-stone-800 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-white">{doc.fiscalYear} · {doc.quarter}</div>
+                        <div className="text-[10px] text-stone-400">
+                          {doc.type} {doc.eps !== null ? `• EPS रू ${doc.eps}` : ''} {doc.pe !== null ? `• P/E ${doc.pe}x` : ''}
+                        </div>
+                      </div>
+                      {doc.documentUrl && (
+                        <a
+                          href={doc.documentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2 py-1 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:text-white flex items-center gap-1 text-[10px] shrink-0"
+                        >
+                          <span>PDF</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -327,6 +366,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
           <button onClick={onClose} className="px-4 py-1.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200">
             Close Archive
           </button>
+        </div>
         </div>
       </div>
     </div>

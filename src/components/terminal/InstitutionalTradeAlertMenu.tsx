@@ -20,9 +20,10 @@ import {
   Building2,
   Sparkles
 } from 'lucide-react';
-import { NEPSE_BROKERS } from '../../data/floorsheetData';
-import { NEPSE_STOCKS, NepseStock } from '../../data/nepseData';
+import { NepseStock } from '../../data/nepseData';
+import { useFloorsheetData, useMarketSnapshot } from '../../services/marketDataService';
 import { spatialAudio } from '../../utils/spatialAudio';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 
 export interface PushNotificationToast {
   id: string;
@@ -64,8 +65,11 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
   isOpen,
   onClose,
   onApplySettings,
-  stocks = NEPSE_STOCKS
+  stocks: propStocks
 }) => {
+  const { stocks: snapshotStocks } = useMarketSnapshot();
+  const { brokers, trades } = useFloorsheetData();
+  const stocks = propStocks && propStocks.length > 0 ? propStocks : snapshotStocks;
   // Config Settings State
   const [minVolumeShares, setMinVolumeShares] = useState<number>(10000);
   const [minAmountLakhs, setMinAmountLakhs] = useState<number>(25);
@@ -85,6 +89,8 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
   // Simulated Active Toasts List
   const [activeToasts, setActiveToasts] = useState<PushNotificationToast[]>([]);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  useEscapeToClose(isOpen, onClose);
 
   // Preset Strategy Profiles
   const applyPreset = (type: 'whale' | 'cross' | 'broker58') => {
@@ -107,24 +113,33 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
     }
   };
 
-  // Test Trigger Push Toast
+  // Test Alert Notification Preview using top active real floorsheet print
   const handleTestTriggerAlert = () => {
     spatialAudio.playTick();
 
-    const sampleBrokers = [58, 49, 34, 45, 17];
-    const chosenBrokerNo = targetBroker === 'ALL' ? sampleBrokers[Math.floor(Math.random() * sampleBrokers.length)] : targetBroker;
-    const chosenBrokerName = NEPSE_BROKERS[chosenBrokerNo]?.name || `Broker #${chosenBrokerNo}`;
-    const chosenSymbol = targetSymbol === 'ALL' ? stocks[Math.floor(Math.random() * stocks.length)].symbol : targetSymbol;
-    const vol = Math.max(minVolumeShares, 25000);
-    const amountCr = Number(((vol * 850) / 10000000).toFixed(2));
+    const matchingTrade = trades.find(
+      (t) =>
+        (targetBroker === 'ALL' || t.buyerBroker === targetBroker) &&
+        (targetSymbol === 'ALL' || t.symbol === targetSymbol)
+    ) || trades[0];
+
+    const chosenBrokerNo =
+      targetBroker === 'ALL' ? matchingTrade?.buyerBroker || 58 : targetBroker;
+    const chosenBrokerName = brokers[chosenBrokerNo]?.name || `Broker #${chosenBrokerNo}`;
+    const chosenSymbol =
+      targetSymbol === 'ALL' ? matchingTrade?.symbol || stocks[0]?.symbol || 'NABIL' : targetSymbol;
+    const matchedStock = stocks.find((s) => s.symbol === chosenSymbol);
+    const rate = matchingTrade?.rate || matchedStock?.ltp || 0;
+    const vol = matchingTrade?.quantity || Math.max(minVolumeShares, 1000);
+    const amountCr = Number(((vol * rate) / 10000000).toFixed(2));
 
     const now = new Date();
     const timeStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
 
     const newToast: PushNotificationToast = {
       id: `toast-${Date.now()}`,
-      title: '⚡ INSTITUTIONAL BLOCK TRADE DETECTED',
-      message: `Broker #${chosenBrokerNo} (${chosenBrokerName.split(' ')[0]}) executed BUY block of ${vol.toLocaleString()} shares in ${chosenSymbol} @ NPR 850.0 (Total: रू ${amountCr} Cr)`,
+      title: 'INSTITUTIONAL BLOCK TRADE PREVIEW',
+      message: `Broker #${chosenBrokerNo} (${chosenBrokerName.split(' ')[0]}) · ${vol.toLocaleString()} shares in ${chosenSymbol} @ रू ${rate.toFixed(1)} (Total: रू ${amountCr} Cr)`,
       symbol: chosenSymbol,
       brokerNo: chosenBrokerNo,
       brokerName: chosenBrokerName,
@@ -136,7 +151,6 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
 
     setActiveToasts((prev) => [newToast, ...prev.slice(0, 3)]);
 
-    // Auto dismiss after 6s
     setTimeout(() => {
       setActiveToasts((prev) => prev.filter((t) => t.id !== newToast.id));
     }, 6000);
@@ -163,7 +177,10 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+      onClick={onClose}
+    >
       {/* Toast Notification Container Overlay */}
       <div className="fixed top-5 right-5 z-50 space-y-2 max-w-sm pointer-events-auto">
         {activeToasts.map((toast) => (
@@ -198,13 +215,16 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
       </div>
 
       {/* Main Settings Modal Card */}
-      <div className="bg-stone-950 border border-stone-800 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-5 text-stone-200 font-sans">
+      <div
+        className="bg-stone-950 border border-stone-800 rounded-2xl w-full max-w-2xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden text-stone-200 font-sans"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Modal Header */}
-        <div className="flex items-start justify-between border-b border-stone-800 pb-4">
+        <div className="shrink-0 sticky top-0 z-10 px-6 py-4 bg-stone-950/95 backdrop-blur-sm flex items-start justify-between border-b border-stone-800">
           <div>
             <div className="flex items-center gap-2">
               <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                <Bell className="w-5 h-5 animate-pulse" />
+                <Bell className="w-5 h-5" />
               </div>
               <div>
                 <h2 className="text-base font-bold text-white tracking-wide">
@@ -219,11 +239,14 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
 
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-stone-400 hover:text-white transition-colors"
+            aria-label="Close trade alert configuration"
+            className="p-1.5 rounded-lg bg-stone-900 border border-stone-800 hover:bg-stone-800 text-stone-300 hover:text-white transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        <div className="flex-1 overflow-y-auto p-6 space-y-5">
 
         {/* Strategy Presets */}
         <div className="space-y-2">
@@ -332,12 +355,14 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
                 onChange={(e) => setTargetBroker(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))}
                 className="w-full bg-stone-950 border border-stone-800 rounded-lg p-2 text-stone-200 focus:outline-none"
               >
-                <option value="ALL">All 60+ NEPSE Brokers</option>
-                {[58, 49, 34, 45, 17, 38, 50, 42].map((bNo) => (
-                  <option key={bNo} value={bNo}>
-                    Broker #{bNo} ({NEPSE_BROKERS[bNo]?.name || `Broker #${bNo}`})
-                  </option>
-                ))}
+                <option value="ALL">All NEPSE Brokers ({Object.keys(brokers).length})</option>
+                {Object.values(brokers)
+                  .sort((a, b) => a.brokerNo - b.brokerNo)
+                  .map((b) => (
+                    <option key={b.brokerNo} value={b.brokerNo}>
+                      Broker #{b.brokerNo} ({b.name})
+                    </option>
+                  ))}
               </select>
             </div>
 
@@ -348,8 +373,8 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
                 onChange={(e) => setTargetSymbol(e.target.value)}
                 className="w-full bg-stone-950 border border-stone-800 rounded-lg p-2 text-stone-200 focus:outline-none"
               >
-                <option value="ALL">All 111 Listed Tickers</option>
-                {stocks.slice(0, 30).map((s) => (
+                <option value="ALL">All Listed Tickers ({stocks.length})</option>
+                {stocks.slice(0, 50).map((s) => (
                   <option key={s.symbol} value={s.symbol}>
                     {s.symbol} - {s.name}
                   </option>
@@ -429,6 +454,7 @@ export const InstitutionalTradeAlertMenu: React.FC<Props> = ({
               )}
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>

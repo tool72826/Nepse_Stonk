@@ -9,6 +9,7 @@ import { createInteraction, streamInteraction } from "./server/lib/agentClient.t
 import { createInteraction as createInteractionPerseus, streamInteraction as streamInteractionPerseus } from "./server/lib/agentClientPerseus.ts";
 import { MarketSnapshotEngine } from "./server/services/marketSnapshotEngine.ts";
 import { DataValidationEngine } from "./server/services/dataValidationEngine.ts";
+import { nepseRealDataService } from "./server/services/nepseRealDataService.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
   let files: Array<{type: string, content: string, target: string}> = [];
@@ -36,6 +37,11 @@ async function startServer() {
   const PORT = 3000;
 
   app.use(express.json({ limit: '50mb' }));
+
+  // Trigger non-blocking background cache check & upstream NEPSE sync on startup
+  void nepseRealDataService.ensureInitialized().catch((err) => {
+    console.warn("[NepseRealData] Background warmup deferred:", err?.message || err);
+  });
 
   app.post("/api/tts", async (req, res) => {
     try {
@@ -134,19 +140,38 @@ async function startServer() {
       }
 
       if (!process.env.GEMINI_API_KEY) {
+        const snapshot = await MarketSnapshotEngine.getCurrentSnapshot();
+        const fsPayload = await nepseRealDataService.getFloorsheetPayload({
+          symbol: sourceTicker || undefined,
+          limit: 400
+        });
+        const topStocks = [...snapshot.stocks].sort((a, b) => b.turnover - a.turnover).slice(0, 3);
+        const topPrint = fsPayload.trades[0];
+        const refSym = sourceTicker || topStocks[0]?.symbol || "NEPSE";
+        const refStock = snapshot.stocks.find((s) => s.symbol === refSym) || topStocks[0];
         return res.json({
-          summary: `Verified Central Brain intelligence for query "${query}": Citizen Investment Trust (CIT) and Employees Provident Fund (EPF) hold substantial institutional and promoter stakes across NEPSE benchmark securities including NABIL Bank, Global IME (GBIME), and Upper Tamakoshi (UPPER). Interlocking directorates connect major business conglomerates (Chaudhary Group, IME Group) with commercial banking and hydropower development, while institutional broker desks (Broker 58 Naasa Securities, Broker 45 Imperial) consistently clear the bulk of institutional accumulation blocks.`,
+          summary: `Live synchronized market context for "${query}" (Session ${snapshot.date}): ${refStock ? `${refStock.name} (${refStock.symbol}) closed at NPR ${refStock.ltp.toFixed(2)} (${refStock.changePercent >= 0 ? "+" : ""}${refStock.changePercent.toFixed(2)}%) on turnover of NPR ${(refStock.turnover / 10000000).toFixed(2)} Cr.` : ""} Synchronized floorsheet logs ${fsPayload.totalTradesInSession.toLocaleString()} prints across ${Object.keys(fsPayload.brokers).length} licensed brokers.`,
           relationshipTypes: ["ownership", "bod", "contract", "broker_flow"],
-          directConnections: [
-            { from: "CIT", to: "NABIL", relationship: "Promoter & Mutual Fund Equity Stake (>9.5%)", evidence: "NEPSE Listed Company Shareholding Register" },
-            { from: "EPF", to: "UPPER", relationship: "Joint Venture & Senior Debt Consortium Lead", evidence: "NEA & Ministry of Energy Joint Project Report" },
-            { from: "BROKER_58", to: "NABIL", relationship: "Primary Trading Desk & Net Institutional Accumulator", evidence: "NEPSE Floor Sheet Daily Trading Summary" }
-          ],
-          confidenceScore: 94,
-          actionableInsights: [
-            "Institutional cross-holding links commercial banking liquidity directly to retirement fund cash injections.",
-            "Broker 58 and Broker 45 concentration index exceeds 28% of total daily turnover in tier-1 financial stocks."
-          ]
+          directConnections: topPrint
+            ? [
+                {
+                  from: `BROKER_${topPrint.buyerBroker}`,
+                  to: topPrint.symbol,
+                  relationship: `Recorded Floorsheet Print (${topPrint.quantity.toLocaleString()} sh @ NPR ${topPrint.rate})`,
+                  evidence: `NEPSE Daily Floorsheet (${fsPayload.date})`
+                },
+                {
+                  from: `BROKER_${topPrint.sellerBroker}`,
+                  to: topPrint.symbol,
+                  relationship: `Counterparty Desk Clearing (NPR ${Math.round(topPrint.amount).toLocaleString()})`,
+                  evidence: `NEPSE Daily Floorsheet (${fsPayload.date})`
+                }
+              ]
+            : [],
+          confidenceScore: 88,
+          actionableInsights: topStocks.map(
+            (s) => `${s.symbol} (${s.sector}): NPR ${s.ltp.toFixed(2)} | Turnover NPR ${(s.turnover / 10000000).toFixed(2)} Cr`
+          )
         });
       }
 
@@ -214,13 +239,28 @@ Return ONLY valid JSON.`;
     }
   });
 
-  // Centralized Market Snapshot & Data Validation Endpoints
-  app.get("/api/market/snapshots", (req, res) => {
+  // Real-Time Upstream Sync & Local Cache Endpoints
+  app.get("/api/market/status", (_req, res) => {
+    res.json(nepseRealDataService.getStatus());
+  });
+
+  app.post("/api/market/sync", async (_req, res) => {
     try {
-      const summaries = MarketSnapshotEngine.getAllSnapshotSummaries();
+      const status = await nepseRealDataService.syncAll(true);
+      res.json({ success: !status.lastError, status });
+    } catch (e: any) {
+      console.error("[Market API] sync error:", e);
+      res.status(500).json({ error: e?.message || "Manual sync failed." });
+    }
+  });
+
+  app.get("/api/market/snapshots", async (_req, res) => {
+    try {
+      const summaries = await MarketSnapshotEngine.getAllSnapshotSummaries();
+      const status = nepseRealDataService.getStatus();
       res.json({
         totalEras: summaries.length,
-        asOfDate: "2026-11-06",
+        asOfDate: status.activeDate || summaries[0]?.date || null,
         snapshots: summaries
       });
     } catch (e: any) {
@@ -229,10 +269,10 @@ Return ONLY valid JSON.`;
     }
   });
 
-  app.get("/api/market/snapshot", (req, res) => {
+  app.get("/api/market/snapshot", async (req, res) => {
     try {
       const date = req.query.date as string | undefined;
-      const snapshot = MarketSnapshotEngine.getSnapshotByDate(date);
+      const snapshot = await MarketSnapshotEngine.getSnapshotByDate(date);
       res.json(snapshot);
     } catch (e: any) {
       console.error("[Market API] snapshot error:", e);
@@ -240,9 +280,9 @@ Return ONLY valid JSON.`;
     }
   });
 
-  app.get("/api/market/snapshot/current", (req, res) => {
+  app.get("/api/market/snapshot/current", async (_req, res) => {
     try {
-      const current = MarketSnapshotEngine.getCurrentSnapshot();
+      const current = await MarketSnapshotEngine.getCurrentSnapshot();
       res.json(current);
     } catch (e: any) {
       console.error("[Market API] current snapshot error:", e);
@@ -250,12 +290,78 @@ Return ONLY valid JSON.`;
     }
   });
 
-  app.get("/api/market/validate", (req, res) => {
+  app.get("/api/market/histories/30d", async (_req, res) => {
     try {
-      const audit = MarketSnapshotEngine.runFullValidationAudit();
+      const histories = await nepseRealDataService.getAll30DayHistories();
       res.json({
-        service: "NEPSE Data Validation Service Engine",
-        asOfDate: "2026-11-06",
+        asOfDate: nepseRealDataService.getStatus().activeDate,
+        histories
+      });
+    } catch (e: any) {
+      console.error("[Market API] histories/30d error:", e);
+      res.status(500).json({ error: e.message || "Failed to load 30-day histories." });
+    }
+  });
+
+  app.get("/api/market/stock/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const includeLive = req.query.live === "true";
+      const detail = await nepseRealDataService.getStockDetail(symbol, includeLive);
+      res.json(detail);
+    } catch (e: any) {
+      console.error("[Market API] stock detail error:", e);
+      res.status(500).json({ error: e.message || "Failed to load stock historical detail." });
+    }
+  });
+
+  app.get("/api/market/floorsheet", async (req, res) => {
+    try {
+      const date = req.query.date ? String(req.query.date) : undefined;
+      const symbol = req.query.symbol ? String(req.query.symbol) : undefined;
+      const broker = req.query.broker ? Number(req.query.broker) : undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : 2000;
+      const payload = await nepseRealDataService.getFloorsheetPayload({
+        date,
+        symbol,
+        broker,
+        limit
+      });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Market API] floorsheet error:", e);
+      res.status(500).json({ error: e.message || "Failed to load floorsheet." });
+    }
+  });
+
+  app.get("/api/market/macro-regulatory", async (_req, res) => {
+    try {
+      const payload = await nepseRealDataService.getMacroAndRegulatory();
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Market API] macro-regulatory error:", e);
+      res.status(500).json({ error: e.message || "Failed to load NRB & regulatory feeds." });
+    }
+  });
+
+  app.get("/api/market/index-history", async (_req, res) => {
+    try {
+      const payload = await nepseRealDataService.getNepseIndexSeries();
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Market API] index-history error:", e);
+      res.status(500).json({ error: e.message || "Failed to load NEPSE index history." });
+    }
+  });
+
+  app.get("/api/market/validate", async (_req, res) => {
+    try {
+      const audit = await MarketSnapshotEngine.runFullValidationAudit();
+      res.json({
+        service: "NEPSE Real-Time Data Validation Engine",
         auditTimestamp: new Date().toISOString(),
         ...audit
       });

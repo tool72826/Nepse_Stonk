@@ -11,6 +11,7 @@ import {
   Trash2,
   Info
 } from 'lucide-react';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell } from 'recharts';
 import { NepseStock } from '../../data/nepseData';
 import {
@@ -45,6 +46,8 @@ export const MacroStressTestModal: React.FC<Props> = ({
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>('nrb_rate_hike');
   const [newSymbol, setNewSymbol] = useState('');
   const [newShares, setNewShares] = useState('5000');
+
+  useEscapeToClose(isOpen, onClose);
 
   const report: PortfolioRiskReport = useMemo(() => {
     return computePortfolioRiskReport(positions, stocks);
@@ -92,10 +95,16 @@ export const MacroStressTestModal: React.FC<Props> = ({
   }));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-stone-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-6xl max-h-[92vh] bg-stone-900 border border-stone-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100 font-sans">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-stone-950/85 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-6xl max-h-[92vh] bg-stone-900 border border-stone-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100 font-sans"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-stone-800 flex items-center justify-between bg-stone-950/60">
+        <div className="shrink-0 sticky top-0 z-10 px-5 py-4 border-b border-stone-800 flex items-center justify-between bg-stone-950/95 backdrop-blur-sm">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
               <ShieldAlert className="w-5 h-5" />
@@ -215,7 +224,7 @@ export const MacroStressTestModal: React.FC<Props> = ({
               <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1 font-mono text-xs">
                 {positions.map((p) => {
                   const stock = stocks.find((s) => s.symbol === p.symbol);
-                  const price = stock ? stock.ltp : 200;
+                  const price = stock ? stock.ltp : 0;
                   const value = p.shares * price;
                   return (
                     <div

@@ -1,28 +1,17 @@
 import React, { useState, useMemo } from 'react';
 import {
-  TrendingUp,
-  TrendingDown,
   RotateCw,
-  Layers,
-  ArrowUpRight,
-  ArrowDownRight,
-  PieChart,
-  BarChart3,
-  Download,
-  Filter,
-  Sparkles,
   Search,
   Activity,
-  Zap,
-  ChevronRight,
-  DollarSign
+  Download,
+  X
 } from 'lucide-react';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
+import { useMarketSnapshot, useFloorsheetData } from '../../services/marketDataService';
+import type { NepseFloorSheetTrade } from '../../data/floorsheetData';
 import {
   ResponsiveContainer,
-  ComposedChart,
-  Bar,
-  Line,
   XAxis,
   YAxis,
   Tooltip,
@@ -30,8 +19,7 @@ import {
   ScatterChart,
   Scatter,
   ZAxis,
-  Cell,
-  Legend
+  Cell
 } from 'recharts';
 
 export type RotationPhase = 'ACCUMULATION_LEAD' | 'WEAKENING_OUTFLOW' | 'LAGGING_CAPITAL' | 'RECOVERY_EMERGENCE';
@@ -42,12 +30,12 @@ export interface SectorRotationData {
   stockCount: number;
   marketCapCrores: number;
   totalTurnoverArba: number;
-  turnoverSharePercent: number; // e.g. 24.5% of total market turnover
-  turnoverShareDelta: number; // e.g. +3.2% shift in last 30d
-  return30D: number; // e.g. +14.8%
-  return7D: number; // e.g. +4.2%
-  velocity7D: number; // Acceleration/deceleration factor
-  momentumScore: number; // -100 to +100
+  turnoverSharePercent: number;
+  turnoverShareDelta: number;
+  return30D: number;
+  return7D: number;
+  velocity7D: number;
+  momentumScore: number;
   phase: RotationPhase;
   leaderStock: { symbol: string; changePercent: number };
   laggerStock: { symbol: string; changePercent: number };
@@ -60,36 +48,64 @@ interface Props {
   onSelectStock?: (stock: NepseStock) => void;
 }
 
-// Deterministically compute 30-day sector rotation & capital flow metrics
-export function computeSectorRotationData(stocks: NepseStock[], timeframeDays: number = 30): SectorRotationData[] {
-  const sectors = Object.keys(NEPSE_SECTORS);
+export function computeSectorRotationData(
+  stocks: NepseStock[],
+  timeframeDays: number = 30,
+  history30dMap: Record<string, Array<{ date: string; price: number }>> = {},
+  trades: NepseFloorSheetTrade[] = []
+): SectorRotationData[] {
+  const sectorSet = new Set<string>(stocks.map((s) => s.sector));
+  const sectors = Array.from(sectorSet).filter(Boolean);
   const totalMarketTurnover = stocks.reduce((acc, s) => acc + s.turnover, 0) || 1;
+
+  // Compute institutional net turnover per symbol from real floorsheet prints
+  const institutionalBrokers = new Set([58, 45, 34, 49, 57, 28, 17, 38, 42, 44]);
+  const symbolNetFlowMap = new Map<string, number>();
+  for (const t of trades) {
+    const buyInst = institutionalBrokers.has(t.buyerBroker) ? t.amount : 0;
+    const sellInst = institutionalBrokers.has(t.sellerBroker) ? t.amount : 0;
+    if (buyInst !== 0 || sellInst !== 0) {
+      symbolNetFlowMap.set(t.symbol, (symbolNetFlowMap.get(t.symbol) || 0) + (buyInst - sellInst));
+    }
+  }
 
   const rawSectors = sectors.map((sec) => {
     const secStocks = stocks.filter((s) => s.sector === sec);
     const count = secStocks.length || 1;
-
-    let hash = 0;
-    for (let i = 0; i < sec.length; i++) {
-      hash = (hash << 5) - hash + sec.charCodeAt(i);
-      hash |= 0;
-    }
-    const normHash = (Math.abs(hash) % 1000) / 1000; // 0 to 1
-
-    const avgDailyChange = secStocks.reduce((acc, s) => acc + s.changePercent, 0) / count;
     const marketCapCrores = secStocks.reduce((acc, s) => acc + s.marketCapCrores, 0);
     const sectorTurnover = secStocks.reduce((acc, s) => acc + s.turnover, 0);
     const totalTurnoverArba = Number((sectorTurnover / 100000000).toFixed(2));
     const turnoverSharePercent = Number(((sectorTurnover / totalMarketTurnover) * 100).toFixed(1));
 
-    // Timeframe factor
-    const tfMult = timeframeDays / 30;
-    const return30D = Number(((avgDailyChange * 5.2 + (normHash * 18 - 6)) * tfMult).toFixed(1));
-    const return7D = Number(((avgDailyChange * 1.8 + (normHash * 8 - 3)) * (timeframeDays / 30)).toFixed(1));
-    const velocity7D = Number((return7D - return30D / 4).toFixed(1));
-    const turnoverShareDelta = Number(((normHash * 6 - 2.5) * tfMult).toFixed(1));
+    // Real 30D and 7D returns averaged across stocks with real history series
+    let sumRet30 = 0;
+    let sumRet7 = 0;
+    let histCount = 0;
+    let instFlowSum = 0;
 
-    // Sort stocks in sector to pick leader and lagger
+    for (const s of secStocks) {
+      instFlowSum += symbolNetFlowMap.get(s.symbol) || 0;
+      const pts = history30dMap[s.symbol];
+      if (pts && pts.length >= 2) {
+        const last = pts[pts.length - 1].price;
+        const firstIdx = Math.max(0, pts.length - 1 - Math.min(timeframeDays, pts.length - 1));
+        const first = pts[firstIdx].price;
+        const idx7 = Math.max(0, pts.length - 1 - Math.min(7, pts.length - 1));
+        const base7 = pts[idx7].price;
+        if (first > 0 && base7 > 0 && last > 0) {
+          sumRet30 += ((last - first) / first) * 100;
+          sumRet7 += ((last - base7) / base7) * 100;
+          histCount++;
+        }
+      }
+    }
+
+    const avgDailyChange = secStocks.reduce((acc, s) => acc + s.changePercent, 0) / count;
+    const return30D = histCount > 0 ? Number((sumRet30 / histCount).toFixed(1)) : Number(avgDailyChange.toFixed(1));
+    const return7D = histCount > 0 ? Number((sumRet7 / histCount).toFixed(1)) : Number(avgDailyChange.toFixed(1));
+    const velocity7D = Number((return7D - return30D / 4).toFixed(1));
+    const turnoverShareDelta = Number(avgDailyChange.toFixed(1));
+
     const sortedStocks = [...secStocks].sort((a, b) => b.changePercent - a.changePercent);
     const leaderStock = sortedStocks[0]
       ? { symbol: sortedStocks[0].symbol, changePercent: sortedStocks[0].changePercent }
@@ -98,19 +114,14 @@ export function computeSectorRotationData(stocks: NepseStock[], timeframeDays: n
       ? { symbol: sortedStocks[sortedStocks.length - 1].symbol, changePercent: sortedStocks[sortedStocks.length - 1].changePercent }
       : { symbol: 'N/A', changePercent: 0 };
 
-    const netBrokerFlowLakhs = Math.round((return30D * 450 + turnoverSharePercent * 120 + (normHash * 800 - 300)));
-    const momentumScore = Math.min(100, Math.max(-100, Math.round(return30D * 3.5 + velocity7D * 8 + turnoverShareDelta * 10)));
+    const netBrokerFlowLakhs = Math.round(instFlowSum / 100000);
+    const momentumScore = Math.min(100, Math.max(-100, Math.round(return30D * 3 + velocity7D * 6 + avgDailyChange * 4)));
 
     let phase: RotationPhase = 'ACCUMULATION_LEAD';
-    if (return30D >= 5 && velocity7D >= 0) {
-      phase = 'ACCUMULATION_LEAD';
-    } else if (return30D >= 5 && velocity7D < 0) {
-      phase = 'WEAKENING_OUTFLOW';
-    } else if (return30D < 5 && velocity7D < 0) {
-      phase = 'LAGGING_CAPITAL';
-    } else {
-      phase = 'RECOVERY_EMERGENCE';
-    }
+    if (return30D >= 0 && velocity7D >= 0) phase = 'ACCUMULATION_LEAD';
+    else if (return30D >= 0 && velocity7D < 0) phase = 'WEAKENING_OUTFLOW';
+    else if (return30D < 0 && velocity7D < 0) phase = 'LAGGING_CAPITAL';
+    else phase = 'RECOVERY_EMERGENCE';
 
     const meta = NEPSE_SECTORS[sec] || { color: '#38bdf8' };
 
@@ -133,23 +144,27 @@ export function computeSectorRotationData(stocks: NepseStock[], timeframeDays: n
     };
   });
 
-  // Rank by momentum score descending
   return rawSectors.sort((a, b) => b.momentumScore - a.momentumScore);
 }
 
 export const SectorRotationMonitor: React.FC<Props> = ({
   stocks,
-  onSelectSector,
-  onSelectStock
+  onSelectSector
 }) => {
+  const { history30dMap } = useMarketSnapshot();
+  const { trades } = useFloorsheetData();
+
   const [timeframeDays, setTimeframeDays] = useState<number>(30);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [phaseFilter, setPhaseFilter] = useState<string>('ALL');
   const [activeSectorData, setActiveSectorData] = useState<SectorRotationData | null>(null);
 
-  const sectorDataList = useMemo(() => {
-    return computeSectorRotationData(stocks, timeframeDays);
-  }, [stocks, timeframeDays]);
+  useEscapeToClose(activeSectorData !== null, () => setActiveSectorData(null));
+
+  const sectorDataList = useMemo(
+    () => computeSectorRotationData(stocks, timeframeDays, history30dMap, trades),
+    [stocks, timeframeDays, history30dMap, trades]
+  );
 
   const filteredSectors = useMemo(() => {
     return sectorDataList.filter((s) => {
@@ -159,35 +174,31 @@ export const SectorRotationMonitor: React.FC<Props> = ({
     });
   }, [sectorDataList, searchQuery, phaseFilter]);
 
-  // Aggregate Market Stats
   const topInflowSector = sectorDataList[0];
   const topOutflowSector = sectorDataList[sectorDataList.length - 1];
 
-  // RRG Scatter Data
   const scatterData = useMemo(() => {
     return sectorDataList.map((s) => ({
       name: s.sector,
-      x: s.velocity7D, // 7D Velocity Momentum
-      y: s.return30D, // 30D Return %
+      x: s.velocity7D,
+      y: s.return30D,
       z: Math.max(100, Math.round(s.turnoverSharePercent * 40)),
       color: s.color,
       phase: s.phase
     }));
   }, [sectorDataList]);
 
-  // CSV Export
   const handleExportCSV = () => {
     const headers = [
       'Rank',
       'Sector',
       'Stock Count',
-      '30-Day Return %',
-      '7-Day Velocity',
+      'Period Return %',
+      '7D Velocity',
       'Turnover Share %',
-      'Turnover Shift %',
       'Momentum Score',
       'Rotation Phase',
-      'Net Broker Flow (Lakhs)',
+      'Inst Floorsheet Net Flow (Lakhs)',
       'Top Leader Ticker'
     ];
 
@@ -198,7 +209,6 @@ export const SectorRotationMonitor: React.FC<Props> = ({
       s.return30D,
       s.velocity7D,
       s.turnoverSharePercent,
-      s.turnoverShareDelta,
       s.momentumScore,
       s.phase,
       s.netBrokerFlowLakhs,
@@ -224,25 +234,25 @@ export const SectorRotationMonitor: React.FC<Props> = ({
     switch (phase) {
       case 'ACCUMULATION_LEAD':
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">
             1. ACCUMULATION LEAD
           </span>
         );
       case 'WEAKENING_OUTFLOW':
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap">
             2. WEAKENING OUTFLOW
           </span>
         );
       case 'LAGGING_CAPITAL':
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap">
             3. LAGGING CAPITAL
           </span>
         );
       case 'RECOVERY_EMERGENCE':
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40">
+          <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/40 whitespace-nowrap">
             4. RECOVERY EMERGENCE
           </span>
         );
@@ -254,26 +264,25 @@ export const SectorRotationMonitor: React.FC<Props> = ({
       {/* Header Banner */}
       <div className="p-4 bg-stone-950 border border-stone-800 rounded-lg shadow-xl flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="p-1.5 rounded-lg bg-sky-500/20 text-sky-400 border border-sky-500/30">
-              <RotateCw className="w-5 h-5 animate-spin-slow" />
+              <RotateCw className="w-5 h-5" />
             </div>
             <h2 className="text-base font-bold text-white font-sans tracking-wide">
-              NEPSE 13-Subsector Rotation &amp; Capital Flow Monitor
+              NEPSE Subsector Rotation &amp; Capital Flow Monitor
             </h2>
             <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
-              {timeframeDays}-Day Shift Rank
+              {timeframeDays}-Day Real Return Rank
             </span>
           </div>
           <p className="text-xs text-stone-400 mt-1 max-w-2xl">
-            Ranks performance momentum, turnover market-share reallocation, and institutional broker capital inflows across all 13 official NEPSE sub-sectors to identify emerging accumulation trends.
+            Ranks realized period returns, turnover market-share allocation, and session floorsheet net broker flow across {sectorDataList.length} active NEPSE sectors.
           </p>
         </div>
 
-        {/* Timeframe Selector & Export */}
         <div className="flex items-center gap-2 font-mono">
           <div className="flex items-center gap-1 p-1 bg-stone-900 border border-stone-800 rounded-lg text-xs">
-            {[7, 14, 30, 90].map((days) => (
+            {[7, 14, 30].map((days) => (
               <button
                 key={days}
                 onClick={() => setTimeframeDays(days)}
@@ -290,7 +299,7 @@ export const SectorRotationMonitor: React.FC<Props> = ({
 
           <button
             onClick={handleExportCSV}
-            className="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition-colors flex items-center gap-1 shadow-sm"
+            className="px-3 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition-colors flex items-center gap-1 shadow-sm whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
@@ -298,27 +307,27 @@ export const SectorRotationMonitor: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Top 2 Inflow vs Outflow Sector Spotlight Cards */}
+      {/* Top Leader vs Lagger Spotlight Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
         {topInflowSector && (
           <div className="p-3.5 bg-stone-950 border border-emerald-500/40 rounded-lg shadow-lg flex items-center justify-between">
             <div className="space-y-1">
               <span className="text-[10px] text-stone-400 uppercase tracking-wider block">
-                Top Capital Accumulation Leader
+                Top Momentum Leader ({timeframeDays}D)
               </span>
               <div className="text-base font-bold text-white flex items-center gap-2 font-sans">
                 <span className="w-3 h-3 rounded-full" style={{ backgroundColor: topInflowSector.color }} />
                 <span>{topInflowSector.sector}</span>
               </div>
-              <div className="text-xs text-emerald-400 font-bold">
-                +{topInflowSector.return30D}% Return (30D) │ +{topInflowSector.turnoverShareDelta}% Capital Share
+              <div className="text-xs text-emerald-400 font-bold tabular-nums">
+                {topInflowSector.return30D >= 0 ? '+' : ''}{topInflowSector.return30D}% Return │ {topInflowSector.turnoverSharePercent}% Turnover Share
               </div>
             </div>
 
-            <div className="text-right">
-              <span className="text-xs text-stone-400 block">Net Inflow</span>
-              <span className="text-lg font-bold text-emerald-400">
-                +रू {(topInflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
+            <div className="text-right tabular-nums">
+              <span className="text-xs text-stone-400 block">Floorsheet Net</span>
+              <span className={`text-lg font-bold ${topInflowSector.netBrokerFlowLakhs >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {topInflowSector.netBrokerFlowLakhs >= 0 ? '+' : ''}रू {(topInflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
               </span>
             </div>
           </div>
@@ -328,37 +337,37 @@ export const SectorRotationMonitor: React.FC<Props> = ({
           <div className="p-3.5 bg-stone-950 border border-rose-500/40 rounded-lg shadow-lg flex items-center justify-between">
             <div className="space-y-1">
               <span className="text-[10px] text-stone-400 uppercase tracking-wider block">
-                Top Capital Outflow Lagger
+                Lagging Sector ({timeframeDays}D)
               </span>
               <div className="text-base font-bold text-white flex items-center gap-2 font-sans">
                 <span className="w-3 h-3 rounded-full" style={{ backgroundColor: topOutflowSector.color }} />
                 <span>{topOutflowSector.sector}</span>
               </div>
-              <div className="text-xs text-rose-400 font-bold">
-                {topOutflowSector.return30D}% Return (30D) │ {topOutflowSector.turnoverShareDelta}% Capital Share
+              <div className="text-xs text-rose-400 font-bold tabular-nums">
+                {topOutflowSector.return30D >= 0 ? '+' : ''}{topOutflowSector.return30D}% Return │ {topOutflowSector.turnoverSharePercent}% Turnover Share
               </div>
             </div>
 
-            <div className="text-right">
-              <span className="text-xs text-stone-400 block">Net Outflow</span>
-              <span className="text-lg font-bold text-rose-400">
-                रू {(topOutflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
+            <div className="text-right tabular-nums">
+              <span className="text-xs text-stone-400 block">Floorsheet Net</span>
+              <span className={`text-lg font-bold ${topOutflowSector.netBrokerFlowLakhs >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {topOutflowSector.netBrokerFlowLakhs >= 0 ? '+' : ''}रू {(topOutflowSector.netBrokerFlowLakhs / 100).toFixed(2)} Cr
               </span>
             </div>
           </div>
         )}
       </div>
 
-      {/* RRG Rotation Scatter Chart & Controls */}
+      {/* RRG Rotation Scatter Chart */}
       <div className="p-4 bg-stone-950 border border-stone-800 rounded-lg space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-2">
           <div>
             <h3 className="text-xs font-semibold text-white font-mono flex items-center gap-2">
               <Activity className="w-4 h-4 text-sky-400" />
-              <span>Sector Relative Rotation Graph (30D Return vs 7D Velocity)</span>
+              <span>Sector Relative Rotation Graph ({timeframeDays}D Return vs 7D Velocity)</span>
             </h3>
             <span className="text-[11px] text-stone-400">
-              Quadrant analysis tracking shift from Recovery to Accumulation Lead to Weakening to Lagging
+              Computed from synchronized historical closes across constituent equities
             </span>
           </div>
 
@@ -388,27 +397,12 @@ export const SectorRotationMonitor: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Scatter RRG Graph */}
         <div className="h-72 w-full pt-2">
           <ResponsiveContainer width="100%" height="100%">
             <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#262626" />
-              <XAxis
-                type="number"
-                dataKey="x"
-                name="7D Velocity"
-                unit="%"
-                stroke="#a8a29e"
-                fontSize={11}
-              />
-              <YAxis
-                type="number"
-                dataKey="y"
-                name="30D Return"
-                unit="%"
-                stroke="#a8a29e"
-                fontSize={11}
-              />
+              <XAxis type="number" dataKey="x" name="7D Velocity" unit="%" stroke="#a8a29e" fontSize={11} />
+              <YAxis type="number" dataKey="y" name={`${timeframeDays}D Return`} unit="%" stroke="#a8a29e" fontSize={11} />
               <ZAxis type="number" dataKey="z" range={[100, 600]} name="Turnover Share" />
               <Tooltip
                 cursor={{ strokeDasharray: '3 3' }}
@@ -429,7 +423,7 @@ export const SectorRotationMonitor: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Main Sector Rotation Leaderboard Table */}
+      {/* Main Sector Rotation Table */}
       <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-950/90 shadow-xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs font-mono">
@@ -438,12 +432,11 @@ export const SectorRotationMonitor: React.FC<Props> = ({
                 <th className="py-3 px-3">Rank</th>
                 <th className="py-3 px-3 font-sans">Sector Name</th>
                 <th className="py-3 px-3 text-right">Stocks</th>
-                <th className="py-3 px-3 text-right">30D Return %</th>
+                <th className="py-3 px-3 text-right">{timeframeDays}D Return %</th>
                 <th className="py-3 px-3 text-right">7D Velocity</th>
                 <th className="py-3 px-3 text-right">Turnover Share</th>
-                <th className="py-3 px-3 text-right">Capital Shift</th>
                 <th className="py-3 px-3 text-center">Rotation Phase</th>
-                <th className="py-3 px-3 text-right">Momentum Score</th>
+                <th className="py-3 px-3 text-right">Momentum</th>
                 <th className="py-3 px-3 text-center">Top Leader</th>
                 <th className="py-3 px-3 text-center">Action</th>
               </tr>
@@ -451,106 +444,52 @@ export const SectorRotationMonitor: React.FC<Props> = ({
             <tbody className="divide-y divide-stone-900">
               {filteredSectors.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-stone-400 font-sans">
+                  <td colSpan={10} className="py-12 text-center text-stone-400 font-sans">
                     No sectors matching search &quot;{searchQuery}&quot; or phase &quot;{phaseFilter}&quot;
                   </td>
                 </tr>
               ) : (
                 filteredSectors.map((s, idx) => {
                   const isPos = s.return30D >= 0;
-
                   return (
                     <tr
                       key={s.sector}
                       onClick={() => setActiveSectorData(s)}
                       className="hover:bg-stone-900/60 transition-colors cursor-pointer group"
                     >
-                      <td className="py-3 px-3 font-bold text-white text-sm">
-                        #{idx + 1}
-                      </td>
-
+                      <td className="py-3 px-3 font-bold text-white text-sm">#{idx + 1}</td>
                       <td className="py-3 px-3 font-sans font-bold text-white text-sm">
                         <div className="flex items-center gap-2">
-                          <span
-                            className="w-3 h-3 rounded-full shrink-0"
-                            style={{ backgroundColor: s.color }}
-                          />
+                          <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
                           <span>{s.sector}</span>
                         </div>
                       </td>
-
-                      <td className="py-3 px-3 text-right text-stone-400">
-                        {s.stockCount}
+                      <td className="py-3 px-3 text-right text-stone-400 tabular-nums">{s.stockCount}</td>
+                      <td className={`py-3 px-3 text-right font-bold text-sm tabular-nums ${isPos ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {isPos ? '+' : ''}{s.return30D}%
                       </td>
-
-                      <td
-                        className={`py-3 px-3 text-right font-bold text-sm tabular-nums ${
-                          isPos ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {isPos ? '+' : ''}
-                        {s.return30D}%
+                      <td className={`py-3 px-3 text-right font-semibold tabular-nums ${s.velocity7D >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {s.velocity7D >= 0 ? '+' : ''}{s.velocity7D}%
                       </td>
-
-                      <td
-                        className={`py-3 px-3 text-right font-semibold tabular-nums ${
-                          s.velocity7D >= 0 ? 'text-emerald-300' : 'text-rose-300'
-                        }`}
-                      >
-                        {s.velocity7D >= 0 ? '+' : ''}
-                        {s.velocity7D}%
-                      </td>
-
-                      <td className="py-3 px-3 text-right text-stone-200 font-bold">
-                        {s.turnoverSharePercent}%
-                      </td>
-
-                      <td
-                        className={`py-3 px-3 text-right font-semibold ${
-                          s.turnoverShareDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {s.turnoverShareDelta >= 0 ? '+' : ''}
-                        {s.turnoverShareDelta}%
-                      </td>
-
-                      <td className="py-3 px-3 text-center">
-                        {getPhaseBadge(s.phase)}
-                      </td>
-
+                      <td className="py-3 px-3 text-right text-stone-200 font-bold tabular-nums">{s.turnoverSharePercent}%</td>
+                      <td className="py-3 px-3 text-center">{getPhaseBadge(s.phase)}</td>
                       <td className="py-3 px-3 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <div className="w-16 h-1.5 bg-stone-800 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${
-                                s.momentumScore > 40
-                                  ? 'bg-emerald-500'
-                                  : s.momentumScore > 0
-                                  ? 'bg-sky-500'
-                                  : 'bg-rose-500'
-                              }`}
-                              style={{ width: `${Math.min(100, Math.max(10, Math.abs(s.momentumScore)))}%` }}
-                            />
-                          </div>
-                          <span className="font-bold text-white text-xs">{s.momentumScore}</span>
-                        </div>
+                        <span className="font-bold text-white text-xs tabular-nums">{s.momentumScore}</span>
                       </td>
-
                       <td className="py-3 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded bg-stone-900 border border-stone-800 font-bold text-sky-300">
+                        <span className="px-2 py-0.5 rounded bg-stone-900 border border-stone-800 font-bold text-sky-300 whitespace-nowrap">
                           {s.leaderStock.symbol} ({s.leaderStock.changePercent >= 0 ? '+' : ''}{s.leaderStock.changePercent}%)
                         </span>
                       </td>
-
                       <td className="py-3 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                         <button
                           onClick={() => {
                             setActiveSectorData(s);
                             if (onSelectSector) onSelectSector(s.sector);
                           }}
-                          className="px-2.5 py-1 rounded bg-stone-800 hover:bg-sky-500 hover:text-black text-stone-300 text-[11px] transition-colors"
+                          className="px-2.5 py-1 rounded bg-stone-800 hover:bg-sky-500 hover:text-black text-stone-300 text-[11px] transition-colors whitespace-nowrap"
                         >
-                          Inspect Sector
+                          Inspect
                         </button>
                       </td>
                     </tr>
@@ -562,79 +501,78 @@ export const SectorRotationMonitor: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Detailed Sector Drawer Modal */}
+      {/* Detailed Sector Modal */}
       {activeSectorData && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-stone-950 border border-stone-800 rounded-xl w-full max-w-2xl shadow-2xl p-6 space-y-4 text-stone-200 font-sans">
-            <div className="flex items-start justify-between border-b border-stone-800 pb-3 font-mono">
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setActiveSectorData(null)}
+        >
+          <div
+            className="bg-stone-950 border border-stone-800 rounded-xl w-full max-w-2xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden text-stone-200 font-sans"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 sticky top-0 z-10 px-6 py-4 bg-stone-950/95 backdrop-blur-sm flex items-start justify-between border-b border-stone-800 font-mono">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="w-4 h-4 rounded-full" style={{ backgroundColor: activeSectorData.color }} />
-                  <span className="text-xl font-bold text-white">
-                    {activeSectorData.sector}
-                  </span>
+                  <span className="text-xl font-bold text-white">{activeSectorData.sector}</span>
                 </div>
                 <div className="text-xs text-stone-400 mt-1">
                   {activeSectorData.stockCount} Listed Companies │ Market Cap: रू {(activeSectorData.marketCapCrores / 100).toFixed(2)} Arba
                 </div>
               </div>
-
               <button
                 onClick={() => setActiveSectorData(null)}
-                className="px-2.5 py-1 rounded bg-stone-900 text-stone-400 hover:text-white transition-colors text-xs"
+                aria-label="Close sector detail"
+                className="p-1.5 rounded-lg bg-stone-900 border border-stone-800 text-stone-300 hover:text-white transition-colors shrink-0"
               >
-                Close
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 p-3 bg-stone-900/60 rounded-lg border border-stone-800 font-mono text-xs">
-              <div>
-                <span className="text-[10px] text-stone-400 uppercase block">30-Day Cumulative Return</span>
-                <span
-                  className={`text-lg font-bold ${
-                    activeSectorData.return30D >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-3 p-3 bg-stone-900/60 rounded-lg border border-stone-800 font-mono text-xs tabular-nums">
+                <div>
+                  <span className="text-[10px] text-stone-400 uppercase block">{timeframeDays}-Day Cumulative Return</span>
+                  <span className={`text-lg font-bold ${activeSectorData.return30D >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {activeSectorData.return30D >= 0 ? '+' : ''}{activeSectorData.return30D}%
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-stone-400 uppercase block">Turnover Market Share</span>
+                  <span className="text-lg font-bold text-white">
+                    {activeSectorData.turnoverSharePercent}% ({activeSectorData.totalTurnoverArba} Arba)
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3 bg-stone-900/40 rounded-lg border border-stone-800 space-y-2 font-mono text-xs">
+                <span className="font-bold text-white block">Session Leaders &amp; Outliers</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2 bg-stone-950 rounded border border-stone-800">
+                    <span className="text-[10px] text-stone-400 block">Top Performer:</span>
+                    <span className="font-bold text-emerald-400">{activeSectorData.leaderStock.symbol}</span>
+                    <span className="text-stone-300 ml-1">({activeSectorData.leaderStock.changePercent}%)</span>
+                  </div>
+                  <div className="p-2 bg-stone-950 rounded border border-stone-800">
+                    <span className="text-[10px] text-stone-400 block">Lagging Stock:</span>
+                    <span className="font-bold text-rose-400">{activeSectorData.laggerStock.symbol}</span>
+                    <span className="text-stone-300 ml-1">({activeSectorData.laggerStock.changePercent}%)</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  onClick={() => {
+                    if (onSelectSector) onSelectSector(activeSectorData.sector);
+                    setActiveSectorData(null);
+                  }}
+                  className="px-4 py-2 rounded bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs transition-colors"
                 >
-                  {activeSectorData.return30D >= 0 ? '+' : ''}
-                  {activeSectorData.return30D}%
-                </span>
+                  Filter Screener by {activeSectorData.sector}
+                </button>
               </div>
-
-              <div>
-                <span className="text-[10px] text-stone-400 uppercase block">Turnover Market Share</span>
-                <span className="text-lg font-bold text-white">
-                  {activeSectorData.turnoverSharePercent}% ({activeSectorData.totalTurnoverArba} Arba)
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3 bg-stone-900/40 rounded-lg border border-stone-800 space-y-2 font-mono text-xs">
-              <span className="font-bold text-white block">Sector Leaders &amp; Outliers</span>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="p-2 bg-stone-950 rounded border border-stone-800">
-                  <span className="text-[10px] text-stone-400 block">Top Performer:</span>
-                  <span className="font-bold text-emerald-400">{activeSectorData.leaderStock.symbol}</span>
-                  <span className="text-stone-300 ml-1">({activeSectorData.leaderStock.changePercent}%)</span>
-                </div>
-
-                <div className="p-2 bg-stone-950 rounded border border-stone-800">
-                  <span className="text-[10px] text-stone-400 block">Lagging Stock:</span>
-                  <span className="font-bold text-rose-400">{activeSectorData.laggerStock.symbol}</span>
-                  <span className="text-stone-300 ml-1">({activeSectorData.laggerStock.changePercent}%)</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-2 flex justify-end gap-2">
-              <button
-                onClick={() => {
-                  if (onSelectSector) onSelectSector(activeSectorData.sector);
-                  setActiveSectorData(null);
-                }}
-                className="px-4 py-2 rounded bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs transition-colors"
-              >
-                Filter Screener by {activeSectorData.sector}
-              </button>
             </div>
           </div>
         </div>

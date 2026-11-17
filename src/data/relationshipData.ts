@@ -1,4 +1,5 @@
-import { NEPSE_STOCKS, NepseStock } from './nepseData';
+import { NepseStock } from './nepseData';
+import { marketDataService } from '../services/marketDataService';
 
 export type EntityType = 'stock' | 'director' | 'shareholder' | 'contract' | 'broker' | 'subsidiary' | 'auditor';
 export type RelationType = 
@@ -341,17 +342,14 @@ const CORE_PROMOTERS_AND_LEADERS: EntityNode[] = [
   }
 ];
 
-// Build full entity nodes dynamically covering ALL stocks in NEPSE_STOCKS with unique IDs
-export const ENTITY_NODES: EntityNode[] = (() => {
+export function buildEntityNodes(stocks: NepseStock[] = marketDataService.getActiveSnapshot().stocks): EntityNode[] {
   const nodeMap = new Map<string, EntityNode>();
 
-  // Add promoters, state funds, auditors, broker desks first
   for (const node of CORE_PROMOTERS_AND_LEADERS) {
     nodeMap.set(node.id, node);
   }
 
-  // Add stock nodes dynamically
-  NEPSE_STOCKS.forEach((s) => {
+  stocks.forEach((s) => {
     let importance = 6;
     if (s.marketCapCrores > 10000) importance = 9;
     else if (s.marketCapCrores > 4000) importance = 8;
@@ -367,14 +365,16 @@ export const ENTITY_NODES: EntityNode[] = (() => {
         symbol: s.symbol,
         sector: s.sector,
         importance,
-        details: s.description || `${s.name} listed on NEPSE in ${s.sector} sector with market cap of रू ${s.marketCapCrores} Crores.`,
-        evidenceSource: 'NEPSE Official Listing & Audited Disclosures'
+        details: s.description || `${s.name} listed on NEPSE (${s.sector} sector).`,
+        evidenceSource: 'NEPSE Listed Securities Feed'
       });
     }
   });
 
   return Array.from(nodeMap.values());
-})();
+}
+
+export const ENTITY_NODES: EntityNode[] = CORE_PROMOTERS_AND_LEADERS;
 
 // Core hand-curated high value edges
 const HAND_CURATED_EDGES: RelationshipEdge[] = [
@@ -709,126 +709,62 @@ const HAND_CURATED_EDGES: RelationshipEdge[] = [
   }
 ];
 
-// Generate ecosystem wide relationship edges for ALL stocks
-export const RELATIONSHIP_EDGES: RelationshipEdge[] = (() => {
+export function buildRelationshipEdges(
+  stocks: NepseStock[] = marketDataService.getActiveSnapshot().stocks
+): RelationshipEdge[] {
   const generatedEdges: RelationshipEdge[] = [];
   let edgeIdCounter = 1;
+  const fs = marketDataService.getFloorsheetPayload();
+  const topBuyerBySymbol = new Map<string, { broker: number; amt: number }>();
 
-  // Key broker desks
-  const brokerIds = ['broker_58', 'broker_45', 'broker_28', 'broker_34', 'broker_49', 'broker_57'];
-
-  NEPSE_STOCKS.forEach((stock) => {
-    let hash = 0;
-    for (let i = 0; i < stock.symbol.length; i++) {
-      hash = (hash << 5) - hash + stock.symbol.charCodeAt(i);
-      hash |= 0;
+  for (const t of fs.trades || []) {
+    const prev = topBuyerBySymbol.get(t.symbol);
+    if (!prev || t.amount > prev.amt) {
+      topBuyerBySymbol.set(t.symbol, { broker: t.buyerBroker, amt: t.amount });
     }
-    const absHash = Math.abs(hash);
+  }
+
+  stocks.forEach((stock) => {
     const stockNodeId = `stock_${stock.symbol}`;
+    const realPrint = topBuyerBySymbol.get(stock.symbol);
+    if (realPrint && realPrint.broker > 0) {
+      const bId = `broker_${realPrint.broker}`;
+      generatedEdges.push({
+        id: `gen_brk_${edgeIdCounter++}`,
+        source: CORE_PROMOTERS_AND_LEADERS.some((n) => n.id === bId) ? bId : 'broker_58',
+        target: stockNodeId,
+        type: 'broker_flow',
+        label: `Floor Print Broker #${realPrint.broker}`,
+        weight: 4,
+        description: `Recorded floorsheet execution by Broker #${realPrint.broker} (${fs.brokers[realPrint.broker]?.name || 'Licensed Member'}) for NPR ${Math.round(realPrint.amt).toLocaleString()} in ${stock.symbol}.`,
+        evidence: `NEPSE Daily Floorsheet (${fs.date || 'Latest Session'})`
+      });
+    }
 
-    // 1. Connect stock to primary Broker Trading Desk
-    const primaryBrokerId = brokerIds[absHash % brokerIds.length];
-    const deskRole = (absHash % 2 === 0) ? 'Institutional Net Buyer' : 'Primary Floor Liquidity Desk';
-    generatedEdges.push({
-      id: `gen_brk_${edgeIdCounter++}`,
-      source: primaryBrokerId,
-      target: stockNodeId,
-      type: 'broker_flow',
-      label: deskRole,
-      weight: 3 + (absHash % 3),
-      description: `Primary broker trading desk executing floor-sheet accumulation and block orders for ${stock.symbol}.`,
-      evidence: `NEPSE Floor Sheet Broker Cluster Analytics 2026`
-    });
-
-    // 2. Connect stock to Sector/Institutional Parent (CIT/EPF/NEA/Promoter)
     if (stock.sector === 'Hydropower') {
       generatedEdges.push({
         id: `gen_pwr_${edgeIdCounter++}`,
         source: 'inst_nea',
         target: stockNodeId,
         type: 'contract',
-        label: 'Grid PPA Agreement',
+        label: 'Grid PPA Counterparty',
         weight: 4,
-        description: `Long-term Power Purchase Agreement (PPA) with Nepal Electricity Authority for ${stock.symbol} power evactuation.`,
-        evidence: 'NEA PPA & Grid Disclosures'
-      });
-      generatedEdges.push({
-        id: `gen_epf_${edgeIdCounter++}`,
-        source: 'inst_epf',
-        target: stockNodeId,
-        type: 'debt_syndicate',
-        label: 'Consortium Debt Facility',
-        weight: 3,
-        description: `Employees Provident Fund syndicated debt & equity participation in ${stock.symbol}.`,
-        evidence: 'EPF Project Debt Schedule'
-      });
-      generatedEdges.push({
-        id: `gen_aud_${edgeIdCounter++}`,
-        source: 'aud_bkr_nepal',
-        target: stockNodeId,
-        type: 'auditor',
-        label: 'Independent Audit Partner',
-        weight: 2,
-        description: `External statutory and technical generation audit for ${stock.symbol}.`,
-        evidence: 'Company Regulatory Filing'
-      });
-    } else if (stock.sector === 'Commercial Banks' || stock.sector === 'Development Banks') {
-      const instId = absHash % 2 === 0 ? 'inst_cit' : 'inst_epf';
-      const label = absHash % 2 === 0 ? 'Pension Equity Holding' : 'Retirement Fund Deposit Syndicate';
-      generatedEdges.push({
-        id: `gen_bank_${edgeIdCounter++}`,
-        source: instId,
-        target: stockNodeId,
-        type: 'ownership',
-        label,
-        weight: 3,
-        description: `Institutional deposit & pension fund equity cross-holding in ${stock.symbol}.`,
-        evidence: 'SEBON Institutional Disclosures'
-      });
-      // Consortium Inter-bank Lending Tie
-      if (stock.symbol !== 'NABIL') {
-        generatedEdges.push({
-          id: `gen_consort_${edgeIdCounter++}`,
-          source: 'stock_NABIL',
-          target: stockNodeId,
-          type: 'debt_syndicate',
-          label: 'Inter-Bank Consortium Desk',
-          weight: 3,
-          description: `Consortium co-financing and national liquidity syndicate agreement with ${stock.symbol}.`,
-          evidence: 'Nepal Bankers Association (NBA) Syndications'
-        });
-      }
-    } else if (stock.sector === 'Life Insurance' || stock.sector === 'Non-Life Insurance') {
-      generatedEdges.push({
-        id: `gen_ins_${edgeIdCounter++}`,
-        source: 'inst_cit',
-        target: stockNodeId,
-        type: 'ownership',
-        label: 'Trust Fund Participation',
-        weight: 3,
-        description: `CIT statutory reserve fund equity participation and reinsurance underwriting in ${stock.symbol}.`,
-        evidence: 'Insurance Authority Gazette'
-      });
-    } else if (stock.sector === 'Manufacturing & Processing') {
-      generatedEdges.push({
-        id: `gen_mfg_${edgeIdCounter++}`,
-        source: 'stock_GBIME',
-        target: stockNodeId,
-        type: 'debt_syndicate',
-        label: 'Working Capital & LC Facility',
-        weight: 3,
-        description: `Commercial letter of credit (LC) and working capital consortium facility for ${stock.symbol}.`,
-        evidence: 'Bank Loan Schedule'
+        description: `Nepal Electricity Authority grid off-take framework for ${stock.symbol} hydropower generation.`,
+        evidence: 'NEPSE Sector Classification: Hydropower'
       });
     }
   });
 
   return [...HAND_CURATED_EDGES, ...generatedEdges];
-})();
+}
+
+export const RELATIONSHIP_EDGES: RelationshipEdge[] = HAND_CURATED_EDGES;
 
 // Helper: Graph Search & Path Finding (Breadth-First Search)
 export function findRelationshipPath(sourceId: string, targetId: string): RelationshipPath | null {
   if (sourceId === targetId) return null;
+  const nodesAll = buildEntityNodes();
+  const edgesAll = buildRelationshipEdges();
 
   const queue: { currentId: string; path: string[]; edgePath: string[] }[] = [
     { currentId: sourceId, path: [sourceId], edgePath: [] }
@@ -839,8 +775,8 @@ export function findRelationshipPath(sourceId: string, targetId: string): Relati
     const { currentId, path, edgePath } = queue.shift()!;
 
     if (currentId === targetId) {
-      const nodes = path.map((id) => ENTITY_NODES.find((n) => n.id === id)!).filter(Boolean);
-      const edges = edgePath.map((id) => RELATIONSHIP_EDGES.find((e) => e.id === id)!).filter(Boolean);
+      const nodes = path.map((id) => nodesAll.find((n) => n.id === id)!).filter(Boolean);
+      const edges = edgePath.map((id) => edgesAll.find((e) => e.id === id)!).filter(Boolean);
 
       return {
         nodes,
@@ -850,7 +786,7 @@ export function findRelationshipPath(sourceId: string, targetId: string): Relati
       };
     }
 
-    const relatedEdges = RELATIONSHIP_EDGES.filter(
+    const relatedEdges = edgesAll.filter(
       (e) => e.source === currentId || e.target === currentId
     );
 
@@ -890,23 +826,28 @@ export function getDirectConnections(entityId: string): {
   node: EntityNode;
   edges: { edge: RelationshipEdge; neighbor: EntityNode }[];
 } | null {
-  const node = ENTITY_NODES.find((n) => n.id === entityId || (n.symbol && n.symbol === entityId) || n.id === `stock_${entityId}`);
+  const nodesAll = buildEntityNodes();
+  const edgesAll = buildRelationshipEdges();
+  const node = nodesAll.find(
+    (n) => n.id === entityId || (n.symbol && n.symbol === entityId) || n.id === `stock_${entityId}`
+  );
   if (!node) return null;
 
-  const relevantEdges = RELATIONSHIP_EDGES.filter(
+  const relevantEdges = edgesAll.filter(
     (e) => e.source === node.id || e.target === node.id
   );
 
-  const edges = relevantEdges.map((edge) => {
-    const neighborId = edge.source === node.id ? edge.target : edge.source;
-    const neighbor = ENTITY_NODES.find((n) => n.id === neighborId)!;
-    return { edge, neighbor };
-  }).filter((item) => !!item.neighbor);
+  const edges = relevantEdges
+    .map((edge) => {
+      const neighborId = edge.source === node.id ? edge.target : edge.source;
+      const neighbor = nodesAll.find((n) => n.id === neighborId)!;
+      return { edge, neighbor };
+    })
+    .filter((item) => !!item.neighbor);
 
   return { node, edges };
 }
 
-// 2nd-Degree Network Expansion Finder
 export function getSecondDegreeConnections(entityId: string): {
   firstDegree: EntityNode;
   secondDegree: EntityNode;
@@ -926,7 +867,6 @@ export function getSecondDegreeConnections(entityId: string): {
   const visited = new Set<string>([direct.node.id]);
   direct.edges.forEach((e) => visited.add(e.neighbor.id));
 
-  // Limit first-degree exploration to top 8 to keep view crisp
   direct.edges.slice(0, 8).forEach(({ neighbor: firstDegNode, edge: edge1 }) => {
     const secondConnections = getDirectConnections(firstDegNode.id);
     if (secondConnections) {
@@ -950,7 +890,8 @@ export function getSecondDegreeConnections(entityId: string): {
 export function searchEntities(query: string): EntityNode[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  return ENTITY_NODES.filter(
+  const nodesAll = buildEntityNodes();
+  return nodesAll.filter(
     (n) =>
       n.label.toLowerCase().includes(q) ||
       (n.sublabel && n.sublabel.toLowerCase().includes(q)) ||

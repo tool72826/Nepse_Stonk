@@ -28,7 +28,7 @@ export const SectorPerformanceSummary: React.FC<Props> = ({
   allStocks = [],
   onSelectPeer
 }) => {
-  const { stocks: snapshotStocks, marketSummary } = useMarketSnapshot();
+  const { stocks: snapshotStocks, marketSummary, history30dMap } = useMarketSnapshot();
 
   const sectorPeers = useMemo(() => {
     const pool = allStocks.length > 0 ? allStocks : (snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : [stock]);
@@ -41,10 +41,10 @@ export const SectorPerformanceSummary: React.FC<Props> = ({
     const total1DChange = sectorPeers.reduce((sum, s) => sum + s.changePercent, 0);
     const avg1DChange = Math.round((total1DChange / totalPeers) * 100) / 100;
 
-    // 30-day comparative returns
-    const stock30D = generate30DayPriceHistory(stock);
+    // 30-day comparative returns from real LTP historical shards
+    const stock30D = generate30DayPriceHistory(stock, history30dMap[stock.symbol]);
     const peer30DReturns = sectorPeers.map((s) => {
-      const hist = generate30DayPriceHistory(s);
+      const hist = generate30DayPriceHistory(s, history30dMap[s.symbol]);
       return hist.netChangePercent;
     });
     const avg30DChange = Math.round((peer30DReturns.reduce((a, b) => a + b, 0) / totalPeers) * 100) / 100;
@@ -85,7 +85,7 @@ export const SectorPerformanceSummary: React.FC<Props> = ({
       topGainer,
       stockRank
     };
-  }, [sectorPeers, stock]);
+  }, [sectorPeers, stock, history30dMap]);
 
   const sectorMeta = NEPSE_SECTORS[stock.sector];
   const isAlpha1DPositive = sectorAnalytics.alpha1D >= 0;

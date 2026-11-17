@@ -22,8 +22,9 @@ import {
   CheckCircle2,
   ExternalLink
 } from 'lucide-react';
-import { NepseStock, NEPSE_STOCKS } from '../../data/nepseData';
+import { NepseStock } from '../../data/nepseData';
 import { computeStock30DayVolatility } from '../../utils/volatilityCalculator';
+import { useMarketSnapshot } from '../../services/marketDataService';
 
 export type ScatterMetricKey = 'peRatio' | 'dividendYield' | 'marketCapArba' | 'stdDev30D' | 'eps' | 'changePercent';
 
@@ -95,9 +96,12 @@ interface Props {
 
 export const PeerComparisonScatterPlot: React.FC<Props> = ({
   stock,
-  allStocks = NEPSE_STOCKS,
+  allStocks: propAllStocks,
   onSelectStock
 }) => {
+  const { stocks: snapshotStocks } = useMarketSnapshot();
+  const allStocks = propAllStocks && propAllStocks.length > 0 ? propAllStocks : snapshotStocks;
+
   const [xMetricKey, setXMetricKey] = useState<ScatterMetricKey>('peRatio');
   const [yMetricKey, setYMetricKey] = useState<ScatterMetricKey>('dividendYield');
   const [scope, setScope] = useState<'sector' | 'all'>('sector');
@@ -112,8 +116,8 @@ export const PeerComparisonScatterPlot: React.FC<Props> = ({
       const sectorList = allStocks.filter((s) => s.sector === stock.sector);
       return sectorList.length > 0 ? sectorList : [stock];
     }
-    return allStocks;
-  }, [allStocks, stock.sector, scope]);
+    return allStocks.length > 0 ? allStocks : [stock];
+  }, [allStocks, stock, scope]);
 
   // Construct scatter plot data
   const scatterData = useMemo(() => {

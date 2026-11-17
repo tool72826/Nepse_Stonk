@@ -15,13 +15,15 @@ import {
   ExternalLink,
   ChevronRight
 } from 'lucide-react';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import {
   findRelationshipPath,
-  ENTITY_NODES,
+  buildEntityNodes,
   RELATIONSHIP_TYPES,
   searchEntities,
   RelationshipPath
 } from '../../data/relationshipData';
+import { useMarketSnapshot } from '../../services/marketDataService';
 import { spatialAudio } from '../../utils/spatialAudio';
 
 interface Props {
@@ -55,10 +57,13 @@ export const CentralBrainQueryModal: React.FC<Props> = ({
   onOpenGraphWithEntity,
   onSelectStock
 }) => {
+  const { stocks } = useMarketSnapshot();
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BrainQueryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEscapeToClose(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -73,7 +78,7 @@ export const CentralBrainQueryModal: React.FC<Props> = ({
     // Check if query mentions two known entities for local instant path lookup
     let localFoundPath: RelationshipPath | null = null;
     const lowerQ = q.toLowerCase();
-    const matchedNodes = ENTITY_NODES.filter((n) => {
+    const matchedNodes = buildEntityNodes(stocks).filter((n) => {
       const matchLabel = lowerQ.includes(n.label.toLowerCase());
       const matchSymbol = n.symbol && lowerQ.includes(n.symbol.toLowerCase());
       return matchLabel || matchSymbol;
@@ -137,10 +142,16 @@ export const CentralBrainQueryModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-stone-950 border border-stone-800 rounded-2xl shadow-2xl text-stone-100 overflow-hidden flex flex-col max-h-[88vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-2xl bg-stone-950 border border-stone-800 rounded-2xl shadow-2xl text-stone-100 overflow-hidden flex flex-col max-h-[88vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="p-5 border-b border-stone-800 flex items-center justify-between bg-stone-900/60">
+        <div className="shrink-0 sticky top-0 z-10 p-5 border-b border-stone-800 flex items-center justify-between bg-stone-900/95 backdrop-blur-sm">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 flex items-center justify-center text-sky-400">
               <Sparkles className="w-4 h-4" />

@@ -30,13 +30,15 @@ import {
   Activity,
   Cpu,
   Zap,
-  ShieldAlert
+  ShieldAlert,
+  Bookmark
 } from 'lucide-react';
-import { NepseStock, NEPSE_SECTORS, NEPSE_STOCKS } from '../../data/nepseData';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
+import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
 import { getDirectConnections, RELATIONSHIP_TYPES } from '../../data/relationshipData';
-import { generateStockFullHistory, CorporateAction, ZERO_DIVIDEND_SYMBOLS } from '../../data/nepseHistoryData';
+import { buildStockFullHistoryFromReal, CorporateAction, StockFullHistory } from '../../data/nepseHistoryData';
 import { generate30DayPriceHistory, SparklinePoint, SparklineSummary } from '../../utils/sparklineData';
-import { useMarketSnapshot } from '../../services/marketDataService';
+import { useMarketSnapshot, useStockDetail, useFloorsheetData } from '../../services/marketDataService';
 import { TradingViewCandlestickChart } from '../terminal/TradingViewCandlestickChart';
 import {
   ResponsiveContainer,
@@ -57,6 +59,8 @@ import { PeerComparisonScatterPlot } from './PeerComparisonScatterPlot';
 import { SectorPerformanceSummary } from './SectorPerformanceSummary';
 import { SentimentAnalysisGauge } from './SentimentAnalysisGauge';
 import { getStockSmartMoneyProfile } from '../../services/institutionalSmartMoney';
+import { VolatilityAlertBanner } from './VolatilityAlertBanner';
+import { PeerComparisonCard } from './PeerComparisonCard';
 
 interface Props {
   stock: NepseStock;
@@ -69,6 +73,8 @@ interface Props {
   onOpenExecutionSandbox?: (symbol: string) => void;
   onOpenStressTest?: (symbol: string) => void;
   onOpenBrokerRadar?: () => void;
+  isWatched?: boolean;
+  onToggleWatchlist?: (symbol: string) => void;
 }
 
 export const StockDetailDrawer: React.FC<Props> = ({
@@ -82,27 +88,41 @@ export const StockDetailDrawer: React.FC<Props> = ({
   onOpenExecutionSandbox,
   onOpenStressTest,
   onOpenBrokerRadar,
+  isWatched = false,
+  onToggleWatchlist,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'dividends' | 'peerscatter'>('overview');
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
 
+  useEscapeToClose(true, onClose);
+
   const isPositive = stock.changePercent >= 0;
   const sectorMeta = NEPSE_SECTORS[stock.sector];
 
+  // Active Snapshot Service, Floorsheet & Real Stock Detail Context
+  const { asOfDate, fullDate, stocks: snapshotStocks, history30dMap } = useMarketSnapshot();
+  const { trades: floorsheetTrades, brokers: floorsheetBrokers } = useFloorsheetData();
+  const { detail: stockDetail, isLoading: isDetailLoading } = useStockDetail(stock.symbol, true);
+
   // 30-Day historical daily price series for mini sparkline
   const sparklineSummary: SparklineSummary = useMemo(() => {
-    return generate30DayPriceHistory(stock);
-  }, [stock]);
+    const realSeries =
+      stockDetail?.history30D && stockDetail.history30D.length > 0
+        ? stockDetail.history30D.map((d) => ({ date: d.date, price: d.price }))
+        : history30dMap[stock.symbol];
+    return generate30DayPriceHistory(stock, realSeries);
+  }, [stock, stockDetail, history30dMap]);
 
-  // Fetch 5-year dividend & corporate actions history
-  const stockHistory = useMemo(() => {
-    return generateStockFullHistory(stock.symbol, stock.ltp, stock.high52w, stock.low52w, stock.dividendYield);
-  }, [stock]);
+  // Fetch 5-year dividend & corporate actions history from real API payload
+  const stockHistory: StockFullHistory | null = useMemo(() => {
+    if (!stockDetail) return null;
+    return buildStockFullHistoryFromReal(stockDetail);
+  }, [stockDetail]);
 
   const corporateActions: CorporateAction[] = useMemo(() => {
-    return stockHistory.corporateActions;
+    return stockHistory?.corporateActions || [];
   }, [stockHistory]);
 
   // Summary Metrics
@@ -115,7 +135,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
   }, [corporateActions]);
 
   const avgAnnualPayout = useMemo(() => {
-    if (corporateActions.length === 0) return 0;
+    if (corporateActions.length === 0) return '0.0';
     return (
       corporateActions.reduce((acc, c) => acc + c.totalDividendPercent, 0) /
       corporateActions.length
@@ -142,18 +162,18 @@ export const StockDetailDrawer: React.FC<Props> = ({
     return Math.min(...corporateActions.map((c) => c.totalDividendPercent));
   }, [corporateActions]);
 
-  // Active Snapshot Service Context
-  const { asOfDate, fullDate, stocks: snapshotStocks } = useMarketSnapshot();
-
   const smartMoneyProfile = useMemo(() => {
-    const pool = snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS;
-    return getStockSmartMoneyProfile(stock.symbol, pool);
-  }, [stock.symbol, snapshotStocks]);
+    return getStockSmartMoneyProfile(
+      stock.symbol,
+      snapshotStocks,
+      floorsheetTrades,
+      floorsheetBrokers
+    );
+  }, [stock.symbol, snapshotStocks, floorsheetTrades, floorsheetBrokers]);
 
   // Peer-Average Dividend Yield Comparison for the same sector
   const sectorPeers = useMemo(() => {
-    const pool = snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS;
-    return pool.filter((s) => s.sector === stock.sector);
+    return snapshotStocks.filter((s) => s.sector === stock.sector);
   }, [snapshotStocks, stock.sector]);
 
   const peerAnalytics = useMemo(() => {
@@ -179,9 +199,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
     const topPeer = sorted[0];
     const topYield = topPeer.dividendYield;
 
-    const zeroCount = sectorPeers.filter(
-      (p) => p.dividendYield === 0 || ZERO_DIVIDEND_SYMBOLS.has(p.symbol)
-    ).length;
+    const zeroCount = sectorPeers.filter((p) => p.dividendYield === 0).length;
     const payingCount = sectorPeers.length - zeroCount;
     const spread = Math.round((stock.dividendYield - avgYield) * 100) / 100;
     const rank = sorted.findIndex((p) => p.symbol === stock.symbol) + 1;
@@ -231,8 +249,8 @@ export const StockDetailDrawer: React.FC<Props> = ({
   }, [sectorPeers, stock]);
 
   const isZeroDividend = useMemo(() => {
-    return corporateActions.length === 0 || stock.dividendYield === 0 || ZERO_DIVIDEND_SYMBOLS.has(stock.symbol);
-  }, [corporateActions, stock]);
+    return corporateActions.length === 0 && stock.dividendYield === 0;
+  }, [corporateActions, stock.dividendYield]);
 
   // Forward Dividend Outlook calculation based on historical payout ratio and current earnings growth trend
   const forwardDividendOutlook = useMemo(() => {
@@ -245,10 +263,10 @@ export const StockDetailDrawer: React.FC<Props> = ({
         earningsGrowthTrend = Math.round(((qLast - qFirst) / Math.abs(qFirst)) * 1000) / 10;
       }
     } else {
-      earningsGrowthTrend = stock.eps > 0 ? 8.5 : -14.2;
+      earningsGrowthTrend = 0;
     }
 
-    // 2. Handle zero dividend / negative EPS stocks (such as UPPER)
+    // 2. Handle zero dividend / negative EPS stocks
     if (isZeroDividend || stock.eps <= 0) {
       return {
         isZeroDividend: true,
@@ -260,10 +278,8 @@ export const StockDetailDrawer: React.FC<Props> = ({
         projectedForwardYield: 0.0,
         payoutRange: '0.00%',
         outlookStance: 'Zero Distribution (Capital Conservation)',
-        keyDriver: stock.eps <= 0 ? `Negative EPS (रू ${stock.eps.toFixed(2)}) & Debt Retirement` : 'Retaining 100% Cash Flow for Operations',
-        outlookDescription: stock.symbol === 'UPPER'
-          ? 'Upper Tamakoshi Hydropower Ltd carries senior debt servicing commitments and a negative trailing EPS of रू -2.40. Under exchange regulatory guidelines and loan covenants, capital conservation is mandatory; zero distributions are projected until debt amortization stabilizes and accumulated reserves turn positive.'
-          : `${stock.name} (${stock.symbol}) currently retains 100% of operational cash flow for infrastructure development, with no projected dividend declarations for the upcoming fiscal cycle.`
+        keyDriver: stock.eps <= 0 ? `Negative / Zero EPS (रू ${stock.eps.toFixed(2)})` : 'No Recorded Dividend Declarations',
+        outlookDescription: `${stock.name} (${stock.symbol}) has no recorded dividend distribution declarations or is operating under capital conservation (trailing EPS रू ${stock.eps.toFixed(2)}).`
       };
     }
 
@@ -388,48 +404,71 @@ export const StockDetailDrawer: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-y-0 right-0 w-full max-w-md bg-stone-950/95 border-l border-stone-800 text-stone-100 z-40 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden animate-in slide-in-from-right duration-300">
-      {/* Top Header */}
-      <div className="p-4 border-b border-stone-800/80 bg-stone-900/40">
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span
-                className="px-2.5 py-0.5 rounded text-[11px] font-mono font-bold tracking-wider uppercase"
-                style={{
-                  backgroundColor: `${sectorMeta?.color || '#38bdf8'}25`,
-                  color: sectorMeta?.color || '#38bdf8',
-                  border: `1px solid ${sectorMeta?.color || '#38bdf8'}50`,
-                }}
-              >
-                {stock.sector}
-              </span>
-              <span className="text-xs font-mono text-stone-400">NEPSE</span>
+    <div
+      className="absolute inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[1px]"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${stock.symbol} Stock Inspector`}
+    >
+      <div
+        className="w-full max-w-md h-full bg-stone-950/95 border-l border-stone-800 text-stone-100 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Sticky Top Header */}
+        <div className="shrink-0 p-4 border-b border-stone-800/80 bg-stone-900/90 backdrop-blur-sm">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 mb-1 text-[11px] font-mono text-stone-400">
+                <span className="font-semibold" style={{ color: sectorMeta?.color || '#38bdf8' }}>
+                  {stock.sector}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>NEPSE Dossier</span>
+              </div>
+              <h2 className="text-2xl font-bold font-display tracking-tight text-white flex items-center gap-2">
+                {stock.symbol}
+                <span className="text-xs font-normal font-sans text-stone-400">रू</span>
+              </h2>
+              <p className="text-xs text-stone-400 line-clamp-1">{stock.name}</p>
             </div>
-            <h2 className="text-2xl font-bold font-display tracking-tight text-white flex items-center gap-2">
-              {stock.symbol}
-              <span className="text-xs font-normal font-sans text-stone-400">रू</span>
-            </h2>
-            <p className="text-xs text-stone-400 line-clamp-1">{stock.name}</p>
-          </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => (onViewReport ? onViewReport(stock.symbol) : onRunAgent(stock.symbol))}
-              className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 text-xs font-mono font-medium flex items-center gap-1.5 transition-all shadow-sm"
-              title="View Synthesized Market Analysis Report"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>Report</span>
-            </button>
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800/80 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onToggleWatchlist && (
+                <button
+                  type="button"
+                  onClick={() => onToggleWatchlist(stock.symbol)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono font-medium flex items-center gap-1 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    isWatched
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : 'bg-stone-800/80 hover:bg-stone-800 text-stone-300 hover:text-white border-stone-700'
+                  }`}
+                  title={isWatched ? 'Remove from Watchlist' : 'Pin to Watchlist'}
+                >
+                  <Bookmark className={`w-3.5 h-3.5 ${isWatched ? 'fill-amber-400 text-amber-400' : ''}`} />
+                  <span>{isWatched ? 'Pinned' : 'Pin'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => (onViewReport ? onViewReport(stock.symbol) : onRunAgent(stock.symbol))}
+                className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 text-xs font-mono font-medium flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                title="View Synthesized Market Analysis Report"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Report</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close stock inspector"
+                title="Close (Esc)"
+                className="p-1.5 rounded-lg bg-stone-800/80 text-stone-300 hover:text-white hover:bg-stone-700 border border-stone-700/80 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        </div>
 
         {/* Tab Navigation Segmented Control */}
         <div className="flex items-center gap-1 mt-3 p-1 bg-stone-950 rounded-lg border border-stone-800 text-xs font-mono">
@@ -470,17 +509,25 @@ export const StockDetailDrawer: React.FC<Props> = ({
 
       {/* Content Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
+        {/* Live Intraday Price Volatility Notification Banner (uses useMarketSnapshot) */}
+        <VolatilityAlertBanner stock={stock} />
+
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <>
             {/* Price & Change Pill */}
             <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-4 flex items-center justify-between">
               <div>
-                <div className="text-xs font-mono text-stone-400 uppercase tracking-wider mb-1">
-                  Last Traded Price
+                <div className="text-xs font-mono text-stone-400 uppercase tracking-wider mb-1 flex items-center gap-2">
+                  <span>Last Traded Price</span>
+                  {stockDetail?.liveWorkerQuote && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px]">
+                      LIVE: रू {stockDetail.liveWorkerQuote.ltp.toFixed(1)}
+                    </span>
+                  )}
                 </div>
                 <div className="text-3xl font-bold font-mono text-white">
-                  रू {stock.ltp.toFixed(1)}
+                  रू {(stockDetail?.liveWorkerQuote?.ltp || stock.ltp).toFixed(1)}
                 </div>
               </div>
               <div
@@ -805,7 +852,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
             {/* Sector Performance Summary Component */}
             <SectorPerformanceSummary
               stock={stock}
-              allStocks={snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS}
+              allStocks={snapshotStocks}
               onSelectPeer={(peer) => {
                 if (onSelectStock) {
                   onSelectStock(peer);
@@ -813,18 +860,76 @@ export const StockDetailDrawer: React.FC<Props> = ({
               }}
             />
 
+            {/* Peer Comparison Bar Chart Section (P/E Ratio & Market Cap vs Sector Avg) */}
+            <PeerComparisonCard
+              stock={stock}
+              allStocks={snapshotStocks}
+              onOpenPeerScatter={() => setActiveTab('peerscatter')}
+            />
+
             {/* Sentiment Analysis Gauge Component */}
             <SentimentAnalysisGauge stock={stock} />
 
             {/* Operational Overview */}
             <div className="space-y-2">
-              <h4 className="text-xs font-mono uppercase tracking-wider text-stone-400">
-                Company Overview
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-stone-400">
+                  Company Overview
+                </h4>
+                {stockDetail?.profile?.irPortalUrl && (
+                  <a
+                    href={stockDetail.profile.irPortalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] font-mono text-sky-400 hover:text-sky-300 flex items-center gap-1"
+                  >
+                    <span>Official IR Portal</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
               <p className="text-xs text-stone-300 leading-relaxed bg-stone-900/30 p-3 rounded-lg border border-stone-800/60">
                 {stock.description}
               </p>
             </div>
+
+            {/* Quarterly Filings & PDF Reports */}
+            {stockDetail?.filingDocuments && stockDetail.filingDocuments.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-stone-400">
+                  Official Quarterly Financial Filings
+                </h4>
+                <div className="space-y-1.5">
+                  {stockDetail.filingDocuments.slice(0, 4).map((doc, idx) => (
+                    <div
+                      key={`${doc.fiscalYear}-${doc.quarter}-${idx}`}
+                      className="flex items-center justify-between text-xs bg-stone-900/30 p-2 rounded border border-stone-800/60 font-mono"
+                    >
+                      <div>
+                        <span className="font-bold text-white">{doc.fiscalYear} · {doc.quarter}</span>
+                        <span className="text-[10px] text-stone-400 block">
+                          {doc.eps !== null ? `EPS: रू ${doc.eps.toFixed(1)}` : 'Filed Report'}
+                          {doc.pe !== null ? ` · P/E: ${doc.pe.toFixed(1)}x` : ''}
+                        </span>
+                      </div>
+                      {doc.documentUrl ? (
+                        <a
+                          href={doc.documentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[10px] flex items-center gap-1 shrink-0"
+                        >
+                          <span>Filing PDF</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="text-[10px] text-stone-500">{doc.submittedDate}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Key Insights */}
             <div className="space-y-2">
@@ -864,7 +969,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
                       </span>
                     </div>
                     <span className="text-[11px] text-stone-400 font-mono">
-                      Historical Payout History · As of {asOfDate || 'Nov 6, 2026'}
+                      Historical Payout History · As of {asOfDate || fullDate || 'Latest'}
                     </span>
                   </div>
                 </div>
@@ -879,7 +984,12 @@ export const StockDetailDrawer: React.FC<Props> = ({
                 )}
               </div>
 
-              {corporateActions.length === 0 ? (
+              {isDetailLoading ? (
+                <div className="p-8 border border-stone-800 rounded-xl bg-stone-900/40 text-center font-mono space-y-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-sky-400 mx-auto" />
+                  <div className="text-xs text-stone-400">Loading NEPSE dividend ledger & filings...</div>
+                </div>
+              ) : corporateActions.length === 0 ? (
                 /* Explicit 'No dividends recorded' state based on verified snapshot service */
                 <div className="p-6 border border-stone-800 rounded-xl bg-stone-900/40 text-center font-mono space-y-3">
                   <div className="w-10 h-10 rounded-full bg-stone-800/80 border border-stone-700/60 flex items-center justify-center mx-auto text-stone-400">
@@ -888,29 +998,31 @@ export const StockDetailDrawer: React.FC<Props> = ({
                   <div>
                     <div className="text-base font-bold text-stone-200">No dividends recorded</div>
                     <div className="text-[11px] text-stone-400 mt-1 font-sans">
-                      Based on the verified snapshot service, {stock.name} ({stock.symbol}) has zero historical dividend distributions (neither cash dividend nor bonus shares) on NEPSE since listing.
+                      Based on synchronized NEPSE corporate filings, {stock.name} ({stock.symbol}) has zero recorded historical dividend distributions.
                     </div>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 pt-2 border-t border-stone-800/80 text-left text-xs font-mono">
                     <div className="p-2 bg-stone-950/60 rounded border border-stone-800/50">
-                      <span className="text-[10px] text-stone-500 block uppercase">Listed Shares</span>
+                      <span className="text-[10px] text-stone-500 block uppercase">Est. Listed Shares</span>
                       <span className="font-bold text-stone-300">
-                        {stock.symbol === 'UPPER' ? '211,800,000' : stock.volume > 0 ? Math.round(stock.marketCapCrores * 100000 / stock.ltp).toLocaleString() : 'N/A'}
+                        {stock.marketCapCrores > 0 && stock.ltp > 0
+                          ? Math.round((stock.marketCapCrores * 10000000) / stock.ltp).toLocaleString()
+                          : 'N/A'}
                       </span>
                     </div>
                     <div className="p-2 bg-stone-950/60 rounded border border-stone-800/50">
                       <span className="text-[10px] text-stone-500 block uppercase">Historical Yield</span>
-                      <span className="font-bold text-stone-300">0.00%</span>
+                      <span className="font-bold text-stone-300">{stock.dividendYield.toFixed(2)}%</span>
                     </div>
                     <div className="p-2 bg-stone-950/60 rounded border border-stone-800/50">
                       <span className="text-[10px] text-stone-500 block uppercase">Status</span>
-                      <span className="font-bold text-emerald-400">Verified Empty</span>
+                      <span className="font-bold text-emerald-400">No Payouts</span>
                     </div>
                   </div>
 
                   <div className="text-[10px] text-stone-500 font-mono">
-                    NEPSE Central Depository Verified · As of {asOfDate || 'Nov 6, 2026'}
+                    NEPSE Upstream Registry · As of {asOfDate || fullDate || 'Latest'}
                   </div>
                 </div>
               ) : (
@@ -1409,11 +1521,12 @@ export const StockDetailDrawer: React.FC<Props> = ({
           <div className="space-y-4">
             <PeerComparisonScatterPlot
               stock={stock}
-              allStocks={snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS}
+              allStocks={snapshotStocks}
               onSelectStock={onSelectStock}
             />
           </div>
         )}
+      </div>
       </div>
     </div>
   );

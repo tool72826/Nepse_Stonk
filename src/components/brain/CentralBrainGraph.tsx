@@ -2,14 +2,15 @@ import React, { useRef, useEffect, useState, useMemo } from 'react';
 import {
   EntityNode,
   RelationshipEdge,
-  ENTITY_NODES,
-  RELATIONSHIP_EDGES,
+  buildEntityNodes,
+  buildRelationshipEdges,
   RELATIONSHIP_TYPES,
   RelationType,
   getDirectConnections,
   findRelationshipPath,
   RelationshipPath
 } from '../../data/relationshipData';
+import { useMarketSnapshot } from '../../services/marketDataService';
 import {
   ZoomIn,
   ZoomOut,
@@ -77,23 +78,28 @@ export const CentralBrainGraph: React.FC<Props> = ({
   const dragNodeRef = useRef<SimNode | null>(null);
   const lastMouseRef = useRef({ x: 0, y: 0 });
 
+  const { stocks } = useMarketSnapshot();
+  const entityNodes = useMemo(() => buildEntityNodes(stocks), [stocks]);
+  const relationshipEdges = useMemo(() => buildRelationshipEdges(stocks), [stocks]);
+
   // Filtered Edges & Nodes
   const filteredEdges = useMemo(() => {
-    return RELATIONSHIP_EDGES.filter((e) => activeTypes[e.type]);
-  }, [activeTypes]);
+    return relationshipEdges.filter((e) => activeTypes[e.type]);
+  }, [relationshipEdges, activeTypes]);
 
   // Sim nodes initialized
   const simNodesRef = useRef<SimNode[]>([]);
 
   useEffect(() => {
-    // Layout initial nodes in a soft circular distribution
+    // Layout initial nodes in a deterministic circular distribution
     const width = 1000;
     const height = 800;
-    const count = ENTITY_NODES.length;
+    const count = Math.max(1, entityNodes.length);
 
-    simNodesRef.current = ENTITY_NODES.map((node, i) => {
+    simNodesRef.current = entityNodes.map((node, i) => {
       const angle = (i / count) * Math.PI * 2;
-      const dist = 240 + (node.type === 'stock' ? 0 : node.type === 'shareholder' ? 80 : 150) + (Math.random() - 0.5) * 60;
+      const radialJitter = ((i % 5) - 2) * 14;
+      const dist = 240 + (node.type === 'stock' ? 0 : node.type === 'shareholder' ? 80 : 150) + radialJitter;
       return {
         ...node,
         x: width / 2 + Math.cos(angle) * dist,
@@ -103,7 +109,7 @@ export const CentralBrainGraph: React.FC<Props> = ({
         radius: node.type === 'stock' ? 24 : node.type === 'shareholder' ? 20 : node.type === 'director' ? 18 : 16
       };
     });
-  }, []);
+  }, [entityNodes]);
 
   // Update selected if initial prop changes
   useEffect(() => {
@@ -743,7 +749,7 @@ export const CentralBrainGraph: React.FC<Props> = ({
                     onChange={(e) => setPathSource(e.target.value)}
                     className="w-full bg-stone-950 border border-stone-800 rounded p-1.5 text-stone-200 mt-1 outline-none text-xs"
                   >
-                    {ENTITY_NODES.map((n) => (
+                    {entityNodes.map((n) => (
                       <option key={n.id} value={n.id}>
                         {n.label} ({n.type})
                       </option>
@@ -758,7 +764,7 @@ export const CentralBrainGraph: React.FC<Props> = ({
                     onChange={(e) => setPathTarget(e.target.value)}
                     className="w-full bg-stone-950 border border-stone-800 rounded p-1.5 text-stone-200 mt-1 outline-none text-xs"
                   >
-                    {ENTITY_NODES.map((n) => (
+                    {entityNodes.map((n) => (
                       <option key={n.id} value={n.id}>
                         {n.label} ({n.type})
                       </option>

@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
-import { NEPSE_STOCKS, INITIAL_MARKET_SUMMARY, NepseStock, MarketSummary } from '../data/nepseData';
+import { useState, useEffect, useCallback } from 'react';
+import { INITIAL_MARKET_SUMMARY, NepseStock, MarketSummary } from '../data/nepseData';
+import type { NepseFloorSheetTrade, NepseBroker } from '../data/floorsheetData';
+import type { HistoricalPricePoint, CorporateAction, MultiYearFinancial, NepseIndexMilestone } from '../data/nepseHistoryData';
 
 export interface SnapshotMetadata {
   id: string;
@@ -12,6 +14,7 @@ export interface SnapshotMetadata {
   turnoverArba: number;
   totalStocks: number;
   isCurrentSession: boolean;
+  source?: string;
 }
 
 export interface MarketSnapshotPayload {
@@ -24,142 +27,301 @@ export interface MarketSnapshotPayload {
   marketSummary: MarketSummary;
   stocks: NepseStock[];
   totalListedSecurities: number;
+  indices?: any[];
+  syncMeta?: {
+    lastSyncedAt: string | null;
+    sourceLabel: string;
+  };
   validationStatus?: {
     passed: boolean;
     violations: any[];
   };
 }
 
-type SnapshotListener = (snapshot: MarketSnapshotPayload) => void;
+export interface RealDisclosureItem {
+  id: string;
+  symbol: string;
+  title: string;
+  body: string;
+  publishedAt: string;
+  source: string;
+  category: string;
+  documentUrl?: string;
+}
+
+export interface MacroRegulatoryPayload {
+  asOfDate: string | null;
+  forexDate: string | null;
+  forexRates: Array<{ iso3: string; name: string; unit: number; buy: number; sell: number }>;
+  nrbDocuments: Array<{
+    title: string;
+    date: string;
+    category: string;
+    department: string;
+    fileUrl: string;
+    fileType: string;
+    fileSize: string;
+  }>;
+  disclosures: RealDisclosureItem[];
+  exchangeNotices: RealDisclosureItem[];
+  upcomingIpos: any[];
+  institutionalPortals: Array<{
+    institution: string;
+    title: string;
+    url: string;
+    format: string;
+    description: string;
+  }>;
+}
+
+export interface RealStockDetailPayload {
+  symbol: string;
+  history30D: { date: string; price: number; volume: number; turnover: number }[];
+  history1Y: HistoricalPricePoint[];
+  history5Y: HistoricalPricePoint[];
+  historyMAX: HistoricalPricePoint[];
+  allTimeHigh: number;
+  allTimeHighDate: string;
+  allTimeLow: number;
+  allTimeLowDate: string;
+  corporateActions: CorporateAction[];
+  financials5Y: MultiYearFinancial[];
+  filingDocuments: Array<{
+    fiscalYear: string;
+    quarter: string;
+    type: string;
+    submittedDate: string;
+    pe: number | null;
+    eps: number | null;
+    profit: number | null;
+    paidUpCapital: number | null;
+    netWorthPerShare: number | null;
+    documentUrl: string | null;
+  }>;
+  profile: {
+    email?: string;
+    phone?: string;
+    address?: string;
+    contactPerson?: string;
+    logoUrl?: string;
+    status?: string;
+    irPortalUrl?: string;
+  } | null;
+  disclosures: RealDisclosureItem[];
+  liveWorkerQuote?: { ltp: number; lastUpdated: string } | null;
+}
+
+export interface FloorsheetPayload {
+  date: string;
+  availableDates: string[];
+  totalTradesInSession: number;
+  trades: NepseFloorSheetTrade[];
+  brokers: Record<number, NepseBroker>;
+}
+
+export interface SyncStatus {
+  initialized: boolean;
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+  activeDate: string | null;
+  lastError: string | null;
+  totalStocks: number;
+  totalFloorsheetTrades: number;
+  totalBrokers: number;
+}
+
+type Listener = () => void;
 
 class CentralMarketDataService {
-  private activeSnapshot: MarketSnapshotPayload;
+  private activeSnapshot: MarketSnapshotPayload = {
+    id: 'pending_sync',
+    date: '',
+    displayDate: 'Syncing...',
+    eventName: 'Synchronizing NEPSE Market Feeds',
+    eraDescription: 'Loading real NEPSE closing quotes, financials, and floorsheet prints.',
+    category: 'CURRENT_SESSION',
+    marketSummary: INITIAL_MARKET_SUMMARY,
+    stocks: [],
+    totalListedSecurities: 0,
+    validationStatus: { passed: true, violations: [] }
+  };
+
   private availableSnapshots: SnapshotMetadata[] = [];
-  private listeners: Set<SnapshotListener> = new Set();
-  private isLoadedFromBackend: boolean = false;
+  private history30dMap: Record<string, Array<{ date: string; price: number }>> = {};
+  private macroRegulatory: MacroRegulatoryPayload | null = null;
+  private floorsheetPayload: FloorsheetPayload = {
+    date: '',
+    availableDates: [],
+    totalTradesInSession: 0,
+    trades: [],
+    brokers: {}
+  };
+  private indexHistory: {
+    seriesAllTime: Array<{ date: string; index: number; volumeArba: number }>;
+    series5Y: Array<{ date: string; index: number; volumeArba: number }>;
+    milestones: NepseIndexMilestone[];
+  } = { seriesAllTime: [], series5Y: [], milestones: [] };
+
+  private syncStatus: SyncStatus = {
+    initialized: false,
+    isSyncing: true,
+    lastSyncedAt: null,
+    activeDate: null,
+    lastError: null,
+    totalStocks: 0,
+    totalFloorsheetTrades: 0,
+    totalBrokers: 0
+  };
+
+  private isBootstrapping = true;
+  private errorMessage: string | null = null;
+  private listeners: Set<Listener> = new Set();
 
   constructor() {
-    // Initial synchronous baseline: November 6, 2026 Official Closing Session
-    this.activeSnapshot = {
-      id: 'snap_2026_11_06',
-      date: '2026-11-06',
-      displayDate: 'Nov 6, 2026',
-      eventName: 'Official NEPSE Closing Session',
-      eraDescription: 'Official closing market state as of November 6, 2026, 3:00:00 PM with UPPER calibrated at रू 194.00 (21.18 Cr shares) and authenticated zero-dividend ledger.',
-      category: 'CURRENT_SESSION',
-      marketSummary: INITIAL_MARKET_SUMMARY,
-      stocks: NEPSE_STOCKS,
-      totalListedSecurities: NEPSE_STOCKS.length,
-      validationStatus: {
-        passed: true,
-        violations: []
-      }
-    };
-
-    // Asynchronously hydrate snapshots catalog from the backend API
-    this.initCatalog();
+    void this.bootstrapAll();
   }
 
-  private async initCatalog() {
+  public async bootstrapAll(): Promise<void> {
+    this.isBootstrapping = true;
+    this.errorMessage = null;
+    this.notify();
+
     try {
-      const res = await fetch('/api/market/snapshots');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.snapshots && Array.isArray(data.snapshots)) {
+      const [currentRes, snapsRes, histRes, fsRes, macroRes, statusRes] = await Promise.all([
+        fetch('/api/market/snapshot/current'),
+        fetch('/api/market/snapshots'),
+        fetch('/api/market/histories/30d'),
+        fetch('/api/market/floorsheet?limit=2500'),
+        fetch('/api/market/macro-regulatory'),
+        fetch('/api/market/status')
+      ]);
+
+      if (currentRes.ok) {
+        const snap = (await currentRes.json()) as MarketSnapshotPayload;
+        if (snap && Array.isArray(snap.stocks)) {
+          this.activeSnapshot = snap;
+        }
+      } else {
+        throw new Error(`Failed to fetch current NEPSE snapshot (${currentRes.status})`);
+      }
+
+      if (snapsRes.ok) {
+        const data = await snapsRes.json();
+        if (Array.isArray(data.snapshots)) {
           this.availableSnapshots = data.snapshots;
-          this.isLoadedFromBackend = true;
-          this.notify();
         }
       }
-    } catch {
-      // Fallback historical catalog if offline or during SSR
-      this.availableSnapshots = [
-        {
-          id: 'snap_2026_11_06',
-          date: '2026-11-06',
-          displayDate: 'Nov 6, 2026',
-          eventName: 'Official NEPSE Closing Session',
-          category: 'CURRENT_SESSION',
-          nepseIndex: 2748.25,
-          nepseChangePercent: 1.43,
-          turnoverArba: 8.42,
-          totalStocks: NEPSE_STOCKS.length,
-          isCurrentSession: true
-        },
-        {
-          id: 'snap_2021_08_18',
-          date: '2021-08-18',
-          displayDate: 'Aug 18, 2021',
-          eventName: 'Historic All-Time High Peak',
-          category: 'BULL_PEAK',
-          nepseIndex: 3198.60,
-          nepseChangePercent: 1.34,
-          turnoverArba: 21.64,
-          totalStocks: 210,
-          isCurrentSession: false
-        },
-        {
-          id: 'snap_2019_03_02',
-          date: '2019-03-02',
-          displayDate: 'Mar 2, 2019',
-          eventName: 'Online TMS Launch & UPPER Listing',
-          category: 'INFRASTRUCTURE',
-          nepseIndex: 1098.20,
-          nepseChangePercent: 1.14,
-          turnoverArba: 2.10,
-          totalStocks: 185,
-          isCurrentSession: false
-        },
-        {
-          id: 'snap_2016_07_27',
-          date: '2016-07-27',
-          displayDate: 'Jul 27, 2016',
-          eventName: 'NRB 4x Capital Hike Bull Peak',
-          category: 'BULL_PEAK',
-          nepseIndex: 1881.40,
-          nepseChangePercent: 1.39,
-          turnoverArba: 4.85,
-          totalStocks: 160,
-          isCurrentSession: false
-        },
-        {
-          id: 'snap_2014_03_31',
-          date: '2014-03-31',
-          displayDate: 'Mar 31, 2014',
-          eventName: 'Paperless CDS & Clearing Launch',
-          category: 'INFRASTRUCTURE',
-          nepseIndex: 800.00,
-          nepseChangePercent: 0.82,
-          turnoverArba: 0.85,
-          totalStocks: 140,
-          isCurrentSession: false
-        },
-        {
-          id: 'snap_2008_08_31',
-          date: '2008-08-31',
-          displayDate: 'Aug 31, 2008',
-          eventName: '1st Historic Bull Peak',
-          category: 'BULL_PEAK',
-          nepseIndex: 1175.30,
-          nepseChangePercent: 1.57,
-          turnoverArba: 1.25,
-          totalStocks: 95,
-          isCurrentSession: false
-        },
-        {
-          id: 'snap_1994_01_13',
-          date: '1994-01-13',
-          displayDate: 'Jan 13, 1994',
-          eventName: 'NEPSE Trading Floor Inception (Base 100)',
-          category: 'INCEPTION',
-          nepseIndex: 100.00,
-          nepseChangePercent: 0.00,
-          turnoverArba: 0.02,
-          totalStocks: 8,
-          isCurrentSession: false
+
+      if (histRes.ok) {
+        const data = await histRes.json();
+        if (data?.histories) {
+          this.history30dMap = data.histories;
         }
-      ];
+      }
+
+      if (fsRes.ok) {
+        const data = (await fsRes.json()) as FloorsheetPayload;
+        if (data && Array.isArray(data.trades)) {
+          this.floorsheetPayload = data;
+        }
+      }
+
+      if (macroRes.ok) {
+        this.macroRegulatory = (await macroRes.json()) as MacroRegulatoryPayload;
+      }
+
+      if (statusRes.ok) {
+        this.syncStatus = (await statusRes.json()) as SyncStatus;
+      }
+    } catch (err: any) {
+      console.error('[MarketDataService] Bootstrap error:', err);
+      this.errorMessage = err?.message || 'Unable to reach NEPSE backend sync service.';
+    } finally {
+      this.isBootstrapping = false;
+      this.notify();
     }
+  }
+
+  public async manualSync(): Promise<boolean> {
+    this.syncStatus = { ...this.syncStatus, isSyncing: true };
+    this.errorMessage = null;
+    this.notify();
+    try {
+      const res = await fetch('/api/market/sync', { method: 'POST' });
+      if (!res.ok) throw new Error(`Upstream sync returned HTTP ${res.status}`);
+      await this.bootstrapAll();
+      return true;
+    } catch (err: any) {
+      this.errorMessage = err?.message || 'Manual NEPSE sync failed.';
+      this.syncStatus = { ...this.syncStatus, isSyncing: false, lastError: this.errorMessage };
+      this.notify();
+      return false;
+    }
+  }
+
+  public async loadSnapshot(dateOrId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`/api/market/snapshot?date=${encodeURIComponent(dateOrId)}`);
+      if (res.ok) {
+        const payload = (await res.json()) as MarketSnapshotPayload;
+        this.activeSnapshot = payload;
+        this.notify();
+        return true;
+      }
+    } catch (e) {
+      console.warn(`[MarketDataService] Failed to load snapshot ${dateOrId}:`, e);
+    }
+    return false;
+  }
+
+  public async loadFloorsheet(params?: {
+    date?: string;
+    symbol?: string;
+    broker?: number;
+    limit?: number;
+  }): Promise<FloorsheetPayload> {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.symbol) qs.set('symbol', params.symbol);
+    if (params?.broker) qs.set('broker', String(params.broker));
+    if (params?.limit) qs.set('limit', String(params.limit));
+
+    const res = await fetch(`/api/market/floorsheet?${qs.toString()}`);
+    if (res.ok) {
+      const data = (await res.json()) as FloorsheetPayload;
+      if (!params?.date && !params?.symbol && !params?.broker) {
+        this.floorsheetPayload = data;
+        this.notify();
+      }
+      return data;
+    }
+    return this.floorsheetPayload;
+  }
+
+  public async fetchStockDetail(symbol: string, live = false): Promise<RealStockDetailPayload | null> {
+    try {
+      const res = await fetch(`/api/market/stock/${encodeURIComponent(symbol)}${live ? '?live=true' : ''}`);
+      if (res.ok) {
+        return (await res.json()) as RealStockDetailPayload;
+      }
+    } catch (e) {
+      console.warn(`[MarketDataService] Stock detail fetch failed for ${symbol}:`, e);
+    }
+    return null;
+  }
+
+  public async loadIndexHistory() {
+    if (this.indexHistory.seriesAllTime.length > 0) return this.indexHistory;
+    try {
+      const res = await fetch('/api/market/index-history');
+      if (res.ok) {
+        this.indexHistory = await res.json();
+        this.notify();
+      }
+    } catch (e) {
+      console.warn('[MarketDataService] Index history fetch failed:', e);
+    }
+    return this.indexHistory;
   }
 
   public getActiveSnapshot(): MarketSnapshotPayload {
@@ -170,22 +332,31 @@ class CentralMarketDataService {
     return this.availableSnapshots;
   }
 
-  public async loadSnapshot(dateOrId: string): Promise<boolean> {
-    try {
-      const res = await fetch(`/api/market/snapshot?date=${encodeURIComponent(dateOrId)}`);
-      if (res.ok) {
-        const payload: MarketSnapshotPayload = await res.json();
-        this.activeSnapshot = payload;
-        this.notify();
-        return true;
-      }
-    } catch (e) {
-      console.warn(`[MarketDataService] Backend fetch failed for snapshot ${dateOrId}, keeping current:`, e);
-    }
-    return false;
+  public getHistory30dMap(): Record<string, Array<{ date: string; price: number }>> {
+    return this.history30dMap;
   }
 
-  public subscribe(listener: SnapshotListener): () => void {
+  public getMacroRegulatory(): MacroRegulatoryPayload | null {
+    return this.macroRegulatory;
+  }
+
+  public getFloorsheetPayload(): FloorsheetPayload {
+    return this.floorsheetPayload;
+  }
+
+  public getSyncState() {
+    return {
+      isBootstrapping: this.isBootstrapping,
+      syncStatus: this.syncStatus,
+      errorMessage: this.errorMessage
+    };
+  }
+
+  public getIndexHistorySnapshot() {
+    return this.indexHistory;
+  }
+
+  public subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -195,7 +366,7 @@ class CentralMarketDataService {
   private notify() {
     for (const listener of this.listeners) {
       try {
-        listener(this.activeSnapshot);
+        listener();
       } catch (err) {
         console.error('[MarketDataService] Listener error:', err);
       }
@@ -205,34 +376,29 @@ class CentralMarketDataService {
 
 export const marketDataService = new CentralMarketDataService();
 
-/**
- * React hook to consume the active market state snapshot and available historical eras.
- */
 export function useMarketSnapshot() {
-  const [snapshot, setSnapshot] = useState<MarketSnapshotPayload>(() =>
-    marketDataService.getActiveSnapshot()
-  );
-  const [snapshotsCatalog, setSnapshotsCatalog] = useState<SnapshotMetadata[]>(() =>
-    marketDataService.getAvailableSnapshots()
-  );
-  const [isLoading, setIsLoading] = useState(false);
+  const [, setTick] = useState(0);
+  const [isSelectingSnapshot, setIsSelectingSnapshot] = useState(false);
 
   useEffect(() => {
-    const unsubscribe = marketDataService.subscribe((updated) => {
-      setSnapshot(updated);
-      setSnapshotsCatalog(marketDataService.getAvailableSnapshots());
-    });
-    return unsubscribe;
+    return marketDataService.subscribe(() => setTick((t) => t + 1));
   }, []);
 
-  const selectSnapshot = async (dateOrId: string) => {
-    setIsLoading(true);
+  const selectSnapshot = useCallback(async (dateOrId: string) => {
+    setIsSelectingSnapshot(true);
     try {
       await marketDataService.loadSnapshot(dateOrId);
     } finally {
-      setIsLoading(false);
+      setIsSelectingSnapshot(false);
     }
-  };
+  }, []);
+
+  const syncNow = useCallback(async () => {
+    return marketDataService.manualSync();
+  }, []);
+
+  const snapshot = marketDataService.getActiveSnapshot();
+  const { isBootstrapping, syncStatus, errorMessage } = marketDataService.getSyncState();
 
   return {
     snapshot,
@@ -242,8 +408,74 @@ export function useMarketSnapshot() {
     fullDate: snapshot.date,
     eventName: snapshot.eventName,
     isCurrentSession: snapshot.category === 'CURRENT_SESSION',
-    snapshotsCatalog,
+    snapshotsCatalog: marketDataService.getAvailableSnapshots(),
+    history30dMap: marketDataService.getHistory30dMap(),
+    macroRegulatory: marketDataService.getMacroRegulatory(),
+    floorsheet: marketDataService.getFloorsheetPayload(),
+    syncStatus,
+    errorMessage,
     selectSnapshot,
+    syncNow,
+    isLoading: isBootstrapping || isSelectingSnapshot || syncStatus.isSyncing
+  };
+}
+
+export function useFloorsheetData() {
+  const [, setTick] = useState(0);
+  useEffect(() => marketDataService.subscribe(() => setTick((t) => t + 1)), []);
+  return {
+    ...marketDataService.getFloorsheetPayload(),
+    loadFloorsheet: marketDataService.loadFloorsheet.bind(marketDataService)
+  };
+}
+
+export function useMacroRegulatory() {
+  const [, setTick] = useState(0);
+  useEffect(() => marketDataService.subscribe(() => setTick((t) => t + 1)), []);
+  return marketDataService.getMacroRegulatory();
+}
+
+export function useStockDetail(symbol: string | null, live = false) {
+  const [detail, setDetail] = useState<RealStockDetailPayload | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!symbol) {
+      setDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoading(true);
+    marketDataService.fetchStockDetail(symbol, live).then((res) => {
+      if (!cancelled) {
+        setDetail(res);
+        setIsLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, live]);
+
+  return { detail, isLoading };
+}
+
+export function useNepseIndexHistory() {
+  const [, setTick] = useState(0);
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    const unsub = marketDataService.subscribe(() => setTick((t) => t + 1));
+    const current = marketDataService.getIndexHistorySnapshot();
+    if (current.seriesAllTime.length === 0) {
+      setIsLoading(true);
+      marketDataService.loadIndexHistory().finally(() => setIsLoading(false));
+    }
+    return unsub;
+  }, []);
+
+  return {
+    ...marketDataService.getIndexHistorySnapshot(),
     isLoading
   };
 }

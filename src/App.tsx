@@ -6,12 +6,7 @@ import { StockDetailDrawer } from './components/xr/StockDetailDrawer';
 import { LandingView } from './LandingView';
 import ReportTemplate from './ReportTemplate';
 import { AgentTimeline, TimelineEvent } from './components/AgentTimeline';
-import {
-  NEPSE_STOCKS,
-  NepseStock,
-  INITIAL_MARKET_SUMMARY,
-  MarketSummary,
-} from './data/nepseData';
+import { NepseStock, MarketSummary } from './data/nepseData';
 import { useMarketSnapshot } from './services/marketDataService';
 import { LayoutMode, MetricMode } from './components/xr/layoutCalculator';
 import { Loader2, ArrowLeft, Info, Sparkles, RefreshCw } from 'lucide-react';
@@ -42,7 +37,11 @@ export default function App() {
     asOfDate,
     fullDate,
     snapshotsCatalog,
+    macroRegulatory,
     selectSnapshot,
+    syncNow,
+    isLoading,
+    errorMessage,
     isCurrentSession
   } = useMarketSnapshot();
 
@@ -81,6 +80,42 @@ export default function App() {
   const [executionSandboxOpen, setExecutionSandboxOpen] = useState(false);
   const [institutionalTargetSymbol, setInstitutionalTargetSymbol] = useState<string>('NABIL');
 
+  // Persisted Selected Tickers Watchlist
+  const [watchlistSymbols, setWatchlistSymbols] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('nepse_stonk_watchlist_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+        }
+      }
+    } catch {
+      // ignore localStorage read errors
+    }
+    return ['NABIL', 'UPPER', 'SHIVM', 'CHCL'];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nepse_stonk_watchlist_v1', JSON.stringify(watchlistSymbols));
+    } catch {
+      // ignore localStorage write errors
+    }
+  }, [watchlistSymbols]);
+
+  const toggleWatchlist = (symbol: string) => {
+    const sym = symbol.trim().toUpperCase();
+    if (!sym) return;
+    setWatchlistSymbols((prev) =>
+      prev.includes(sym) ? prev.filter((item) => item !== sym) : [sym, ...prev]
+    );
+  };
+
+  const clearWatchlist = () => {
+    setWatchlistSymbols([]);
+  };
+
   // Agent State
   const [activeTicker, setActiveTicker] = useState('NABIL');
   const [running, setRunning] = useState(false);
@@ -94,32 +129,14 @@ export default function App() {
   const [durationSecs, setDurationSecs] = useState<number>(0);
   const [startTime, setStartTime] = useState<number | null>(null);
 
-  // Periodic Simulated Market Ticks for Kathmandu Floor (only for current live session)
+  // Keep selectedStock updated when synchronized snapshot or date switches
   useEffect(() => {
-    if (!isCurrentSession) return;
-    const tickInterval = setInterval(() => {
-      setStocks((prev) =>
-        prev.map((s) => {
-          // 20% chance to update a stock slightly
-          if (Math.random() > 0.3) return s;
-          const delta = (Math.random() - 0.48) * (s.ltp * 0.005);
-          const newLtp = Math.max(10, Math.round((s.ltp + delta) * 10) / 10);
-          const change = Math.round((newLtp - s.previousClose) * 10) / 10;
-          const changePercent = Math.round((change / s.previousClose) * 10000) / 100;
-          return {
-            ...s,
-            ltp: newLtp,
-            change,
-            changePercent,
-            high: Math.max(s.high, newLtp),
-            low: Math.min(s.low, newLtp),
-          };
-        })
-      );
-    }, 4000);
-
-    return () => clearInterval(tickInterval);
-  }, [isCurrentSession]);
+    setSelectedStock((prev) => {
+      if (!prev) return null;
+      const latest = stocks.find((s) => s.symbol === prev.symbol);
+      return latest || prev;
+    });
+  }, [stocks]);
 
   // Agent Duration Timer
   useEffect(() => {
@@ -197,20 +214,20 @@ export default function App() {
     }
   };
 
-  // Generate an authentic synthesized NEPSE report from stock dataset
+  // Generate synthesized NEPSE report strictly from real synchronized stock data
   const generateInstantNepseReport = (stock: NepseStock): ReportData => {
-    return synthesizeReportForStock(stock, asOfDate || 'Nov 6, 2026');
+    return synthesizeReportForStock(stock, asOfDate);
   };
 
   const handleViewReport = (symbol: string) => {
     const sym = symbol.trim().toUpperCase();
     setActiveTicker(sym);
-    const matched = stocks.find((s) => s.symbol === sym) || NEPSE_STOCKS.find((s) => s.symbol === sym);
+    const matched = stocks.find((s) => s.symbol === sym);
     if (matched) {
       setSelectedStock(matched);
-      setReportData(synthesizeReportForStock(matched, asOfDate || 'Nov 6, 2026'));
+      setReportData(synthesizeReportForStock(matched, asOfDate));
     } else {
-      const syn = synthesizeReportForSymbol(sym, asOfDate || 'Nov 6, 2026');
+      const syn = synthesizeReportForSymbol(sym, asOfDate, stocks);
       if (syn.stock) setSelectedStock(syn.stock);
       setReportData(syn.report);
     }
@@ -362,15 +379,14 @@ export default function App() {
     }
   };
 
-  // If user is currently looking at the full report view
   if (activeView === 'report') {
-    const targetTicker = activeTicker || (selectedStock ? selectedStock.symbol : 'UPPER');
-    const matched = stocks.find((s) => s.symbol === targetTicker) || NEPSE_STOCKS.find((s) => s.symbol === targetTicker);
+    const targetTicker = activeTicker || (selectedStock ? selectedStock.symbol : stocks[0]?.symbol || 'NABIL');
+    const matched = stocks.find((s) => s.symbol === targetTicker);
     const currentReport =
       reportData ||
       (matched
-        ? synthesizeReportForStock(matched, asOfDate || 'Nov 6, 2026')
-        : synthesizeReportForSymbol(targetTicker, asOfDate || 'Nov 6, 2026').report);
+        ? synthesizeReportForStock(matched, asOfDate)
+        : synthesizeReportForSymbol(targetTicker, asOfDate, stocks).report);
     return (
       <div className="w-full h-screen bg-[#F6F4F0] flex flex-col overflow-hidden">
         <ReportTemplate
@@ -409,20 +425,54 @@ export default function App() {
         snapshotsCatalog={snapshotsCatalog}
         onSelectSnapshot={selectSnapshot}
         isCurrentSession={isCurrentSession}
+        macroRegulatory={macroRegulatory}
+        onSyncData={syncNow}
+        isSyncing={isLoading}
         onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
         onOpenStressTest={() => {
-          setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : 'NABIL');
+          setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : stocks[0]?.symbol || 'NABIL');
           setMacroStressModalOpen(true);
         }}
         onOpenRegulatoryRadar={() => setRegulatoryRadarOpen(true)}
         onOpenExecutionSandbox={() => {
-          setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : 'NABIL');
+          setInstitutionalTargetSymbol(selectedStock ? selectedStock.symbol : stocks[0]?.symbol || 'NABIL');
           setExecutionSandboxOpen(true);
         }}
       />
 
       {/* 2. Main Interactive Viewport */}
-      <div className="relative flex-1 w-full h-full pt-14 pb-0 overflow-hidden">
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        {stocks.length === 0 && (
+          <div className="absolute inset-0 z-40 bg-stone-950/90 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
+            {isLoading ? (
+              <div className="max-w-md space-y-3">
+                <Loader2 className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
+                <h2 className="text-base font-display font-bold text-white tracking-wide">
+                  Synchronizing Live NEPSE Datasets
+                </h2>
+                <p className="text-xs font-mono text-stone-400">
+                  Fetching market quotes, historical price shards, floorsheet trades, and NRB macro feeds into local cache...
+                </p>
+              </div>
+            ) : (
+              <div className="max-w-md space-y-3 bg-stone-900 border border-stone-800 rounded-xl p-6">
+                <h2 className="text-base font-display font-bold text-white">
+                  Market Feed Synchronization Required
+                </h2>
+                <p className="text-xs font-mono text-stone-400">
+                  {errorMessage || 'No cached NEPSE market snapshot found on server.'}
+                </p>
+                <button
+                  onClick={() => void syncNow()}
+                  className="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-black text-xs font-mono font-bold inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Sync NEPSE Datasets</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {/* VIEW 0: 2D INSTITUTIONAL TRADING TERMINAL (NEPSEFX STYLE) */}
         <div
           className={`absolute inset-0 transition-opacity duration-300 overflow-y-auto ${
@@ -436,36 +486,16 @@ export default function App() {
               setSelectedStock(stock);
               spatialAudio.playSelect(true);
             }}
+            activeDrawerSymbol={selectedStock?.symbol || null}
+            watchlistSymbols={watchlistSymbols}
+            onToggleWatchlist={toggleWatchlist}
+            onClearWatchlist={clearWatchlist}
             onExploreRelationships={(symbol) => {
               setSelectedGraphEntityId(`stock_${symbol}`);
               setActiveView('brain');
             }}
             onRunAgent={(symbol) => startAnalysis(symbol)}
           />
-
-          {/* Selected Stock Detail Inspection Drawer */}
-          {selectedStock && (
-            <StockDetailDrawer
-              stock={selectedStock}
-              onClose={() => setSelectedStock(null)}
-              onRunAgent={(symbol) => startAnalysis(symbol)}
-              isAgentRunning={running}
-              onExploreRelationships={(symbol) => {
-                setSelectedGraphEntityId(`stock_${symbol}`);
-                setActiveView('brain');
-              }}
-              onViewReport={handleViewReport}
-              onOpenExecutionSandbox={(sym) => {
-                setInstitutionalTargetSymbol(sym);
-                setExecutionSandboxOpen(true);
-              }}
-              onOpenStressTest={(sym) => {
-                setInstitutionalTargetSymbol(sym);
-                setMacroStressModalOpen(true);
-              }}
-              onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
-            />
-          )}
         </div>
 
         {/* VIEW A: 3D XR BLOCKS SCENE */}
@@ -492,7 +522,7 @@ export default function App() {
           />
 
           {/* Quick HUD Guide & Fullscreen Info Trigger */}
-          <div className="absolute top-18 left-5 z-20 flex items-center gap-2">
+          <div className="absolute top-4 left-4 z-20 flex items-center gap-2">
             <button
               onClick={() => setShowGuide(true)}
               className="px-3 py-1.5 rounded-lg bg-stone-900/80 hover:bg-stone-800 text-stone-300 hover:text-white border border-stone-800 text-xs font-mono flex items-center gap-1.5 shadow-md backdrop-blur-sm transition-all"
@@ -531,34 +561,6 @@ export default function App() {
             volatilityHeatmapOverlay={volatilityHeatmapOverlay}
             onToggleVolatilityHeatmap={() => setVolatilityHeatmapOverlay((v) => !v)}
           />
-
-          {/* Selected Stock Detail Inspection Drawer */}
-          {selectedStock && (
-            <StockDetailDrawer
-              stock={selectedStock}
-              onClose={() => setSelectedStock(null)}
-              onRunAgent={(symbol) => startAnalysis(symbol)}
-              isAgentRunning={running}
-              onExploreRelationships={(symbol) => {
-                setSelectedGraphEntityId(`stock_${symbol}`);
-                setActiveView('brain');
-              }}
-              onViewReport={handleViewReport}
-              onSelectStock={(stk) => {
-                setSelectedStock(stk);
-                setActiveTicker(stk.symbol);
-              }}
-              onOpenExecutionSandbox={(sym) => {
-                setInstitutionalTargetSymbol(sym);
-                setExecutionSandboxOpen(true);
-              }}
-              onOpenStressTest={(sym) => {
-                setInstitutionalTargetSymbol(sym);
-                setMacroStressModalOpen(true);
-              }}
-              onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
-            />
-          )}
         </div>
 
         {/* VIEW B: AI RESEARCH AGENT REASONING TIMELINE */}
@@ -660,6 +662,36 @@ export default function App() {
             onClose={() => setActiveView('xr')}
           />
         </div>
+
+        {/* Selected Stock Detail Inspection Drawer (Docked cleanly inside viewport below header) */}
+        {selectedStock && (activeView === 'terminal' || activeView === 'xr') && (
+          <StockDetailDrawer
+            stock={selectedStock}
+            onClose={() => setSelectedStock(null)}
+            onRunAgent={(symbol) => startAnalysis(symbol)}
+            isAgentRunning={running}
+            onExploreRelationships={(symbol) => {
+              setSelectedGraphEntityId(`stock_${symbol}`);
+              setActiveView('brain');
+            }}
+            onViewReport={handleViewReport}
+            onSelectStock={(stk) => {
+              setSelectedStock(stk);
+              setActiveTicker(stk.symbol);
+            }}
+            onOpenExecutionSandbox={(sym) => {
+              setInstitutionalTargetSymbol(sym);
+              setExecutionSandboxOpen(true);
+            }}
+            onOpenStressTest={(sym) => {
+              setInstitutionalTargetSymbol(sym);
+              setMacroStressModalOpen(true);
+            }}
+            onOpenBrokerRadar={() => setBrokerRadarOpen(true)}
+            isWatched={watchlistSymbols.includes(selectedStock.symbol)}
+            onToggleWatchlist={toggleWatchlist}
+          />
+        )}
       </div>
 
       {/* Central Brain Natural Language Query Modal */}

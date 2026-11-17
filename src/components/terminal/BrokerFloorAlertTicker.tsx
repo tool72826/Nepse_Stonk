@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Sparkles,
   TrendingUp,
@@ -19,9 +19,9 @@ import {
   Search,
   CheckCircle2
 } from 'lucide-react';
-import { RECENT_FLOORSHEET_TRADES, NEPSE_BROKERS } from '../../data/floorsheetData';
-import { NEPSE_STOCKS } from '../../data/nepseData';
+import { useFloorsheetData, useMarketSnapshot } from '../../services/marketDataService';
 import { InstitutionalTradeAlertMenu } from './InstitutionalTradeAlertMenu';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 
 export interface BrokerAlert {
   id: string;
@@ -47,16 +47,22 @@ export interface AlertRule {
 }
 
 export const BrokerFloorAlertTicker: React.FC = () => {
+  const { trades, brokers } = useFloorsheetData();
+  const { stocks } = useMarketSnapshot();
+
   const [alerts, setAlerts] = useState<BrokerAlert[]>([]);
   const [activeAlertIndex, setActiveAlertIndex] = useState(0);
   const [showLogModal, setShowLogModal] = useState(false);
   const [showRuleModal, setShowRuleModal] = useState(false);
   const [showInstitutionalAlertModal, setShowInstitutionalAlertModal] = useState(false);
-  
+
+  useEscapeToClose(showRuleModal, () => setShowRuleModal(false));
+  useEscapeToClose(showLogModal, () => setShowLogModal(false));
+
   // Ticker Controls
   const [isPaused, setIsPaused] = useState(false);
   const [tickerSpeed, setTickerSpeed] = useState<1 | 2 | 4>(1);
-  const [soundMuted, setSoundMuted] = useState(true); // muted by default for clean UX
+  const [soundMuted, setSoundMuted] = useState(true);
   const [tickerMode, setTickerMode] = useState<'step' | 'marquee'>('step');
 
   // Log Modal Filters
@@ -67,7 +73,7 @@ export const BrokerFloorAlertTicker: React.FC = () => {
   // Custom User Rules
   const [customRules, setCustomRules] = useState<AlertRule[]>([
     { id: 'rule_1', brokerNo: 58, symbol: 'ALL', minAmountLakhs: 20, soundEnabled: true },
-    { id: 'rule_2', brokerNo: 'ALL', symbol: 'UPPER', minAmountLakhs: 15, soundEnabled: true }
+    { id: 'rule_2', brokerNo: 'ALL', symbol: 'NABIL', minAmountLakhs: 15, soundEnabled: true }
   ]);
 
   // Rule Form State
@@ -75,47 +81,44 @@ export const BrokerFloorAlertTicker: React.FC = () => {
   const [newRuleSymbol, setNewRuleSymbol] = useState<string | 'ALL'>('ALL');
   const [newRuleAmount, setNewRuleAmount] = useState<number>(10);
 
-  // Audio Synth for Institutional Ping
-  const playPingSound = (type: BrokerAlert['severity']) => {
-    if (soundMuted) return;
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type === 'critical' ? 'sawtooth' : 'sine';
-      osc.frequency.setValueAtTime(type === 'critical' ? 880 : 587.33, ctx.currentTime);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.3);
-    } catch {
-      // Audio context suppressed by browser policy
-    }
-  };
+  const brokerList = useMemo(() => {
+    return Object.values(brokers).sort((a, b) => a.brokerNo - b.brokerNo);
+  }, [brokers]);
 
-  // Generate initial alerts from real floorsheet ledger
+  // Derive genuine notable block & institutional alerts from synced NEPSE floorsheet trades
   useEffect(() => {
-    const initial: BrokerAlert[] = RECENT_FLOORSHEET_TRADES.slice(0, 15).map((t, idx) => {
-      const buyer = NEPSE_BROKERS[t.buyerBroker]?.name || `Broker #${t.buyerBroker}`;
-      const seller = NEPSE_BROKERS[t.sellerBroker]?.name || `Broker #${t.sellerBroker}`;
+    if (!trades || trades.length === 0) {
+      setAlerts([]);
+      return;
+    }
+
+    const notableTrades = [...trades]
+      .filter((t) => t.amount >= 100000 || t.quantity >= 300)
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 40);
+
+    const sourceTrades = notableTrades.length > 0 ? notableTrades : trades.slice(0, 25);
+
+    const mapped: BrokerAlert[] = sourceTrades.map((t, idx) => {
+      const buyer = brokers[t.buyerBroker]?.name || `Broker #${t.buyerBroker}`;
+      const seller = brokers[t.sellerBroker]?.name || `Broker #${t.sellerBroker}`;
       const amountLakhs = Math.round((t.amount / 100000) * 10) / 10;
 
-      const isLargeBuy = t.amount >= 2000000;
-      const alertType: BrokerAlert['type'] = isLargeBuy
-        ? 'BUY_BLOCK'
-        : idx % 2 === 0
+      const isCross = t.buyerBroker === t.sellerBroker;
+      const alertType: BrokerAlert['type'] = isCross
         ? 'CROSS_TRADE'
-        : 'SELL_BLOCK';
+        : amountLakhs >= 25
+        ? 'ACCUMULATION_SURGE'
+        : idx % 3 === 2
+        ? 'SELL_BLOCK'
+        : 'BUY_BLOCK';
 
-      const severity: BrokerAlert['severity'] = amountLakhs >= 30 ? 'critical' : amountLakhs >= 15 ? 'high' : 'normal';
+      const severity: BrokerAlert['severity'] =
+        amountLakhs >= 30 ? 'critical' : amountLakhs >= 15 ? 'high' : 'normal';
 
       return {
         id: `alert_${t.tradeId}_${idx}`,
-        time: t.time,
+        time: t.time || 'Floor',
         type: alertType,
         brokerNo: t.buyerBroker,
         brokerName: buyer,
@@ -126,90 +129,23 @@ export const BrokerFloorAlertTicker: React.FC = () => {
         amountLakhs,
         severity,
         message:
-          alertType === 'BUY_BLOCK'
-            ? `⚡ BROKER #${t.buyerBroker} (${buyer.split(' ')[0]}) initiated रू ${amountLakhs} L (${t.quantity.toLocaleString()} sh) BUY block in ${t.symbol} @ रू ${t.rate.toFixed(1)}`
-            : alertType === 'CROSS_TRADE'
-            ? `⚡ CROSS MATCH: Broker #${t.buyerBroker} matched ${t.quantity.toLocaleString()} sh in ${t.symbol} with Broker #${t.sellerBroker} @ रू ${t.rate.toFixed(1)}`
-            : `🔴 BROKER #${t.sellerBroker} (${seller.split(' ')[0]}) liquidated ${t.quantity.toLocaleString()} sh in ${t.symbol} @ रू ${t.rate.toFixed(1)} (रू ${amountLakhs} L)`
+          alertType === 'CROSS_TRADE'
+            ? `CROSS MATCH: Broker #${t.buyerBroker} matched ${t.quantity.toLocaleString()} sh in ${t.symbol} @ रू ${t.rate.toFixed(1)} (रू ${amountLakhs} L)`
+            : alertType === 'SELL_BLOCK'
+            ? `BROKER #${t.sellerBroker} (${seller.split(' ')[0]}) liquidated ${t.quantity.toLocaleString()} sh in ${t.symbol} @ रू ${t.rate.toFixed(1)} (रू ${amountLakhs} L)`
+            : `BROKER #${t.buyerBroker} (${buyer.split(' ')[0]}) cleared रू ${amountLakhs} L (${t.quantity.toLocaleString()} sh) in ${t.symbol} @ रू ${t.rate.toFixed(1)}`
       };
     });
 
-    setAlerts(initial);
-  }, []);
+    setAlerts(mapped);
+    setActiveAlertIndex(0);
+  }, [trades, brokers]);
 
-  // Live ticking generator adding new alerts periodically based on 111-stock universe
-  useEffect(() => {
-    if (isPaused) return;
-
-    const activeBrokers = [58, 45, 28, 34, 49, 57, 17, 38, 50, 42];
-
-    const intervalTime = Math.max(1000, Math.round(4200 / tickerSpeed));
-    const tickInterval = setInterval(() => {
-      const bNo = activeBrokers[Math.floor(Math.random() * activeBrokers.length)];
-      const cNo = activeBrokers[Math.floor(Math.random() * activeBrokers.length)];
-      const stockObj = NEPSE_STOCKS[Math.floor(Math.random() * NEPSE_STOCKS.length)];
-      const sym = stockObj.symbol;
-      const qty = (10 + Math.floor(Math.random() * 80)) * 100;
-      const rate = stockObj.ltp || (150 + Math.floor(Math.random() * 700));
-      const amount = qty * rate;
-      const amountLakhs = Math.round((amount / 100000) * 10) / 10;
-      const bName = NEPSE_BROKERS[bNo]?.name || `Broker #${bNo}`;
-
-      const types: BrokerAlert['type'][] = ['BUY_BLOCK', 'CROSS_TRADE', 'SELL_BLOCK', 'ACCUMULATION_SURGE'];
-      const alertType = types[Math.floor(Math.random() * types.length)];
-      const severity: BrokerAlert['severity'] = amountLakhs >= 35 ? 'critical' : amountLakhs >= 18 ? 'high' : 'normal';
-
-      const now = new Date();
-      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-
-      const newAlert: BrokerAlert = {
-        id: `tick_${Date.now()}`,
-        time: timeStr,
-        type: alertType,
-        brokerNo: bNo,
-        brokerName: bName,
-        counterBrokerNo: cNo,
-        symbol: sym,
-        quantity: qty,
-        rate,
-        amountLakhs,
-        severity,
-        message:
-          alertType === 'BUY_BLOCK'
-            ? `⚡ BROKER #${bNo} (${bName.split(' ')[0]}) initiated रू ${amountLakhs} L (${qty.toLocaleString()} sh) BUY block in ${sym} @ रू ${rate.toFixed(1)}`
-            : alertType === 'ACCUMULATION_SURGE'
-            ? `🚀 BROKER #${bNo} ACCUMULATION SURGE: Net buy position in ${sym} crossed रू ${amountLakhs} L`
-            : alertType === 'CROSS_TRADE'
-            ? `⚡ CROSS MATCH: Broker #${bNo} matched ${qty.toLocaleString()} sh in ${sym} with Broker #${cNo} @ रू ${rate.toFixed(1)}`
-            : `🔴 BROKER #${bNo} (${bName.split(' ')[0]}) liquidated ${qty.toLocaleString()} sh block in ${sym} @ रू ${rate.toFixed(1)}`
-      };
-
-      // Check if custom rule triggers sound
-      const ruleMatched = customRules.some(
-        (r) =>
-          (r.brokerNo === 'ALL' || r.brokerNo === bNo) &&
-          (r.symbol === 'ALL' || r.symbol === sym) &&
-          amountLakhs >= r.minAmountLakhs
-      );
-
-      if (ruleMatched || severity === 'critical') {
-        playPingSound(severity);
-      }
-
-      setAlerts((prev) => [newAlert, ...prev.slice(0, 49)]);
-      if (tickerMode === 'step') {
-        setActiveAlertIndex(0);
-      }
-    }, intervalTime);
-
-    return () => clearInterval(tickInterval);
-  }, [isPaused, tickerSpeed, tickerMode, customRules, soundMuted]);
-
-  // Auto-cycle through alerts in step mode
+  // Auto-cycle through real alerts in step mode
   useEffect(() => {
     if (isPaused || tickerMode !== 'step' || alerts.length <= 1) return;
     const cycleInterval = setInterval(() => {
-      setActiveAlertIndex((prev) => (prev + 1) % Math.min(alerts.length, 12));
+      setActiveAlertIndex((prev) => (prev + 1) % Math.min(alerts.length, 20));
     }, Math.max(800, Math.round(3200 / tickerSpeed)));
 
     return () => clearInterval(cycleInterval);
@@ -271,7 +207,7 @@ export const BrokerFloorAlertTicker: React.FC = () => {
       {/* Left Badge & Controls */}
       <div className="flex items-center gap-2 shrink-0">
         <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold uppercase tracking-wider text-[10px]">
-          <span className={`w-2 h-2 rounded-full ${isPaused ? 'bg-amber-500' : 'bg-amber-400 animate-pulse'}`} />
+          <span className={`w-2 h-2 rounded-full ${isPaused ? 'bg-amber-500' : 'bg-emerald-400'}`} />
           <span>Broker Floor Alert</span>
         </div>
 
@@ -373,7 +309,7 @@ export const BrokerFloorAlertTicker: React.FC = () => {
           className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1.5 text-[11px] transition-colors"
           title="Configure Institutional Block Trade Alerts"
         >
-          <Bell className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+          <Bell className="w-3.5 h-3.5 text-amber-400" />
           <span className="hidden sm:inline">Push Alert Config</span>
         </button>
 
@@ -398,17 +334,28 @@ export const BrokerFloorAlertTicker: React.FC = () => {
 
       {/* Custom Rule Builder Modal */}
       {showRuleModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-md bg-stone-950 border border-stone-800 rounded-xl p-4 shadow-2xl space-y-4 font-sans text-stone-200">
-            <div className="flex items-center justify-between pb-2 border-b border-stone-800 font-mono">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+          onClick={() => setShowRuleModal(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[90vh] bg-stone-950 border border-stone-800 rounded-xl shadow-2xl flex flex-col overflow-hidden font-sans text-stone-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 sticky top-0 z-10 px-4 py-3 bg-stone-950/95 backdrop-blur-sm flex items-center justify-between border-b border-stone-800 font-mono">
               <div className="flex items-center gap-2">
                 <Settings className="w-4 h-4 text-sky-400" />
                 <h3 className="font-bold text-white text-sm">Alert Trigger Configuration</h3>
               </div>
-              <button onClick={() => setShowRuleModal(false)} className="p-1 rounded bg-stone-900 text-stone-400 hover:text-white">
+              <button
+                onClick={() => setShowRuleModal(false)}
+                aria-label="Close alert trigger configuration"
+                className="p-1 rounded bg-stone-900 text-stone-400 hover:text-white"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
 
             {/* Active Rules List */}
             <div className="space-y-2">
@@ -447,8 +394,8 @@ export const BrokerFloorAlertTicker: React.FC = () => {
                     className="w-full bg-stone-950 border border-stone-800 rounded p-1 text-white text-xs mt-0.5"
                   >
                     <option value="ALL">All Brokers</option>
-                    {[58, 45, 28, 34, 49, 57, 17, 38, 50, 42].map((b) => (
-                      <option key={b} value={b}>Broker #{b} ({NEPSE_BROKERS[b]?.name?.split(' ')[0]})</option>
+                    {brokerList.map((b) => (
+                      <option key={b.brokerNo} value={b.brokerNo}>Broker #{b.brokerNo} ({b.name.split(' ')[0]})</option>
                     ))}
                   </select>
                 </div>
@@ -460,7 +407,7 @@ export const BrokerFloorAlertTicker: React.FC = () => {
                     className="w-full bg-stone-950 border border-stone-800 rounded p-1 text-white text-xs mt-0.5"
                   >
                     <option value="ALL">All Stocks</option>
-                    {NEPSE_STOCKS.slice(0, 25).map((s) => (
+                    {stocks.slice(0, 40).map((s) => (
                       <option key={s.symbol} value={s.symbol}>{s.symbol}</option>
                     ))}
                   </select>
@@ -486,15 +433,22 @@ export const BrokerFloorAlertTicker: React.FC = () => {
                 Save Trigger Rule
               </button>
             </div>
+            </div>
           </div>
         </div>
       )}
 
       {/* Alert History Modal with CSV Export */}
       {showLogModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-3xl bg-stone-950 border border-stone-800 rounded-xl p-4 shadow-2xl space-y-3 font-sans text-stone-200">
-            <div className="flex items-center justify-between pb-2 border-b border-stone-800 font-mono">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+          onClick={() => setShowLogModal(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[90vh] bg-stone-950 border border-stone-800 rounded-xl shadow-2xl flex flex-col overflow-hidden font-sans text-stone-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 sticky top-0 z-10 px-4 py-3 bg-stone-950/95 backdrop-blur-sm flex items-center justify-between border-b border-stone-800 font-mono">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-400" />
                 <h3 className="font-bold text-white text-sm">Broker Floor Block Activity Feed</h3>
@@ -510,12 +464,14 @@ export const BrokerFloorAlertTicker: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setShowLogModal(false)}
+                  aria-label="Close broker floor alert log"
                   className="p-1 rounded bg-stone-900 text-stone-400 hover:text-white"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
 
             {/* Modal Filters */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-xs">
@@ -548,8 +504,8 @@ export const BrokerFloorAlertTicker: React.FC = () => {
                 className="bg-stone-900 border border-stone-800 rounded px-2 py-1 text-stone-200 text-xs focus:outline-none"
               >
                 <option value="ALL">All Broker Desks</option>
-                {[58, 45, 28, 34, 49, 57, 17, 38, 50, 42].map((b) => (
-                  <option key={b} value={b}>Broker #{b} ({NEPSE_BROKERS[b]?.name?.split(' ')[0]})</option>
+                {brokerList.map((b) => (
+                  <option key={b.brokerNo} value={b.brokerNo}>Broker #{b.brokerNo} ({b.name.split(' ')[0]})</option>
                 ))}
               </select>
             </div>
@@ -600,6 +556,7 @@ export const BrokerFloorAlertTicker: React.FC = () => {
               >
                 Close Log
               </button>
+            </div>
             </div>
           </div>
         </div>

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { NepseStock } from '../../data/nepseData';
 import { computeStockSentiment, StockSentimentProfile, NewsHeadlineItem } from '../../utils/sentimentAnalysis';
+import { useMacroRegulatory } from '../../services/marketDataService';
 
 interface Props {
   stock: NepseStock;
@@ -22,8 +23,13 @@ interface Props {
 export const SentimentAnalysisGauge: React.FC<Props> = ({ stock }) => {
   const [showAllHeadlines, setShowAllHeadlines] = useState(false);
   const [selectedHeadline, setSelectedHeadline] = useState<NewsHeadlineItem | null>(null);
+  const macroRegulatory = useMacroRegulatory();
 
-  const sentimentProfile: StockSentimentProfile = computeStockSentiment(stock);
+  const realDisclosures = [
+    ...(macroRegulatory?.disclosures || []),
+    ...(macroRegulatory?.exchangeNotices || [])
+  ];
+  const sentimentProfile: StockSentimentProfile = computeStockSentiment(stock, realDisclosures);
   const {
     overallScore,
     verdictLabel,
@@ -211,18 +217,25 @@ export const SentimentAnalysisGauge: React.FC<Props> = ({ stock }) => {
         <div className="flex items-center justify-between text-[11px] text-stone-400">
           <span className="font-bold text-stone-300 uppercase tracking-wider flex items-center gap-1">
             <Clock className="w-3 h-3 text-sky-400" />
-            <span>Recent Market Disclosures ({headlines.length})</span>
+            <span>Synchronized NEPSE Disclosures ({headlines.length})</span>
           </span>
-          <button
-            onClick={() => setShowAllHeadlines(!showAllHeadlines)}
-            className="text-sky-400 hover:text-sky-300 flex items-center gap-1 transition-colors"
-          >
-            <span>{showAllHeadlines ? 'Show Less' : `View All (${headlines.length})`}</span>
-            {showAllHeadlines ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-          </button>
+          {headlines.length > 3 && (
+            <button
+              onClick={() => setShowAllHeadlines(!showAllHeadlines)}
+              className="text-sky-400 hover:text-sky-300 flex items-center gap-1 transition-colors"
+            >
+              <span>{showAllHeadlines ? 'Show Less' : `View All (${headlines.length})`}</span>
+              {showAllHeadlines ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+          )}
         </div>
 
         <div className="space-y-2">
+          {displayedHeadlines.length === 0 && (
+            <div className="p-3 rounded-lg bg-stone-950/50 border border-stone-800/80 text-[11px] text-stone-400 font-sans">
+              No recent NEPSE corporate disclosures or exchange notices found for {stock.symbol} in the current sync feed.
+            </div>
+          )}
           {displayedHeadlines.map((h) => {
             const isSelected = selectedHeadline?.id === h.id;
             return (

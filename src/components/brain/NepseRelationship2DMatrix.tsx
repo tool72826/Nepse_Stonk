@@ -2,8 +2,8 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   EntityNode,
   RelationshipEdge,
-  ENTITY_NODES,
-  RELATIONSHIP_EDGES,
+  buildEntityNodes,
+  buildRelationshipEdges,
   RELATIONSHIP_TYPES,
   RelationType,
   EntityType,
@@ -13,6 +13,7 @@ import {
   RelationshipPath,
   searchEntities
 } from '../../data/relationshipData';
+import { useMarketSnapshot } from '../../services/marketDataService';
 import {
   Search,
   ArrowRight,
@@ -167,6 +168,10 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
   initialSelectedId = 'stock_NABIL',
   onSelectStock
 }) => {
+  const { stocks } = useMarketSnapshot();
+  const entityNodes = useMemo(() => buildEntityNodes(stocks), [stocks]);
+  const relationshipEdges = useMemo(() => buildRelationshipEdges(stocks), [stocks]);
+
   // Default view is Tabular Multi-Tier Dossier
   const [viewMode, setViewMode] = useState<'dossier' | 'starburst' | 'heatmap' | 'pathtracer'>('dossier');
   const [selectedEntityId, setSelectedEntityId] = useState<string>(initialSelectedId);
@@ -220,7 +225,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
   // Systemic Centrality Score Calculation
   const centralityScores = useMemo(() => {
     const scores: Record<string, number> = {};
-    ENTITY_NODES.forEach((n) => {
+    entityNodes.forEach((n) => {
       const conn = getDirectConnections(n.id);
       const connCount = conn ? conn.edges.length : 0;
       const totalWeight = conn ? conn.edges.reduce((acc, e) => acc + e.edge.weight, 0) : 0;
@@ -228,11 +233,11 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
       scores[n.id] = Math.min(99, Math.max(18, rawScore));
     });
     return scores;
-  }, []);
+  }, [entityNodes]);
 
   // Quick Conglomerate Empires
   const clustersList: { id: ConglomerateCluster; label: string; icon: string; anchorNode: string }[] = [
-    { id: 'ALL', label: 'All Ecosystem (190+)', icon: '🌐', anchorNode: 'stock_NABIL' },
+    { id: 'ALL', label: `All Ecosystem (${entityNodes.length})`, icon: '🌐', anchorNode: 'stock_NABIL' },
     { id: 'STATE_SOVEREIGN', label: 'Sovereign & State Funds', icon: '🏛️', anchorNode: 'inst_cit' },
     { id: 'CG_CORP', label: 'Chaudhary Group', icon: '👑', anchorNode: 'inst_cg_holdings' },
     { id: 'IME_GROUP', label: 'IME Group Empire', icon: '📈', anchorNode: 'inst_ime_group' },
@@ -256,8 +261,8 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
 
   // Current Selected Entity Node
   const selectedNode = useMemo(
-    () => ENTITY_NODES.find((n) => n.id === selectedEntityId) || ENTITY_NODES[0],
-    [selectedEntityId]
+    () => entityNodes.find((n) => n.id === selectedEntityId) || entityNodes[0],
+    [selectedEntityId, entityNodes]
   );
 
   // Direct Connections of Selected Entity
@@ -318,10 +323,10 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
 
   // Top systemic nodes for heatmap
   const topHeatmapNodes = useMemo(() => {
-    return ENTITY_NODES.slice()
+    return entityNodes.slice()
       .sort((a, b) => (centralityScores[b.id] || 0) - (centralityScores[a.id] || 0))
       .slice(0, 14);
-  }, [centralityScores]);
+  }, [centralityScores, entityNodes]);
 
   // Handle path trace
   const handleTracePath = () => {
@@ -341,7 +346,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
       'DirectTiesCount',
       'EvidenceCitation'
     ];
-    const rows = ENTITY_NODES.map((n) => {
+    const rows = entityNodes.map((n) => {
       const ties = getDirectConnections(n.id);
       return [
         n.id,
@@ -575,7 +580,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
         const dist = Math.hypot(clickX - pos.x, clickY - pos.y);
         if (dist <= pos.radius + 8) {
           setSelectedEntityId(pos.id);
-          const entity = ENTITY_NODES.find((n) => n.id === pos.id);
+          const entity = entityNodes.find((n) => n.id === pos.id);
           if (entity && entity.symbol && onSelectStock) {
             onSelectStock(entity.symbol);
           }
@@ -589,7 +594,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
       cancelAnimationFrame(animationFrameId);
       canvas.removeEventListener('click', handleCanvasClick);
     };
-  }, [viewMode, selectedNode, directConnectionsData, onSelectStock]);
+  }, [viewMode, selectedNode, directConnectionsData, onSelectStock, entityNodes]);
 
   return (
     <div className="w-full bg-[#08090d] border border-stone-800 rounded-xl overflow-hidden shadow-2xl text-stone-200 font-sans">
@@ -1773,7 +1778,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                         return <td key={colNode.id} className="p-2 text-stone-700 bg-stone-900/20">—</td>;
                       }
 
-                      const edge = RELATIONSHIP_EDGES.find(
+                      const edge = relationshipEdges.find(
                         (e) =>
                           (e.source === rowNode.id && e.target === colNode.id) ||
                           (e.source === colNode.id && e.target === rowNode.id)
@@ -1832,7 +1837,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                   onChange={(e) => setPathSource(e.target.value)}
                   className="w-full bg-stone-950 border border-stone-700 rounded p-2 text-stone-200 text-xs"
                 >
-                  {ENTITY_NODES.map((n) => (
+                  {entityNodes.map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.label} ({n.type})
                     </option>
@@ -1847,7 +1852,7 @@ export const NepseRelationship2DMatrix: React.FC<Props> = ({
                   onChange={(e) => setPathTarget(e.target.value)}
                   className="w-full bg-stone-950 border border-stone-700 rounded p-2 text-stone-200 text-xs"
                 >
-                  {ENTITY_NODES.map((n) => (
+                  {entityNodes.map((n) => (
                     <option key={n.id} value={n.id}>
                       {n.label} ({n.type})
                     </option>

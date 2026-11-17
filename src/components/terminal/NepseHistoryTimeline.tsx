@@ -1,47 +1,60 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { NepseIndexMilestone } from '../../data/nepseHistoryData';
+import { useNepseIndexHistory } from '../../services/marketDataService';
 import {
-  NEPSE_INDEX_HISTORY,
-  NEPSE_INDEX_SERIES_5Y,
-  NEPSE_INDEX_SERIES_33Y,
-  NepseIndexMilestone
-} from '../../data/nepseHistoryData';
-import {
-  AreaChart,
-  Area,
   XAxis,
   YAxis,
   Tooltip,
   ResponsiveContainer,
   Bar,
+  Area,
   ComposedChart
 } from 'recharts';
 import {
   History,
   TrendingUp,
-  TrendingDown,
   Award,
-  Layers,
   Calendar,
-  Sparkles,
-  ShieldCheck,
-  Building2,
-  CheckCircle2,
-  ExternalLink,
-  Info
+  RefreshCw
 } from 'lucide-react';
 
 export const NepseHistoryTimeline: React.FC = () => {
+  const { seriesAllTime, series5Y, milestones, isLoading } = useNepseIndexHistory();
   const [chartSpan, setChartSpan] = useState<'33Y' | '5Y'>('33Y');
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | NepseIndexMilestone['category']>('ALL');
-  const [selectedMilestone, setSelectedMilestone] = useState<NepseIndexMilestone>(
-    NEPSE_INDEX_HISTORY.find((m) => m.eventName.includes('All-Time High')) || NEPSE_INDEX_HISTORY[0]
+  const [selectedMilestone, setSelectedMilestone] = useState<NepseIndexMilestone | null>(null);
+
+  useEffect(() => {
+    if (!selectedMilestone && milestones.length > 0) {
+      setSelectedMilestone(
+        milestones.find((m) => m.eventName.includes('All-Time High')) || milestones[0]
+      );
+    }
+  }, [milestones, selectedMilestone]);
+
+  const filteredMilestones = useMemo(
+    () => milestones.filter((m) => selectedCategory === 'ALL' || m.category === selectedCategory),
+    [milestones, selectedCategory]
   );
 
-  const filteredMilestones = NEPSE_INDEX_HISTORY.filter(
-    (m) => selectedCategory === 'ALL' || m.category === selectedCategory
-  );
+  const chartSeries = chartSpan === '33Y' ? seriesAllTime : series5Y;
 
-  const chartSeries = chartSpan === '33Y' ? NEPSE_INDEX_SERIES_33Y : NEPSE_INDEX_SERIES_5Y;
+  const stats = useMemo(() => {
+    if (seriesAllTime.length === 0) {
+      return { peakIndex: 0, peakDate: '—', latestIndex: 0, latestDate: '—' };
+    }
+    let peak = seriesAllTime[0];
+    for (const pt of seriesAllTime) {
+      if (pt.index > peak.index) peak = pt;
+    }
+    const latest = seriesAllTime[seriesAllTime.length - 1];
+    return {
+      peakIndex: peak.index,
+      peakDate: peak.date,
+      latestIndex: latest.index,
+      latestDate: latest.date
+    };
+  }, [seriesAllTime]);
 
   return (
     <div className="w-full bg-[#0a0c10] border border-stone-800 rounded-xl p-4 shadow-2xl space-y-5 text-stone-200 font-sans">
@@ -51,82 +64,97 @@ export const NepseHistoryTimeline: React.FC = () => {
           <div className="flex items-center gap-2 mb-1 font-mono">
             <History className="w-4 h-4 text-sky-400" />
             <span className="text-xs font-bold text-sky-400 uppercase tracking-wider">
-              NEPSE 33-Year All-Time Benchmark History (1993 - 2026)
+              NEPSE Benchmark History (1993 – Present)
             </span>
           </div>
           <p className="text-xs text-stone-400">
-            Comprehensive historical index timeline from base floor inception at 100 points (1993/94) to the all-time peak of 3,198.60 and current market posture (Nov 6, 2026).
+            Verified NEPSE Composite Index timeline from base floor inception (100 points in 1993/94) through synchronized daily market archives.
           </p>
         </div>
 
         {/* Top Key Stats */}
-        <div className="flex items-center gap-4 text-xs font-mono">
+        <div className="flex items-center gap-3 flex-wrap text-xs font-mono">
           <div className="px-3 py-1.5 rounded bg-stone-900 border border-stone-800">
             <span className="text-stone-400 mr-2">Inception Base:</span>
-            <span className="text-white font-bold">100.0 (1993/94)</span>
+            <span className="text-white font-bold tabular-nums">100.0 (1993/94)</span>
           </div>
           <div className="px-3 py-1.5 rounded bg-stone-900 border border-stone-800">
-            <span className="text-stone-400 mr-2">All-Time High:</span>
-            <span className="text-emerald-400 font-bold">3,198.60 (Aug &apos;21)</span>
+            <span className="text-stone-400 mr-2">Series Peak:</span>
+            <span className="text-emerald-400 font-bold tabular-nums">
+              {stats.peakIndex > 0 ? `${stats.peakIndex.toLocaleString(undefined, { maximumFractionDigits: 2 })} (${stats.peakDate})` : '—'}
+            </span>
           </div>
           <div className="px-3 py-1.5 rounded bg-stone-900 border border-stone-800">
-            <span className="text-stone-400 mr-2">Current Index:</span>
-            <span className="text-sky-400 font-bold">2,748.25</span>
+            <span className="text-stone-400 mr-2">Latest Close:</span>
+            <span className="text-sky-400 font-bold tabular-nums">
+              {stats.latestIndex > 0 ? `${stats.latestIndex.toLocaleString(undefined, { maximumFractionDigits: 2 })} (${stats.latestDate})` : '—'}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* 33-Year & 5-Year Benchmark Area Chart */}
+      {/* Benchmark Area Chart */}
       <div className="p-4 bg-stone-950/90 border border-stone-800 rounded-lg space-y-2 font-mono">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800/80 text-xs">
           <span className="font-bold text-white flex items-center gap-2 font-sans">
             <TrendingUp className="w-4 h-4 text-sky-400" />
-            <span>NEPSE Index Benchmark &amp; Daily Turnover ({chartSpan === '33Y' ? '33-Year All-Time: 1993 - 2026' : '5-Year Cycle: 2021 - 2026'})</span>
+            <span>NEPSE Index Benchmark &amp; Daily Turnover ({chartSpan === '33Y' ? 'Multi-Decade All-Time' : 'Recent 5-Year Cycle'})</span>
           </span>
 
           <div className="flex items-center gap-1 p-0.5 bg-stone-900 rounded border border-stone-800">
             <button
               onClick={() => setChartSpan('33Y')}
-              className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all ${
+              className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all whitespace-nowrap shrink-0 ${
                 chartSpan === '33Y' ? 'bg-sky-500 text-black' : 'text-stone-400 hover:text-white'
               }`}
             >
-              33-Yr All-Time (1993-2026)
+              All-Time Series
             </button>
             <button
               onClick={() => setChartSpan('5Y')}
-              className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all ${
+              className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all whitespace-nowrap shrink-0 ${
                 chartSpan === '5Y' ? 'bg-sky-500 text-black' : 'text-stone-400 hover:text-white'
               }`}
             >
-              5-Yr Recent (2021-2026)
+              5-Yr Recent
             </button>
           </div>
         </div>
 
         <div className="w-full h-[280px]">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={chartSeries} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-              <defs>
-                <linearGradient id="indexGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#0284c7" stopOpacity={0.4} />
-                  <stop offset="95%" stopColor="#0284c7" stopOpacity={0.0} />
-                </linearGradient>
-              </defs>
-              <XAxis dataKey="date" stroke="#78716c" fontSize={11} fontFamily="monospace" />
-              <YAxis yAxisId="left" domain={[0, 3500]} stroke="#78716c" fontSize={11} fontFamily="monospace" />
-              <YAxis yAxisId="right" orientation="right" domain={[0, 30]} stroke="#10b981" fontSize={10} fontFamily="monospace" unit="A" />
-              <Tooltip
-                contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
-                formatter={(val: any, name: string) => [
-                  name === 'index' ? `${val} Points` : `रू ${val} Arba`,
-                  name === 'index' ? 'NEPSE Index' : 'Turnover'
-                ]}
-              />
-              <Area yAxisId="left" type="monotone" dataKey="index" stroke="#38bdf8" strokeWidth={2} fillOpacity={1} fill="url(#indexGradient)" />
-              <Bar yAxisId="right" dataKey="volumeArba" fill="#10b981" opacity={0.3} radius={[2, 2, 0, 0]} />
-            </ComposedChart>
-          </ResponsiveContainer>
+          {isLoading && chartSeries.length === 0 ? (
+            <div className="h-full flex items-center justify-center text-xs text-stone-400 gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-sky-400" />
+              <span>Loading NEPSE index history...</span>
+            </div>
+          ) : chartSeries.length === 0 ? (
+            <div className="h-full flex items-center justify-center text-xs text-stone-500">
+              No synchronized NEPSE index points available. Trigger Sync in the top bar.
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={chartSeries} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="indexGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#0284c7" stopOpacity={0.4} />
+                    <stop offset="95%" stopColor="#0284c7" stopOpacity={0.0} />
+                  </linearGradient>
+                </defs>
+                <XAxis dataKey="date" stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                <YAxis yAxisId="left" domain={['auto', 'auto']} stroke="#78716c" fontSize={11} fontFamily="monospace" />
+                <YAxis yAxisId="right" orientation="right" stroke="#10b981" fontSize={10} fontFamily="monospace" unit="A" />
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#0c0e12', borderColor: '#27272a', borderRadius: '8px', fontSize: '12px' }}
+                  formatter={(val: any, name: string) => [
+                    name === 'index' ? `${val} Points` : `रू ${val} Arba`,
+                    name === 'index' ? 'NEPSE Index' : 'Turnover'
+                  ]}
+                />
+                <Area yAxisId="left" type="monotone" dataKey="index" stroke="#38bdf8" strokeWidth={2} fillOpacity={1} fill="url(#indexGradient)" />
+                <Bar yAxisId="right" dataKey="volumeArba" fill="#10b981" opacity={0.3} radius={[2, 2, 0, 0]} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          )}
         </div>
       </div>
 
@@ -135,16 +163,15 @@ export const NepseHistoryTimeline: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs">
           <span className="font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
             <Calendar className="w-4 h-4 text-amber-400" />
-            <span>32-Year Structural &amp; Market Milestones</span>
+            <span>Structural &amp; Market Milestones</span>
           </span>
 
-          {/* Category Filter */}
           <div className="flex items-center gap-1 p-1 bg-stone-900 rounded border border-stone-800">
             {(['ALL', 'BULL_PEAK', 'BEAR_TROUGH', 'INFRASTRUCTURE', 'REGULATORY'] as const).map((cat) => (
               <button
                 key={cat}
                 onClick={() => setSelectedCategory(cat)}
-                className={`px-2.5 py-0.5 rounded text-[11px] font-bold uppercase transition-colors ${
+                className={`px-2.5 py-0.5 rounded text-[11px] font-bold uppercase transition-colors whitespace-nowrap shrink-0 ${
                   selectedCategory === cat ? 'bg-amber-500 text-black' : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
@@ -154,17 +181,16 @@ export const NepseHistoryTimeline: React.FC = () => {
           </div>
         </div>
 
-        {/* Milestone Cards Horizontal Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {filteredMilestones.map((m) => {
-            const isSelected = selectedMilestone.year === m.year;
+            const isSelected = selectedMilestone?.year === m.year && selectedMilestone?.eventName === m.eventName;
             return (
               <div
-                key={m.year}
+                key={`${m.year}-${m.eventName}`}
                 onClick={() => setSelectedMilestone(m)}
                 className={`p-3.5 rounded-lg border cursor-pointer transition-all space-y-2 font-mono ${
                   isSelected
-                    ? 'bg-amber-950/20 border-amber-500/60 shadow-lg scale-[1.01]'
+                    ? 'bg-amber-950/20 border-amber-500/60 shadow-lg'
                     : 'bg-stone-950/80 border-stone-800 hover:border-stone-700'
                 }`}
               >
@@ -189,7 +215,7 @@ export const NepseHistoryTimeline: React.FC = () => {
 
                 <div className="flex items-center justify-between text-xs pt-1 border-t border-stone-800/80">
                   <span className="text-stone-400">Index Level:</span>
-                  <span className="font-bold text-sky-400">{m.indexLevel} Points</span>
+                  <span className="font-bold text-sky-400 tabular-nums">{m.indexLevel} Points</span>
                 </div>
               </div>
             );
@@ -199,7 +225,7 @@ export const NepseHistoryTimeline: React.FC = () => {
 
       {/* Selected Milestone Dossier Inspector */}
       {selectedMilestone && (
-        <div className="p-4 bg-stone-950 border border-amber-500/40 rounded-lg space-y-2 font-sans animate-in fade-in">
+        <div className="p-4 bg-stone-950 border border-amber-500/40 rounded-lg space-y-2 font-sans">
           <div className="flex items-center justify-between pb-2 border-b border-stone-800 font-mono">
             <div className="flex items-center gap-2">
               <Award className="w-4 h-4 text-amber-400" />
@@ -211,11 +237,6 @@ export const NepseHistoryTimeline: React.FC = () => {
           </div>
 
           <p className="text-xs text-stone-300 leading-relaxed font-sans">{selectedMilestone.description}</p>
-
-          <div className="flex items-center justify-between text-xs font-mono pt-2 border-t border-stone-800/80 text-stone-400">
-            <span>Historical Milestone Classification: {selectedMilestone.category}</span>
-            <span className="text-emerald-400 font-bold">Benchmark Impact Verified</span>
-          </div>
         </div>
       )}
     </div>

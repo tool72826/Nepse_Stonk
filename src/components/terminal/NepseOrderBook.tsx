@@ -1,100 +1,104 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { NepseStock } from '../../data/nepseData';
-import { RefreshCw, Layers, ArrowUpRight, ArrowDownRight, Calculator, Zap, Play, Pause, CheckCircle2, AlertCircle } from 'lucide-react';
+import { useFloorsheetData } from '../../services/marketDataService';
+import { Layers, ArrowUpRight, ArrowDownRight, Calculator, Zap, CheckCircle2 } from 'lucide-react';
 
 interface Props {
   stock: NepseStock;
 }
 
-export interface OrderBookLevel {
-  orders: number;
+export interface ExecutionPriceLevel {
+  tradesCount: number;
   quantity: number;
+  amount: number;
   price: number;
 }
 
 export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
-  const [bids, setBids] = useState<OrderBookLevel[]>([]);
-  const [asks, setAsks] = useState<OrderBookLevel[]>([]);
-  const [lastTickType, setLastTickType] = useState<'BUY' | 'SELL' | null>('BUY');
-  const [isFlashing, setIsFlashing] = useState(false);
-  const [tickSpeedMs, setTickSpeedMs] = useState<number>(2800);
-  const [isTicksPaused, setIsTicksPaused] = useState<boolean>(false);
+  const { trades, date: sessionDate } = useFloorsheetData();
 
-  // Simulated Quick Order Ticket State
   const [orderSide, setOrderSide] = useState<'BUY' | 'SELL'>('BUY');
   const [orderPrice, setOrderPrice] = useState<number>(stock.ltp);
   const [orderQty, setOrderQty] = useState<number>(500);
   const [orderSuccessMsg, setOrderSuccessMsg] = useState<string | null>(null);
 
-  // Market Order Impact Calculator State
   const [impactQty, setImpactQty] = useState<number>(2500);
   const [showImpactModal, setShowImpactModal] = useState<boolean>(false);
 
-  // Generate dynamic Level-2 order book depth around stock.ltp
-  useEffect(() => {
-    const generateDepth = () => {
-      if (isTicksPaused) return;
-
-      const ltp = stock.ltp;
-      const step = ltp > 1000 ? 5 : ltp > 500 ? 1 : 0.5;
-
-      const newBids: OrderBookLevel[] = [
-        { orders: 8 + Math.floor(Math.random() * 12), quantity: 1200 + Math.floor(Math.random() * 3500), price: ltp - step },
-        { orders: 5 + Math.floor(Math.random() * 10), quantity: 1800 + Math.floor(Math.random() * 4200), price: ltp - step * 2 },
-        { orders: 12 + Math.floor(Math.random() * 15), quantity: 2500 + Math.floor(Math.random() * 5000), price: ltp - step * 3 },
-        { orders: 4 + Math.floor(Math.random() * 8), quantity: 900 + Math.floor(Math.random() * 2800), price: ltp - step * 4 },
-        { orders: 15 + Math.floor(Math.random() * 20), quantity: 3200 + Math.floor(Math.random() * 6000), price: ltp - step * 5 },
-      ];
-
-      const newAsks: OrderBookLevel[] = [
-        { orders: 6 + Math.floor(Math.random() * 10), quantity: 1100 + Math.floor(Math.random() * 3200), price: ltp + step },
-        { orders: 9 + Math.floor(Math.random() * 12), quantity: 1900 + Math.floor(Math.random() * 4100), price: ltp + step * 2 },
-        { orders: 11 + Math.floor(Math.random() * 14), quantity: 2200 + Math.floor(Math.random() * 4800), price: ltp + step * 3 },
-        { orders: 7 + Math.floor(Math.random() * 9), quantity: 1400 + Math.floor(Math.random() * 3100), price: ltp + step * 4 },
-        { orders: 18 + Math.floor(Math.random() * 22), quantity: 4100 + Math.floor(Math.random() * 7000), price: ltp + step * 5 },
-      ];
-
-      setBids(newBids);
-      setAsks(newAsks);
-      setLastTickType(Math.random() > 0.48 ? 'BUY' : 'SELL');
-      setIsFlashing(true);
-
-      const timer = setTimeout(() => setIsFlashing(false), 600);
-      return () => clearTimeout(timer);
-    };
-
-    generateDepth();
-    const interval = setInterval(generateDepth, tickSpeedMs);
-    return () => clearInterval(interval);
-  }, [stock.symbol, stock.ltp, tickSpeedMs, isTicksPaused]);
-
-  // Update order price default when stock changes
   useEffect(() => {
     setOrderPrice(stock.ltp);
   }, [stock.symbol, stock.ltp]);
 
-  const totalBidQty = bids.reduce((acc, b) => acc + b.quantity, 0);
-  const totalAskQty = asks.reduce((acc, a) => acc + a.quantity, 0);
-  const totalQty = totalBidQty + totalAskQty || 1;
-  const bidRatio = Math.round((totalBidQty / totalQty) * 100);
+  // Aggregate real floorsheet trades for this stock into execution price buckets
+  const { lowerPrints, upperPrints, totalMatchedBuyVol, totalMatchedSellVol, lastTradeDir, symTradesCount } =
+    useMemo(() => {
+      const symTrades = trades.filter((t) => t.symbol === stock.symbol);
+      const refPrice = stock.previousClose > 0 ? stock.previousClose : stock.ltp;
+
+      const byPrice = new Map<number, ExecutionPriceLevel>();
+      for (const t of symTrades) {
+        const p = Number(t.rate.toFixed(1));
+        const cur = byPrice.get(p) || { tradesCount: 0, quantity: 0, amount: 0, price: p };
+        cur.tradesCount += 1;
+        cur.quantity += t.quantity;
+        cur.amount += t.amount;
+        byPrice.set(p, cur);
+      }
+
+      const allLevels = Array.from(byPrice.values());
+      const buys = allLevels
+        .filter((l) => l.price <= stock.ltp)
+        .sort((a, b) => b.price - a.price)
+        .slice(0, 6);
+      const sells = allLevels
+        .filter((l) => l.price > stock.ltp)
+        .sort((a, b) => a.price - b.price)
+        .slice(0, 6);
+
+      // If all session prints occurred at <= LTP or > LTP, still show balanced split around VWAP
+      const lower = buys.length > 0 ? buys : allLevels.sort((a, b) => b.quantity - a.quantity).slice(0, 5);
+      const upper = sells.length > 0 ? sells : allLevels.filter((l) => l.price >= refPrice).sort((a, b) => a.price - b.price).slice(0, 5);
+
+      const buyVol = lower.reduce((acc, l) => acc + l.quantity, 0);
+      const sellVol = upper.reduce((acc, l) => acc + l.quantity, 0);
+      const latest = symTrades[0];
+      const dir: 'BUY' | 'SELL' | null = latest
+        ? latest.rate >= refPrice
+          ? 'BUY'
+          : 'SELL'
+        : stock.change >= 0
+        ? 'BUY'
+        : 'SELL';
+
+      return {
+        lowerPrints: lower,
+        upperPrints: upper,
+        totalMatchedBuyVol: buyVol,
+        totalMatchedSellVol: sellVol,
+        lastTradeDir: dir,
+        symTradesCount: symTrades.length
+      };
+    }, [trades, stock.symbol, stock.ltp, stock.previousClose, stock.change]);
+
+  const totalQty = totalMatchedBuyVol + totalMatchedSellVol || 1;
+  const bidRatio = Math.round((totalMatchedBuyVol / totalQty) * 100);
   const askRatio = 100 - bidRatio;
 
-  const bestBid = bids[0]?.price || stock.ltp - 0.5;
-  const bestAsk = asks[0]?.price || stock.ltp + 0.5;
-  const spread = Math.max(0, bestAsk - bestBid);
-  const spreadPercent = ((spread / stock.ltp) * 100).toFixed(2);
+  const bestLower = lowerPrints[0]?.price || stock.low || stock.ltp;
+  const bestUpper = upperPrints[0]?.price || stock.high || stock.ltp;
+  const rangeSpread = Math.max(0, bestUpper - bestLower);
+  const spreadPercent = stock.ltp > 0 ? ((rangeSpread / stock.ltp) * 100).toFixed(2) : '0.00';
 
-  const maxBidQty = Math.max(...bids.map((b) => b.quantity), 1);
-  const maxAskQty = Math.max(...asks.map((a) => a.quantity), 1);
+  const maxBidQty = Math.max(...lowerPrints.map((b) => b.quantity), 1);
+  const maxAskQty = Math.max(...upperPrints.map((a) => a.quantity), 1);
 
-  // Calculate market impact of buying impactQty shares
   const computeMarketImpact = (targetQty: number, side: 'BUY' | 'SELL') => {
-    const depthLevels = side === 'BUY' ? asks : bids;
+    const levels = side === 'BUY' ? (upperPrints.length ? upperPrints : lowerPrints) : (lowerPrints.length ? lowerPrints : upperPrints);
     let remaining = targetQty;
     let totalCost = 0;
     let levelsConsumed = 0;
 
-    for (const level of depthLevels) {
+    for (const level of levels) {
       levelsConsumed++;
       const taken = Math.min(remaining, level.quantity);
       totalCost += taken * level.price;
@@ -103,9 +107,9 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
     }
 
     const filledQty = targetQty - Math.max(0, remaining);
-    const avgPrice = filledQty > 0 ? totalCost / filledQty : side === 'BUY' ? bestAsk : bestBid;
-    const basePrice = side === 'BUY' ? bestAsk : bestBid;
-    const slippagePct = Math.max(0, ((avgPrice - basePrice) / basePrice) * 100);
+    const avgPrice = filledQty > 0 ? totalCost / filledQty : stock.ltp;
+    const basePrice = stock.ltp || avgPrice || 1;
+    const slippagePct = Math.abs(((avgPrice - basePrice) / basePrice) * 100);
 
     return {
       filledQty,
@@ -113,76 +117,50 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
       avgPrice,
       totalCostLakhs: (totalCost / 100000).toFixed(2),
       slippagePct: slippagePct.toFixed(2),
-      levelsConsumed
+      levelsConsumed,
+      totalLevels: Math.max(1, levels.length)
     };
   };
 
   const impactResult = computeMarketImpact(impactQty, orderSide);
 
-  const handlePlaceSimulatedOrder = () => {
-    if (orderSide === 'BUY') {
-      // Add order to top bid or match ask
-      setBids((prev) => [
-        { orders: 1, quantity: orderQty, price: orderPrice },
-        ...prev.slice(0, 4)
-      ]);
-    } else {
-      setAsks((prev) => [
-        { orders: 1, quantity: orderQty, price: orderPrice },
-        ...prev.slice(0, 4)
-      ]);
-    }
-
-    setOrderSuccessMsg(`⚡ Simulated ${orderSide} Order for ${orderQty} sh of ${stock.symbol} @ रू ${orderPrice} placed!`);
+  const handleStageLocalPreview = () => {
+    setOrderSuccessMsg(
+      `Staged local limit preview: ${orderSide} ${orderQty.toLocaleString()} sh of ${stock.symbol} @ रू ${orderPrice.toFixed(1)}`
+    );
     setTimeout(() => setOrderSuccessMsg(null), 3500);
   };
 
   return (
     <div className="w-full bg-stone-950/90 border border-stone-800 rounded-lg p-3.5 space-y-3 font-mono shadow-lg text-stone-200">
-      {/* Header & Speed Controls */}
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between pb-2 border-b border-stone-800 gap-2">
         <div className="flex items-center gap-2">
           <Layers className="w-4 h-4 text-sky-400" />
           <span className="font-bold text-white text-xs uppercase tracking-wider font-sans">
-            Level-2 Depth of Market ({stock.symbol})
+            Floorsheet Execution Price Ladder ({stock.symbol})
           </span>
         </div>
 
-        {/* Speed Controls */}
-        <div className="flex items-center gap-2 text-[10px]">
-          <span className="text-stone-400">Spread:</span>
+        <div className="flex items-center gap-2 text-[10px] tabular-nums">
+          <span className="text-stone-400">Range Spread:</span>
           <span className="text-stone-200 font-bold">
-            रू {spread.toFixed(1)} ({spreadPercent}%)
+            रू {rangeSpread.toFixed(1)} ({spreadPercent}%)
           </span>
-
-          <div className="flex items-center gap-1 bg-stone-900 p-0.5 rounded border border-stone-800 ml-1">
-            <button
-              onClick={() => setIsTicksPaused(!isTicksPaused)}
-              className="p-1 text-stone-400 hover:text-white"
-              title={isTicksPaused ? 'Resume Book Ticks' : 'Pause Book Ticks'}
-            >
-              {isTicksPaused ? <Play className="w-3 h-3 text-emerald-400" /> : <Pause className="w-3 h-3 text-amber-400" />}
-            </button>
-            <button
-              onClick={() => setTickSpeedMs(tickSpeedMs === 2800 ? 1000 : tickSpeedMs === 1000 ? 5000 : 2800)}
-              className="px-1.5 py-0.5 font-bold text-sky-400 hover:text-white rounded"
-            >
-              {tickSpeedMs === 1000 ? '1s' : tickSpeedMs === 2800 ? '2.8s' : '5s'}
-            </button>
-          </div>
-
-          <RefreshCw className={`w-3 h-3 text-sky-400 ${isFlashing ? 'animate-spin' : ''}`} />
+          <span className="px-1.5 py-0.5 rounded bg-stone-900 border border-stone-800 text-sky-300">
+            {symTradesCount} prints {sessionDate ? `(${sessionDate})` : ''}
+          </span>
         </div>
       </div>
 
-      {/* Bid vs Ask Cumulative Pressure Bar */}
+      {/* Matched Lower vs Upper Volume Pressure Bar */}
       <div className="space-y-1">
         <div className="flex items-center justify-between text-[10px] text-stone-400 font-sans">
-          <span className="text-emerald-400 font-bold flex items-center gap-1">
-            <ArrowUpRight className="w-3 h-3" /> Buyers {bidRatio}% ({totalBidQty.toLocaleString()} shares)
+          <span className="text-emerald-400 font-bold flex items-center gap-1 tabular-nums">
+            <ArrowUpRight className="w-3 h-3" /> ≤ LTP Vol {bidRatio}% ({totalMatchedBuyVol.toLocaleString()} sh)
           </span>
-          <span className="text-rose-400 font-bold flex items-center gap-1">
-            Sellers {askRatio}% ({totalAskQty.toLocaleString()} shares) <ArrowDownRight className="w-3 h-3" />
+          <span className="text-rose-400 font-bold flex items-center gap-1 tabular-nums">
+            &gt; LTP Vol {askRatio}% ({totalMatchedSellVol.toLocaleString()} sh) <ArrowDownRight className="w-3 h-3" />
           </span>
         </div>
         <div className="w-full h-2 bg-stone-900 rounded-full flex overflow-hidden border border-stone-800">
@@ -191,83 +169,93 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
         </div>
       </div>
 
-      {/* Dual Column Depth Table (Click level to fill order ticket) */}
-      <div className="grid grid-cols-2 gap-2 text-xs">
-        {/* BUY BIDS (LEFT) */}
-        <div className="border border-emerald-950/60 bg-emerald-950/10 rounded p-2 space-y-1">
-          <div className="flex items-center justify-between text-[10px] text-emerald-400/80 uppercase font-bold border-b border-emerald-900/40 pb-1">
-            <span>Orders</span>
-            <span>Qty</span>
-            <span>Bid Price</span>
-          </div>
-          <div className="space-y-1">
-            {bids.map((b, i) => {
-              const widthPct = Math.min(100, Math.round((b.quantity / maxBidQty) * 100));
-              return (
-                <div
-                  key={i}
-                  onClick={() => {
-                    setOrderSide('SELL');
-                    setOrderPrice(b.price);
-                    setOrderQty(b.quantity);
-                  }}
-                  className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-emerald-500/20 transition-colors"
-                  title="Click to Sell into this Bid"
-                >
+      {/* Dual Column Execution Price Ladder */}
+      {symTradesCount === 0 ? (
+        <div className="p-4 rounded border border-stone-800 bg-stone-900/40 text-center text-xs text-stone-400 font-sans">
+          No individual floorsheet prints recorded for {stock.symbol} in the current session sample. Intraday OHLC range: Low रू {stock.low.toFixed(1)} – High रू {stock.high.toFixed(1)} (Vol: {stock.volume.toLocaleString()}).
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          {/* LOWER / DEMAND PRINTS */}
+          <div className="border border-emerald-950/60 bg-emerald-950/10 rounded p-2 space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-emerald-400/80 uppercase font-bold border-b border-emerald-900/40 pb-1">
+              <span>Prints</span>
+              <span>Qty</span>
+              <span>Exec Price</span>
+            </div>
+            <div className="space-y-1">
+              {lowerPrints.map((b) => {
+                const widthPct = Math.min(100, Math.round((b.quantity / maxBidQty) * 100));
+                return (
                   <div
-                    className="absolute right-0 top-0 bottom-0 bg-emerald-500/15 transition-all duration-300 pointer-events-none"
-                    style={{ width: `${widthPct}%` }}
-                  />
-                  <span className="text-stone-400 text-[10px] z-10">{b.orders}</span>
-                  <span className="text-stone-200 z-10">{b.quantity.toLocaleString()}</span>
-                  <span className="font-bold text-emerald-400 z-10">रू {b.price.toFixed(1)}</span>
-                </div>
-              );
-            })}
+                    key={b.price}
+                    onClick={() => {
+                      setOrderSide('SELL');
+                      setOrderPrice(b.price);
+                      setOrderQty(b.quantity);
+                    }}
+                    className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-emerald-500/20 transition-colors tabular-nums"
+                    title="Click to populate ticket at this traded price"
+                  >
+                    <div
+                      className="absolute right-0 top-0 bottom-0 bg-emerald-500/15 transition-all duration-300 pointer-events-none"
+                      style={{ width: `${widthPct}%` }}
+                    />
+                    <span className="text-stone-400 text-[10px] z-10">{b.tradesCount}</span>
+                    <span className="text-stone-200 z-10">{b.quantity.toLocaleString()}</span>
+                    <span className="font-bold text-emerald-400 z-10">रू {b.price.toFixed(1)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* UPPER / SUPPLY PRINTS */}
+          <div className="border border-rose-950/60 bg-rose-950/10 rounded p-2 space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-rose-400/80 uppercase font-bold border-b border-rose-900/40 pb-1">
+              <span>Exec Price</span>
+              <span>Qty</span>
+              <span>Prints</span>
+            </div>
+            <div className="space-y-1">
+              {upperPrints.length === 0 ? (
+                <div className="py-3 text-center text-[11px] text-stone-500">All trades printed ≤ LTP</div>
+              ) : (
+                upperPrints.map((a) => {
+                  const widthPct = Math.min(100, Math.round((a.quantity / maxAskQty) * 100));
+                  return (
+                    <div
+                      key={a.price}
+                      onClick={() => {
+                        setOrderSide('BUY');
+                        setOrderPrice(a.price);
+                        setOrderQty(a.quantity);
+                      }}
+                      className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-rose-500/20 transition-colors tabular-nums"
+                      title="Click to populate ticket at this traded price"
+                    >
+                      <div
+                        className="absolute left-0 top-0 bottom-0 bg-rose-500/15 transition-all duration-300 pointer-events-none"
+                        style={{ width: `${widthPct}%` }}
+                      />
+                      <span className="font-bold text-rose-400 z-10">रू {a.price.toFixed(1)}</span>
+                      <span className="text-stone-200 z-10">{a.quantity.toLocaleString()}</span>
+                      <span className="text-stone-400 text-[10px] z-10">{a.tradesCount}</span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
+      )}
 
-        {/* SELL ASKS (RIGHT) */}
-        <div className="border border-rose-950/60 bg-rose-950/10 rounded p-2 space-y-1">
-          <div className="flex items-center justify-between text-[10px] text-rose-400/80 uppercase font-bold border-b border-rose-900/40 pb-1">
-            <span>Ask Price</span>
-            <span>Qty</span>
-            <span>Orders</span>
-          </div>
-          <div className="space-y-1">
-            {asks.map((a, i) => {
-              const widthPct = Math.min(100, Math.round((a.quantity / maxAskQty) * 100));
-              return (
-                <div
-                  key={i}
-                  onClick={() => {
-                    setOrderSide('BUY');
-                    setOrderPrice(a.price);
-                    setOrderQty(a.quantity);
-                  }}
-                  className="relative flex items-center justify-between py-0.5 px-1 text-[11px] rounded overflow-hidden cursor-pointer hover:bg-rose-500/20 transition-colors"
-                  title="Click to Buy from this Ask"
-                >
-                  <div
-                    className="absolute left-0 top-0 bottom-0 bg-rose-500/15 transition-all duration-300 pointer-events-none"
-                    style={{ width: `${widthPct}%` }}
-                  />
-                  <span className="font-bold text-rose-400 z-10">रू {a.price.toFixed(1)}</span>
-                  <span className="text-stone-200 z-10">{a.quantity.toLocaleString()}</span>
-                  <span className="text-stone-400 text-[10px] z-10">{a.orders}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Action Buttons & Order Ticket Simulator */}
+      {/* Quick Order Preview & Impact Calculator */}
       <div className="p-2.5 bg-stone-900/80 border border-stone-800 rounded-md space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1 font-bold text-white text-[11px] uppercase">
             <Zap className="w-3.5 h-3.5 text-amber-400" />
-            <span>Interactive Quick Execution Ticket</span>
+            <span>Quick Ticket &amp; Liquidity Check</span>
           </div>
           <button
             onClick={() => setShowImpactModal(!showImpactModal)}
@@ -279,7 +267,7 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
         </div>
 
         {orderSuccessMsg && (
-          <div className="p-1.5 rounded bg-emerald-950/60 border border-emerald-800/80 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5 animate-in fade-in">
+          <div className="p-1.5 rounded bg-emerald-950/60 border border-emerald-800/80 text-emerald-300 text-[11px] font-bold flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
             <span>{orderSuccessMsg}</span>
           </div>
@@ -305,45 +293,41 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
             </button>
           </div>
 
-          <div>
-            <input
-              type="number"
-              placeholder="Price (NPR)"
-              value={orderPrice}
-              onChange={(e) => setOrderPrice(Number(e.target.value))}
-              className="w-full bg-stone-950 border border-stone-800 rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-sky-500 font-mono"
-            />
-          </div>
+          <input
+            type="number"
+            placeholder="Price (NPR)"
+            value={orderPrice}
+            onChange={(e) => setOrderPrice(Number(e.target.value))}
+            className="w-full bg-stone-950 border border-stone-800 rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-sky-500 font-mono"
+          />
 
-          <div>
-            <input
-              type="number"
-              placeholder="Quantity"
-              value={orderQty}
-              onChange={(e) => setOrderQty(Number(e.target.value))}
-              className="w-full bg-stone-950 border border-stone-800 rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-sky-500 font-mono"
-            />
-          </div>
+          <input
+            type="number"
+            placeholder="Quantity"
+            value={orderQty}
+            onChange={(e) => setOrderQty(Number(e.target.value))}
+            className="w-full bg-stone-950 border border-stone-800 rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-sky-500 font-mono"
+          />
 
           <button
-            onClick={handlePlaceSimulatedOrder}
+            onClick={handleStageLocalPreview}
             className={`py-1 rounded font-bold text-xs font-sans transition-colors ${
               orderSide === 'BUY'
                 ? 'bg-emerald-500 hover:bg-emerald-400 text-black'
                 : 'bg-rose-500 hover:bg-rose-400 text-white'
             }`}
           >
-            Submit {orderSide}
+            Stage {orderSide}
           </button>
         </div>
       </div>
 
-      {/* Market Impact Calculator Modal / Section */}
+      {/* Market Impact Calculator */}
       {showImpactModal && (
-        <div className="p-3 bg-stone-900/90 border border-sky-800/60 rounded-md space-y-2 text-xs font-sans animate-in fade-in">
+        <div className="p-3 bg-stone-900/90 border border-sky-800/60 rounded-md space-y-2 text-xs font-sans">
           <div className="flex items-center justify-between pb-1 border-b border-stone-800 font-mono text-[11px]">
             <span className="font-bold text-sky-400 flex items-center gap-1">
-              <Calculator className="w-3.5 h-3.5" /> Market Liquidity Impact Calculator
+              <Calculator className="w-3.5 h-3.5" /> Traded Liquidity Impact Estimator
             </span>
             <button onClick={() => setShowImpactModal(false)} className="text-stone-400 hover:text-white">
               ✕
@@ -361,22 +345,24 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
             <span className="text-stone-400">shares of {stock.symbol}</span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs pt-1 tabular-nums">
             <div className="p-2 bg-stone-950 rounded border border-stone-800">
-              <span className="text-[10px] text-stone-400">Estimated Avg Price</span>
+              <span className="text-[10px] text-stone-400">VWAP Est. Price</span>
               <div className="font-bold text-white text-xs mt-0.5">रू {impactResult.avgPrice.toFixed(1)}</div>
             </div>
             <div className="p-2 bg-stone-950 rounded border border-stone-800">
-              <span className="text-[10px] text-stone-400">Est. Outlay</span>
+              <span className="text-[10px] text-stone-400">Filled Outlay</span>
               <div className="font-bold text-emerald-400 text-xs mt-0.5">रू {impactResult.totalCostLakhs} Lakhs</div>
             </div>
             <div className="p-2 bg-stone-950 rounded border border-stone-800">
-              <span className="text-[10px] text-stone-400">Market Slippage</span>
-              <div className="font-bold text-amber-400 text-xs mt-0.5">+{impactResult.slippagePct}%</div>
+              <span className="text-[10px] text-stone-400">vs LTP Slippage</span>
+              <div className="font-bold text-amber-400 text-xs mt-0.5">±{impactResult.slippagePct}%</div>
             </div>
             <div className="p-2 bg-stone-950 rounded border border-stone-800">
-              <span className="text-[10px] text-stone-400">Depth Levels</span>
-              <div className="font-bold text-sky-400 text-xs mt-0.5">{impactResult.levelsConsumed} / 5 Levels</div>
+              <span className="text-[10px] text-stone-400">Matched Buckets</span>
+              <div className="font-bold text-sky-400 text-xs mt-0.5">
+                {impactResult.levelsConsumed} / {impactResult.totalLevels} Levels
+              </div>
             </div>
           </div>
         </div>
@@ -384,15 +370,14 @@ export const NepseOrderBook: React.FC<Props> = ({ stock }) => {
 
       {/* Footer Status */}
       <div className="flex items-center justify-between text-[10px] text-stone-400 pt-1 border-t border-stone-800/80">
-        <span>Order Book Depth: Level-2 (5 Levels)</span>
+        <span>Derived strictly from verified session floorsheet executions</span>
         <span className="flex items-center gap-1 font-mono">
-          Last Match:{' '}
-          <span className={lastTickType === 'BUY' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-            {lastTickType === 'BUY' ? '↑ BUY MATCH' : '↓ SELL MATCH'}
+          Session Bias:{' '}
+          <span className={lastTradeDir === 'BUY' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+            {lastTradeDir === 'BUY' ? '↑ AT/ABOVE PREV CLOSE' : '↓ BELOW PREV CLOSE'}
           </span>
         </span>
       </div>
     </div>
   );
 };
-

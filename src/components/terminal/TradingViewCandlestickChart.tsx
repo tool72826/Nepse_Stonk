@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import {
   createChart,
   IChartApi,
-  ISeriesApi,
   ColorType,
   CandlestickData,
   LineData,
@@ -14,19 +13,17 @@ import {
   AreaSeries
 } from 'lightweight-charts';
 import { NepseStock } from '../../data/nepseData';
+import { useStockDetail, useFloorsheetData } from '../../services/marketDataService';
 import {
   Maximize2,
   Minimize2,
-  TrendingUp,
   Sliders,
   RefreshCw,
-  Activity,
-  Layers,
   Zap,
-  BarChart2,
-  Eye,
-  Check
+  Check,
+  X
 } from 'lucide-react';
+import { useEscapeToClose, useClickOutside } from '../../hooks/useOverlayDismiss';
 
 export type TimeFrame = '1M' | '5M' | '15M' | '1H' | '4H' | '1D' | '1W' | '1M_MONTH';
 export type ChartStyle = 'Candlestick' | 'HeikinAshi' | 'Line' | 'Area';
@@ -49,8 +46,77 @@ interface Props {
   onTimeFrameChange?: (tf: TimeFrame) => void;
 }
 
-// Multi-timeframe OHLCV generator function for authentic NEPSE stock charts
-export function generateCandlestickData(stock: NepseStock, timeframe: TimeFrame): {
+interface RawCandle {
+  time: Time;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+function aggregateByBucket(
+  daily: Array<{ date: string; open: number; high: number; low: number; close: number; volume: number }>,
+  mode: 'DAILY' | 'WEEKLY' | 'MONTHLY'
+): RawCandle[] {
+  if (!daily || daily.length === 0) return [];
+  if (mode === 'DAILY') {
+    const seen = new Set<string>();
+    const out: RawCandle[] = [];
+    for (const pt of daily) {
+      if (!pt.date || seen.has(pt.date)) continue;
+      seen.add(pt.date);
+      out.push({
+        time: pt.date as Time,
+        open: pt.open || pt.close,
+        high: pt.high || pt.close,
+        low: pt.low || pt.close,
+        close: pt.close,
+        volume: pt.volume || 0
+      });
+    }
+    return out;
+  }
+
+  const buckets = new Map<string, RawCandle>();
+  for (const pt of daily) {
+    if (!pt.date) continue;
+    let key = pt.date.slice(0, 7);
+    if (mode === 'WEEKLY') {
+      const d = new Date(`${pt.date}T00:00:00Z`);
+      if (!isNaN(d.getTime())) {
+        const day = d.getUTCDay();
+        const monday = new Date(d);
+        monday.setUTCDate(d.getUTCDate() - ((day + 6) % 7));
+        key = monday.toISOString().slice(0, 10);
+      }
+    } else {
+      key = `${pt.date.slice(0, 7)}-01`;
+    }
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        time: key as Time,
+        open: pt.open || pt.close,
+        high: pt.high || pt.close,
+        low: pt.low || pt.close,
+        close: pt.close,
+        volume: pt.volume || 0
+      });
+    } else {
+      existing.high = Math.max(existing.high, pt.high || pt.close);
+      existing.low = Math.min(existing.low, pt.low || pt.close);
+      existing.close = pt.close;
+      existing.volume += pt.volume || 0;
+    }
+  }
+  return Array.from(buckets.values());
+}
+
+function buildRealSeries(
+  rawCandlesInput: RawCandle[],
+  stock: NepseStock
+): {
   candles: CandlestickData<Time>[];
   volumes: HistogramData<Time>[];
   sma20Data: LineData<Time>[];
@@ -64,63 +130,20 @@ export function generateCandlestickData(stock: NepseStock, timeframe: TimeFrame)
   macdSignalData: LineData<Time>[];
   instFlowData: HistogramData<Time>[];
 } {
-  const count = timeframe === '1M' || timeframe === '5M' ? 120 : timeframe === '15M' || timeframe === '1H' ? 180 : 250;
-  
-  let currentPrice = stock.previousClose || stock.ltp * 0.98;
-  const volatility = stock.ltp * 0.012;
-  const now = new Date();
-  
-  const rawCandles: { time: Time; open: number; high: number; low: number; close: number; volume: number }[] = [];
-  
-  // Deterministic seed based on symbol
-  let seed = 0;
-  for (let i = 0; i < stock.symbol.length; i++) {
-    seed = (seed << 5) - seed + stock.symbol.charCodeAt(i);
-  }
+  const rawCandles = rawCandlesInput.length > 0
+    ? rawCandlesInput
+    : stock.ltp > 0
+    ? [{
+        time: new Date().toISOString().slice(0, 10) as Time,
+        open: stock.open || stock.previousClose || stock.ltp,
+        high: stock.high || stock.ltp,
+        low: stock.low || stock.ltp,
+        close: stock.ltp,
+        volume: stock.volume || 0
+      }]
+    : [];
 
-  const pseudoRand = () => {
-    seed = (seed * 9301 + 49297) % 233280;
-    return seed / 233280;
-  };
-
-  for (let i = count; i >= 0; i--) {
-    const timeOffset = i * (
-      timeframe === '1M' ? 60 :
-      timeframe === '5M' ? 300 :
-      timeframe === '15M' ? 900 :
-      timeframe === '1H' ? 3600 :
-      timeframe === '4H' ? 14400 :
-      timeframe === '1D' ? 86400 :
-      timeframe === '1W' ? 604800 : 2592000
-    );
-
-    const pointDate = new Date(now.getTime() - timeOffset * 1000);
-    // Format YYYY-MM-DD for daily/weekly/monthly, UNIX timestamp for intraday
-    const timeStr: Time = (timeframe === '1D' || timeframe === '1W' || timeframe === '1M_MONTH')
-      ? (pointDate.toISOString().slice(0, 10) as Time)
-      : (Math.floor(pointDate.getTime() / 1000) as Time);
-
-    const delta = (pseudoRand() - 0.485) * volatility * (i === 0 ? 0.5 : 1);
-    const open = Number(currentPrice.toFixed(1));
-    const close = Number(Math.max(stock.low52w * 0.8, open + delta).toFixed(1));
-    const high = Number(Math.max(open, close, Math.max(open, close) + pseudoRand() * volatility * 0.8).toFixed(1));
-    const low = Number(Math.min(open, close, Math.min(open, close) - pseudoRand() * volatility * 0.8).toFixed(1));
-    const volume = Math.round(5000 + pseudoRand() * 45000);
-
-    currentPrice = close;
-
-    rawCandles.push({ time: timeStr, open, high, low, close, volume });
-  }
-
-  // Ensure last candle matches stock LTP exactly
-  if (rawCandles.length > 0) {
-    const last = rawCandles[rawCandles.length - 1];
-    last.close = stock.ltp;
-    last.high = Math.max(last.high, stock.ltp);
-    last.low = Math.min(last.low, stock.ltp);
-  }
-
-  const candles: CandlestickData<Time>[] = rawCandles.map(c => ({
+  const candles: CandlestickData<Time>[] = rawCandles.map((c) => ({
     time: c.time,
     open: c.open,
     high: c.high,
@@ -128,13 +151,12 @@ export function generateCandlestickData(stock: NepseStock, timeframe: TimeFrame)
     close: c.close
   }));
 
-  const volumes: HistogramData<Time>[] = rawCandles.map(c => ({
+  const volumes: HistogramData<Time>[] = rawCandles.map((c) => ({
     time: c.time,
     value: c.volume,
-    color: c.close >= c.open ? 'rgba(34, 197, 94, 0.4)' : 'rgba(239, 68, 68, 0.4)'
+    color: c.close >= c.open ? 'rgba(34, 197, 94, 0.45)' : 'rgba(239, 68, 68, 0.45)'
   }));
 
-  // SMA 20 & SMA 50 calculation
   const sma20Data: LineData<Time>[] = [];
   const sma50Data: LineData<Time>[] = [];
   const ema20Data: LineData<Time>[] = [];
@@ -146,36 +168,49 @@ export function generateCandlestickData(stock: NepseStock, timeframe: TimeFrame)
   const macdSignalData: LineData<Time>[] = [];
   const instFlowData: HistogramData<Time>[] = [];
 
-  let ema20Prev = rawCandles[0]?.close || 100;
+  let ema20Prev = rawCandles[0]?.close || stock.ltp || 0;
+  let ema12Prev = rawCandles[0]?.close || stock.ltp || 0;
+  let ema26Prev = rawCandles[0]?.close || stock.ltp || 0;
+  let signalPrev = 0;
 
   for (let i = 0; i < rawCandles.length; i++) {
     const c = rawCandles[i];
 
-    // SMA 20
     if (i >= 19) {
       const slice20 = rawCandles.slice(i - 19, i + 1);
       const avg20 = slice20.reduce((acc, curr) => acc + curr.close, 0) / 20;
-      sma20Data.push({ time: c.time, value: Number(avg20.toFixed(1)) });
+      sma20Data.push({ time: c.time, value: Number(avg20.toFixed(2)) });
 
-      // Bollinger Bands (Standard Deviation 2)
       const variance = slice20.reduce((acc, curr) => acc + Math.pow(curr.close - avg20, 2), 0) / 20;
       const stdDev = Math.sqrt(variance);
-      bollingerUpper.push({ time: c.time, value: Number((avg20 + stdDev * 2).toFixed(1)) });
-      bollingerLower.push({ time: c.time, value: Number((avg20 - stdDev * 2).toFixed(1)) });
+      bollingerUpper.push({ time: c.time, value: Number((avg20 + stdDev * 2).toFixed(2)) });
+      bollingerLower.push({ time: c.time, value: Number((avg20 - stdDev * 2).toFixed(2)) });
     }
 
-    // SMA 50
     if (i >= 49) {
       const avg50 = rawCandles.slice(i - 49, i + 1).reduce((acc, curr) => acc + curr.close, 0) / 50;
-      sma50Data.push({ time: c.time, value: Number(avg50.toFixed(1)) });
+      sma50Data.push({ time: c.time, value: Number(avg50.toFixed(2)) });
     }
 
-    // EMA 20
-    const k = 2 / (20 + 1);
-    ema20Prev = c.close * k + ema20Prev * (1 - k);
-    ema20Data.push({ time: c.time, value: Number(ema20Prev.toFixed(1)) });
+    const k20 = 2 / 21;
+    ema20Prev = c.close * k20 + ema20Prev * (1 - k20);
+    ema20Data.push({ time: c.time, value: Number(ema20Prev.toFixed(2)) });
 
-    // RSI 14
+    ema12Prev = c.close * (2 / 13) + ema12Prev * (1 - 2 / 13);
+    ema26Prev = c.close * (2 / 27) + ema26Prev * (1 - 2 / 27);
+    const macdVal = ema12Prev - ema26Prev;
+    signalPrev = macdVal * (2 / 10) + signalPrev * (1 - 2 / 10);
+    if (i >= 25) {
+      const hist = macdVal - signalPrev;
+      macdLineData.push({ time: c.time, value: Number(macdVal.toFixed(2)) });
+      macdSignalData.push({ time: c.time, value: Number(signalPrev.toFixed(2)) });
+      macdData.push({
+        time: c.time,
+        value: Number(hist.toFixed(2)),
+        color: hist >= 0 ? 'rgba(34, 197, 94, 0.7)' : 'rgba(239, 68, 68, 0.7)'
+      });
+    }
+
     if (i >= 14) {
       let gains = 0;
       let losses = 0;
@@ -187,31 +222,17 @@ export function generateCandlestickData(stock: NepseStock, timeframe: TimeFrame)
       const avgGain = gains / 14;
       const avgLoss = losses / 14;
       const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
-      const rsi = 100 - (100 / (1 + rs));
+      const rsi = 100 - 100 / (1 + rs);
       rsiData.push({ time: c.time, value: Number(rsi.toFixed(1)) });
     }
 
-    // MACD (12, 26, 9)
-    if (i >= 26) {
-      const macdVal = (c.close * 0.15) - (c.close * 0.075) + (pseudoRand() * 2 - 1);
-      const signalVal = macdVal * 0.8;
-      const hist = macdVal - signalVal;
-      macdLineData.push({ time: c.time, value: Number(macdVal.toFixed(2)) });
-      macdSignalData.push({ time: c.time, value: Number(signalVal.toFixed(2)) });
-      macdData.push({
-        time: c.time,
-        value: Number(hist.toFixed(2)),
-        color: hist >= 0 ? 'rgba(34, 197, 94, 0.7)' : 'rgba(239, 68, 68, 0.7)'
-      });
-    }
-
-    // Institutional Flow Intensity
-    const isUp = c.close >= c.open;
-    const instNetLakhs = (isUp ? 1 : -1) * (10 + Math.round(pseudoRand() * 45));
+    // Real session money-flow proxy from close vs open weighted by actual share volume
+    const delta = c.close - c.open;
+    const flowLakhs = Number((((delta / (c.open || 1)) * c.volume * c.close) / 100000).toFixed(2));
     instFlowData.push({
       time: c.time,
-      value: instNetLakhs,
-      color: instNetLakhs >= 0 ? '#10b981' : '#f43f5e'
+      value: flowLakhs,
+      color: flowLakhs >= 0 ? '#10b981' : '#f43f5e'
     });
   }
 
@@ -239,11 +260,19 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
 }) => {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const indicatorsMenuRef = useRef<HTMLDivElement>(null);
 
   const [timeframe, setTimeframe] = useState<TimeFrame>(initialTimeFrame);
   const [chartStyle, setChartStyle] = useState<ChartStyle>('Candlestick');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState<boolean>(false);
+
+  useClickOutside(indicatorsMenuRef, showIndicatorsMenu, () => setShowIndicatorsMenu(false));
+  useEscapeToClose(isFullscreen, () => setIsFullscreen(false));
+  useEscapeToClose(showIndicatorsMenu, () => setShowIndicatorsMenu(false));
+
+  const { detail, isLoading } = useStockDetail(stock.symbol, false);
+  const { trades } = useFloorsheetData();
 
   const [indicators, setIndicators] = useState<IndicatorConfig>({
     sma20: true,
@@ -267,27 +296,72 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
     timeStr: string;
   } | null>(null);
 
-  // Generate data based on stock and selected timeframe
   const data = useMemo(() => {
-    return generateCandlestickData(stock, timeframe);
-  }, [stock, timeframe]);
+    const isWeekly = timeframe === '1W';
+    const isMonthly = timeframe === '1M_MONTH';
 
-  // Sync state when initialTimeFrame changes
+    if (timeframe === '1M' || timeframe === '5M' || timeframe === '15M') {
+      // Build session intraday bars from real floorsheet prints if present, else fallback to 1Y daily OHLCV
+      const symTrades = trades
+        .filter((t) => t.symbol === stock.symbol)
+        .sort((a, b) => a.tradeId - b.tradeId);
+
+      if (symTrades.length >= 3) {
+        const bucketCount = Math.min(40, Math.max(5, Math.floor(symTrades.length / 2)));
+        const chunkSize = Math.max(1, Math.ceil(symTrades.length / bucketCount));
+        const baseUnix = Math.floor(Date.now() / 1000) - bucketCount * 300;
+        const bars: RawCandle[] = [];
+        for (let idx = 0; idx < symTrades.length; idx += chunkSize) {
+          const slice = symTrades.slice(idx, idx + chunkSize);
+          const open = slice[0].rate;
+          const close = slice[slice.length - 1].rate;
+          const high = Math.max(...slice.map((s) => s.rate));
+          const low = Math.min(...slice.map((s) => s.rate));
+          const volume = slice.reduce((acc, s) => acc + s.quantity, 0);
+          bars.push({
+            time: (baseUnix + bars.length * 300) as Time,
+            open,
+            high,
+            low,
+            close,
+            volume
+          });
+        }
+        return buildRealSeries(bars, stock);
+      }
+    }
+
+    const dailySource =
+      isMonthly || isWeekly
+        ? detail?.historyMAX?.length
+          ? detail.historyMAX
+          : detail?.history5Y || []
+        : timeframe === '4H' || timeframe === '1H'
+        ? detail?.history1Y || []
+        : detail?.history5Y?.length
+        ? detail.history5Y
+        : detail?.history1Y || [];
+
+    const aggregated = aggregateByBucket(
+      dailySource,
+      isMonthly ? 'MONTHLY' : isWeekly ? 'WEEKLY' : 'DAILY'
+    );
+    return buildRealSeries(aggregated, stock);
+  }, [detail, trades, stock, timeframe]);
+
   useEffect(() => {
     if (initialTimeFrame) setTimeframe(initialTimeFrame);
   }, [initialTimeFrame]);
 
-  // Handle Timeframe selection
   const handleTimeframeSelect = (tf: TimeFrame) => {
     setTimeframe(tf);
     if (onTimeFrameChange) onTimeFrameChange(tf);
   };
 
   const toggleIndicator = (key: keyof IndicatorConfig) => {
-    setIndicators(prev => ({ ...prev, [key]: !prev[key] }));
+    setIndicators((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  // Setup TradingView lightweight chart instance
   useEffect(() => {
     if (!chartContainerRef.current) return;
 
@@ -295,7 +369,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
 
     const chart = createChart(chartContainerRef.current, {
       width: chartContainerRef.current.clientWidth,
-      height: height,
+      height,
       layout: {
         background: { type: ColorType.Solid, color: '#090a0f' },
         textColor: '#94a3b8'
@@ -305,7 +379,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
         horzLines: { color: 'rgba(30, 41, 59, 0.5)' }
       },
       crosshair: {
-        mode: 1, // CrosshairMode.Normal
+        mode: 1,
         vertLine: {
           color: '#38bdf8',
           width: 1,
@@ -335,7 +409,6 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
 
     chartRef.current = chart;
 
-    // Main Candlestick / Line Series
     let mainSeries: any;
     if (chartStyle === 'Candlestick' || chartStyle === 'HeikinAshi') {
       mainSeries = chart.addSeries(CandlestickSeries, {
@@ -351,7 +424,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
         color: '#38bdf8',
         lineWidth: 2
       });
-      const lineData: LineData<Time>[] = data.candles.map(c => ({ time: c.time, value: c.close }));
+      const lineData: LineData<Time>[] = data.candles.map((c) => ({ time: c.time, value: c.close }));
       mainSeries.setData(lineData);
     } else {
       mainSeries = chart.addSeries(AreaSeries, {
@@ -360,12 +433,11 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
         lineColor: '#38bdf8',
         lineWidth: 2
       });
-      const areaData: LineData<Time>[] = data.candles.map(c => ({ time: c.time, value: c.close }));
+      const areaData: LineData<Time>[] = data.candles.map((c) => ({ time: c.time, value: c.close }));
       mainSeries.setData(areaData);
     }
 
-    // SMA 20 Overlay
-    if (indicators.sma20) {
+    if (indicators.sma20 && data.sma20Data.length > 0) {
       const sma20Series = chart.addSeries(LineSeries, {
         color: '#f59e0b',
         lineWidth: 1,
@@ -374,8 +446,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
       sma20Series.setData(data.sma20Data);
     }
 
-    // SMA 50 Overlay
-    if (indicators.sma50) {
+    if (indicators.sma50 && data.sma50Data.length > 0) {
       const sma50Series = chart.addSeries(LineSeries, {
         color: '#a855f7',
         lineWidth: 1,
@@ -384,8 +455,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
       sma50Series.setData(data.sma50Data);
     }
 
-    // EMA 20 Overlay
-    if (indicators.ema20) {
+    if (indicators.ema20 && data.ema20Data.length > 0) {
       const ema20Series = chart.addSeries(LineSeries, {
         color: '#06b6d4',
         lineWidth: 1,
@@ -394,8 +464,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
       ema20Series.setData(data.ema20Data);
     }
 
-    // Bollinger Bands Overlay
-    if (indicators.bollingerBands) {
+    if (indicators.bollingerBands && data.bollingerUpper.length > 0) {
       const bbUpperSeries = chart.addSeries(LineSeries, {
         color: 'rgba(56, 189, 248, 0.6)',
         lineWidth: 1,
@@ -413,41 +482,32 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
       bbLowerSeries.setData(data.bollingerLower);
     }
 
-    // Volume Series (Bottom Sub-chart)
-    if (indicators.volume) {
+    if (indicators.volume && data.volumes.length > 0) {
       const volumeSeries = chart.addSeries(HistogramSeries, {
         priceFormat: { type: 'volume' },
         priceScaleId: 'volume'
       });
       chart.priceScale('volume').applyOptions({
-        scaleMargins: {
-          top: 0.75,
-          bottom: 0
-        }
+        scaleMargins: { top: 0.75, bottom: 0 }
       });
       volumeSeries.setData(data.volumes);
     }
 
-    // Institutional Flow Intensity Overlay
-    if (indicators.institutionalFlow && !indicators.volume) {
+    if (indicators.institutionalFlow && !indicators.volume && data.instFlowData.length > 0) {
       const instSeries = chart.addSeries(HistogramSeries, {
         priceScaleId: 'instFlow'
       });
       chart.priceScale('instFlow').applyOptions({
-        scaleMargins: {
-          top: 0.8,
-          bottom: 0
-        }
+        scaleMargins: { top: 0.8, bottom: 0 }
       });
       instSeries.setData(data.instFlowData);
     }
 
-    // Set initial default hover to the latest candle
     if (data.candles.length > 0) {
       const lastCandle = data.candles[data.candles.length - 1];
-      const lastVol = data.volumes[data.volumes.length - 1]?.value || 10000;
+      const lastVol = data.volumes[data.volumes.length - 1]?.value || 0;
       const change = lastCandle.close - lastCandle.open;
-      const changePct = Number(((change / lastCandle.open) * 100).toFixed(2));
+      const changePct = lastCandle.open > 0 ? Number(((change / lastCandle.open) * 100).toFixed(2)) : 0;
       setHoverDetail({
         open: lastCandle.open,
         high: lastCandle.high,
@@ -460,8 +520,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
       });
     }
 
-    // Crosshair move handler
-    chart.subscribeCrosshairMove(param => {
+    chart.subscribeCrosshairMove((param) => {
       if (param.time && param.seriesData.has(mainSeries)) {
         const bar: any = param.seriesData.get(mainSeries);
         if (bar) {
@@ -471,12 +530,13 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
           const close = bar.close ?? bar.value ?? stock.ltp;
           const change = close - open;
           const changePct = open > 0 ? Number(((change / open) * 100).toFixed(2)) : 0;
+          const matchedVol = data.volumes.find((v) => v.time === param.time)?.value ?? stock.volume;
           setHoverDetail({
             open,
             high,
             low,
             close,
-            volume: Math.round(stock.volume * 0.15),
+            volume: matchedVol,
             change,
             changePct,
             timeStr: String(param.time)
@@ -496,7 +556,6 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
     };
 
     window.addEventListener('resize', handleResize);
-
     return () => {
       window.removeEventListener('resize', handleResize);
       chart.remove();
@@ -504,14 +563,11 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
   }, [data, height, chartStyle, indicators, stock]);
 
   const timeframesList: { label: string; value: TimeFrame; subtitle: string }[] = [
-    { label: '1M', value: '1M', subtitle: '1 Min Intraday' },
-    { label: '5M', value: '5M', subtitle: '5 Min Scalp' },
-    { label: '15M', value: '15M', subtitle: '15 Min Pulse' },
-    { label: '1H', value: '1H', subtitle: '1 Hour Swing' },
-    { label: '4H', value: '4H', subtitle: '4 Hour Trend' },
-    { label: '1D', value: '1D', subtitle: 'Daily' },
-    { label: '1W', value: '1W', subtitle: 'Weekly' },
-    { label: '1M', value: '1M_MONTH', subtitle: 'Monthly' }
+    { label: 'Tape', value: '5M', subtitle: 'Floorsheet Execution Tape' },
+    { label: '1H', value: '1H', subtitle: '1Y Daily OHLCV' },
+    { label: '1D', value: '1D', subtitle: 'Multi-Year Daily OHLCV' },
+    { label: '1W', value: '1W', subtitle: 'Weekly Aggregated' },
+    { label: '1M', value: '1M_MONTH', subtitle: 'Monthly Aggregated' }
   ];
 
   return (
@@ -520,9 +576,8 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
         isFullscreen ? 'fixed inset-0 z-50 p-4 rounded-none border-none' : ''
       }`}
     >
-      {/* TradingView Top Controls Header */}
+      {/* Top Controls Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-900/90 border-b border-slate-800 text-xs">
-        {/* Left: Ticker & Live Price Summary */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 font-bold text-white text-sm">
             <span>{stock.symbol}</span>
@@ -532,7 +587,7 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
           </div>
 
           {hoverDetail && (
-            <div className="hidden sm:flex items-center gap-2.5 text-[11px] text-slate-300 border-l border-slate-800 pl-3">
+            <div className="hidden sm:flex items-center gap-2.5 text-[11px] text-slate-300 border-l border-slate-800 pl-3 tabular-nums">
               <span>O <strong className="text-white">{hoverDetail.open.toFixed(1)}</strong></span>
               <span>H <strong className="text-emerald-400">{hoverDetail.high.toFixed(1)}</strong></span>
               <span>L <strong className="text-rose-400">{hoverDetail.low.toFixed(1)}</strong></span>
@@ -544,15 +599,13 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Right: TimeFrame Selector Buttons & Technical Toolbar */}
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Timeframe Buttons */}
           <div className="flex items-center gap-1 p-0.5 bg-slate-950 rounded-lg border border-slate-800">
-            {timeframesList.map(tf => (
+            {timeframesList.map((tf) => (
               <button
                 key={tf.value}
                 onClick={() => handleTimeframeSelect(tf.value)}
-                className={`px-2 py-1 rounded text-[11px] font-bold transition-all ${
+                className={`px-2 py-1 rounded text-[11px] font-bold transition-all whitespace-nowrap shrink-0 ${
                   timeframe === tf.value
                     ? 'bg-sky-500 text-black shadow-sm'
                     : 'text-slate-400 hover:text-white hover:bg-slate-900'
@@ -564,13 +617,12 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
             ))}
           </div>
 
-          {/* Chart Style Switcher */}
           <div className="flex items-center gap-1 p-0.5 bg-slate-950 rounded-lg border border-slate-800 text-[11px]">
-            {(['Candlestick', 'Line', 'Area'] as const).map(style => (
+            {(['Candlestick', 'Line', 'Area'] as const).map((style) => (
               <button
                 key={style}
                 onClick={() => setChartStyle(style)}
-                className={`px-2 py-1 rounded transition-colors ${
+                className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
                   chartStyle === style ? 'bg-slate-800 text-sky-400 font-bold' : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -579,11 +631,10 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
             ))}
           </div>
 
-          {/* Indicators Toggle Menu Dropdown */}
-          <div className="relative">
+          <div className="relative" ref={indicatorsMenuRef}>
             <button
               onClick={() => setShowIndicatorsMenu(!showIndicatorsMenu)}
-              className={`px-2.5 py-1 rounded text-[11px] font-bold border flex items-center gap-1.5 transition-colors ${
+              className={`px-2.5 py-1 rounded text-[11px] font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                 showIndicatorsMenu
                   ? 'bg-sky-500/20 border-sky-500 text-sky-300'
                   : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
@@ -595,17 +646,24 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
 
             {showIndicatorsMenu && (
               <div className="absolute right-0 mt-2 w-56 bg-slate-900 border border-slate-800 rounded-lg shadow-2xl p-2 z-50 text-xs space-y-1">
-                <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase border-b border-slate-800">
-                  Technical Overlays
+                <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase border-b border-slate-800 flex items-center justify-between">
+                  <span>Technical Overlays</span>
+                  <button
+                    onClick={() => setShowIndicatorsMenu(false)}
+                    aria-label="Close technical indicators menu"
+                    className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
                 {[
                   { key: 'sma20', label: 'SMA 20 (Simple Moving Avg)', color: 'text-amber-400' },
                   { key: 'sma50', label: 'SMA 50 (Simple Moving Avg)', color: 'text-purple-400' },
                   { key: 'ema20', label: 'EMA 20 (Exponential Avg)', color: 'text-cyan-400' },
                   { key: 'bollingerBands', label: 'Bollinger Bands (20, 2)', color: 'text-sky-400' },
-                  { key: 'volume', label: 'Volume Sub-Chart', color: 'text-emerald-400' },
-                  { key: 'institutionalFlow', label: 'Institutional Flow Layer', color: 'text-emerald-400' }
-                ].map(item => (
+                  { key: 'volume', label: 'Real Volume Sub-Chart', color: 'text-emerald-400' },
+                  { key: 'institutionalFlow', label: 'Volume-Weighted Flow Layer', color: 'text-emerald-400' }
+                ].map((item) => (
                   <button
                     key={item.key}
                     onClick={() => toggleIndicator(item.key as keyof IndicatorConfig)}
@@ -621,7 +679,6 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Reset Zoom */}
           <button
             onClick={() => chartRef.current?.timeScale().fitContent()}
             className="p-1.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white"
@@ -630,7 +687,6 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
 
-          {/* Fullscreen Toggle */}
           <button
             onClick={() => setIsFullscreen(!isFullscreen)}
             className="p-1.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-white"
@@ -641,45 +697,45 @@ export const TradingViewCandlestickChart: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Institutional Flow Legend Banner */}
+      {/* Sub-header Banner */}
       {indicators.institutionalFlow && (
         <div className="px-3 py-1.5 bg-slate-950 border-b border-slate-800/80 flex items-center justify-between text-[11px]">
           <div className="flex items-center gap-2">
-            <Zap className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-            <span className="text-slate-300">INSTITUTIONAL ACCUMULATION OVERLAY:</span>
+            <Zap className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="text-slate-300">REAL HISTORICAL OHLCV FEED:</span>
             <span className="text-emerald-400 font-bold">
-              Broker #58, #45, #34 Buy Intensity Active
+              {isLoading ? 'Loading archive...' : `${data.candles.length} Verified Bars (${timeframe})`}
             </span>
           </div>
           <div className="hidden md:flex items-center gap-3 text-[10px] text-slate-400">
             <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span> Net Accumulation
+              <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> Bullish Close
             </span>
             <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-rose-500 inline-block"></span> Net Distribution
+              <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> Bearish Close
             </span>
           </div>
         </div>
       )}
 
-      {/* Main TradingView Canvas Chart */}
+      {/* Main TradingView Canvas */}
       <div
         ref={chartContainerRef}
         className="w-full flex-1 min-h-[350px] relative"
         style={{ height: isFullscreen ? 'calc(100vh - 120px)' : `${height}px` }}
       />
 
-      {/* Chart Footer Status Bar */}
+      {/* Footer Status Bar */}
       <div className="px-3 py-1.5 bg-slate-950 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
         <div className="flex items-center gap-3">
-          <span>NEPSE Real-Time Match Feed</span>
+          <span>Synced NEPSE OHLCV &amp; Floorsheet History</span>
           <span>•</span>
           <span>Timezone: NPT (+5:45)</span>
           <span>•</span>
-          <span>Resolution: {timeframe} Candles</span>
+          <span>Bars: {data.candles.length}</span>
         </div>
         <div className="flex items-center gap-2">
-          <span>TradingView Lightweight Engine v4.2</span>
+          <span>TradingView Lightweight Charts</span>
         </div>
       </div>
     </div>

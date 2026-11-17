@@ -1,11 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Cpu,
-  Layers,
-  ArrowRight,
-  TrendingUp,
-  TrendingDown,
   AlertTriangle,
   Play,
   RotateCcw,
@@ -13,12 +9,13 @@ import {
   Clock,
   Wallet
 } from 'lucide-react';
+import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { NepseStock } from '../../data/nepseData';
 import {
   generateAlgorithmicOrderPlan,
   AlgoStrategy,
   AlgorithmicOrderPlan,
-  INITIAL_DEMAT_ACCOUNT,
+  createInitialDematAccount,
   CustodialDematAccount,
   SimulatedTradeExecution
 } from '../../services/algorithmicExecutionEngine';
@@ -36,37 +33,58 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
   onClose,
   stocks,
   initialSymbol,
-  onSelectStock,
 }) => {
-  const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol || 'NABIL');
+  const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol || stocks[0]?.symbol || 'NABIL');
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [strategy, setStrategy] = useState<AlgoStrategy>('VWAP');
   const [quantity, setQuantity] = useState(10000);
   const [limitPrice, setLimitPrice] = useState<number>(0);
-  const [account, setAccount] = useState<CustodialDematAccount>(INITIAL_DEMAT_ACCOUNT);
+  const [account, setAccount] = useState<CustodialDematAccount>(() => createInitialDematAccount(stocks));
   const [activeTab, setActiveTab] = useState<'staging' | 'demat' | 'executions'>('staging');
   const [executing, setExecuting] = useState(false);
   const [executionMessage, setExecutionMessage] = useState<string | null>(null);
 
-  const activeStock = stocks.find((s) => s.symbol === selectedSymbol) || stocks[0];
+  useEscapeToClose(isOpen, onClose);
 
-  const currentPrice = limitPrice > 0 ? limitPrice : (activeStock ? activeStock.ltp : 500);
+  // Hydrate initial custodial demat once stocks load if empty
+  useEffect(() => {
+    if (stocks.length > 0 && Object.keys(account.portfolioHoldings).length === 0 && account.executedTrades.length === 0) {
+      setAccount(createInitialDematAccount(stocks));
+    }
+  }, [stocks, account.portfolioHoldings, account.executedTrades.length]);
 
-  const plan: AlgorithmicOrderPlan = generateAlgorithmicOrderPlan(
-    activeStock,
-    side,
-    strategy,
-    quantity,
-    limitPrice > 0 ? limitPrice : undefined,
-    500,
-    8
+  useEffect(() => {
+    if (initialSymbol) {
+      setSelectedSymbol(initialSymbol);
+    } else if (stocks.length > 0 && !stocks.some((s) => s.symbol === selectedSymbol)) {
+      setSelectedSymbol(stocks[0].symbol);
+    }
+  }, [initialSymbol, stocks, selectedSymbol]);
+
+  const activeStock = useMemo(
+    () => stocks.find((s) => s.symbol === selectedSymbol) || stocks[0],
+    [stocks, selectedSymbol]
   );
+
+  const plan: AlgorithmicOrderPlan | null = useMemo(() => {
+    if (!activeStock) return null;
+    return generateAlgorithmicOrderPlan(
+      activeStock,
+      side,
+      strategy,
+      quantity,
+      limitPrice > 0 ? limitPrice : undefined,
+      500,
+      8
+    );
+  }, [activeStock, side, strategy, quantity, limitPrice]);
 
   if (!isOpen) return null;
 
   const handleExecutePlan = () => {
+    if (!activeStock || !plan) return;
     setExecuting(true);
-    setExecutionMessage('Transmitting sliced algo orders to virtual NEPSE TMS order book...');
+    setExecutionMessage('Staging paper TMS slice schedule...');
 
     setTimeout(() => {
       const execGross = plan.estimatedTotalGrossAmount;
@@ -78,7 +96,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
       const newTrade: SimulatedTradeExecution = {
         executionId: `EX-${Date.now().toString().slice(-5)}`,
         orderId: plan.orderId,
-        symbol: selectedSymbol,
+        symbol: activeStock.symbol,
         side,
         strategy,
         executedQuantity: quantity,
@@ -88,17 +106,17 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
         sebonFee,
         dpFee,
         netCashAmount: netCash,
-        timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }) + ' NPT',
+        timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }) + ' NPT'
       };
 
       setAccount((prev) => {
         const nextCash = side === 'BUY' ? prev.cashBalance - netCash : prev.cashBalance + netCash;
-        const currentHolding = prev.portfolioHoldings[selectedSymbol] || {
+        const currentHolding = prev.portfolioHoldings[activeStock.symbol] || {
           shares: 0,
           avgCost: 0,
           currentPrice: activeStock.ltp,
           marketValue: 0,
-          unrealizedPnl: 0,
+          unrealizedPnl: 0
         };
 
         let nextShares = currentHolding.shares;
@@ -119,55 +137,63 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
           cashBalance: nextCash,
           portfolioHoldings: {
             ...prev.portfolioHoldings,
-            [selectedSymbol]: {
+            [activeStock.symbol]: {
               shares: nextShares,
               avgCost: nextAvgCost,
               currentPrice: activeStock.ltp,
               marketValue: nextMarketValue,
-              unrealizedPnl: nextPnl,
-            },
+              unrealizedPnl: nextPnl
+            }
           },
-          executedTrades: [newTrade, ...prev.executedTrades],
+          executedTrades: [newTrade, ...prev.executedTrades]
         };
       });
 
       setExecuting(false);
-      setExecutionMessage(`Successfully executed ${quantity.toLocaleString()} shares of ${selectedSymbol} via ${strategy} algorithm!`);
+      setExecutionMessage(
+        `Staged paper ${strategy} execution of ${quantity.toLocaleString()} shares of ${activeStock.symbol} at NEPSE LTP!`
+      );
       setActiveTab('demat');
-    }, 1200);
+    }, 600);
   };
 
   const handleResetSandbox = () => {
-    setAccount(INITIAL_DEMAT_ACCOUNT);
+    setAccount(createInitialDematAccount(stocks));
     setExecutionMessage(null);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-stone-950/85 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-6xl max-h-[92vh] bg-stone-900 border border-stone-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100 font-sans">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-stone-950/85 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-6xl max-h-[92vh] bg-stone-900 border border-stone-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100 font-sans"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-stone-800 flex items-center justify-between bg-stone-950/60">
+        <div className="shrink-0 sticky top-0 z-10 px-5 py-4 border-b border-stone-800 flex items-center justify-between bg-stone-950/95 backdrop-blur-sm">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
               <Cpu className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base font-bold font-display uppercase tracking-wider text-white">
-                  Algorithmic Order Staging Sandbox & TMS Execution
+                  Algorithmic Order Staging Sandbox &amp; TMS Estimator
                 </h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
-                  TWAP · VWAP · ICEBERG SLICING
+                  PAPER STAGING · LIVE NEPSE LTP
                 </span>
               </div>
               <p className="text-xs text-stone-400 font-mono">
-                Simulate institutional block routing, SEBON commission tiers, and market impact slippage
+                Model institutional slice schedules, SEBON brokerage commission tiers, and liquidity slippage against live closing prices
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-stone-950 border border-stone-850 text-xs font-mono">
+            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-stone-950 border border-stone-800 text-xs font-mono">
               <Wallet className="w-3.5 h-3.5 text-cyan-400" />
               <span className="text-stone-400">Demat Cash:</span>
               <span className="font-bold text-white tabular-nums">
@@ -192,39 +218,39 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
         </div>
 
         {/* Sub-nav Tabs */}
-        <div className="px-5 py-2.5 border-b border-stone-800/80 bg-stone-900/90 flex items-center gap-2 text-xs font-mono">
+        <div className="px-5 py-2.5 border-b border-stone-800/80 bg-stone-900/90 flex flex-wrap items-center gap-2 text-xs font-mono">
           <button
             onClick={() => setActiveTab('staging')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 border ${
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 border whitespace-nowrap shrink-0 ${
               activeTab === 'staging'
                 ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-semibold'
                 : 'bg-stone-950/60 text-stone-400 hover:text-stone-200 border-stone-800'
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            <span>Order Staging & Slice Schedule</span>
+            <span>Order Staging &amp; Slice Schedule</span>
           </button>
           <button
             onClick={() => setActiveTab('demat')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 border ${
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 border whitespace-nowrap shrink-0 ${
               activeTab === 'demat'
                 ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-semibold'
                 : 'bg-stone-950/60 text-stone-400 hover:text-stone-200 border-stone-800'
             }`}
           >
             <Wallet className="w-3.5 h-3.5" />
-            <span>Custodial Demat Portfolio ({Object.keys(account.portfolioHoldings).length} Holdings)</span>
+            <span>Paper Demat Portfolio ({Object.keys(account.portfolioHoldings).length})</span>
           </button>
           <button
             onClick={() => setActiveTab('executions')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 border ${
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 border whitespace-nowrap shrink-0 ${
               activeTab === 'executions'
                 ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-semibold'
                 : 'bg-stone-950/60 text-stone-400 hover:text-stone-200 border-stone-800'
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
-            <span>Executed Trade Ledger ({account.executedTrades.length})</span>
+            <span>Staged Trade Ledger ({account.executedTrades.length})</span>
           </button>
         </div>
 
@@ -243,19 +269,22 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {activeTab === 'staging' && (
+          {!activeStock || !plan ? (
+            <div className="py-12 text-center text-stone-400 font-mono text-xs">
+              Waiting for synchronized NEPSE stocks to stage orders...
+            </div>
+          ) : activeTab === 'staging' ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* ORDER INPUT FORM (5 cols) */}
+              {/* ORDER INPUT FORM */}
               <div className="lg:col-span-5 space-y-4">
                 <div className="p-4 rounded-xl bg-stone-950 border border-stone-800 space-y-3 text-xs font-mono">
-                  <div className="flex items-center justify-between border-b border-stone-850 pb-2">
+                  <div className="flex items-center justify-between border-b border-stone-800 pb-2">
                     <span className="font-bold text-white uppercase tracking-wider">Order Parameters</span>
-                    <span className="text-stone-400">NEPSE Floor Hours 11:00-15:00</span>
+                    <span className="text-stone-400">NEPSE Session 11:00-15:00</span>
                   </div>
 
-                  {/* Stock Selector */}
                   <div className="space-y-1">
-                    <label className="text-stone-400 text-[11px]">Select Ticker</label>
+                    <label className="text-stone-400 text-[11px]">Select Listed Ticker</label>
                     <select
                       value={selectedSymbol}
                       onChange={(e) => {
@@ -264,7 +293,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                       }}
                       className="w-full bg-stone-900 border border-stone-800 rounded-lg p-2 text-white font-bold text-xs outline-none focus:border-cyan-500"
                     >
-                      {stocks.slice(0, 30).map((s) => (
+                      {stocks.slice(0, 60).map((s) => (
                         <option key={s.symbol} value={s.symbol}>
                           {s.symbol} · {s.name} (LTP रू {s.ltp.toFixed(1)})
                         </option>
@@ -272,7 +301,6 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                     </select>
                   </div>
 
-                  {/* Buy / Sell Toggle */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       onClick={() => setSide('BUY')}
@@ -296,7 +324,6 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  {/* Strategy Selector */}
                   <div className="space-y-1">
                     <label className="text-stone-400 text-[11px]">Execution Algorithm</label>
                     <div className="grid grid-cols-3 gap-1.5">
@@ -316,7 +343,6 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Quantity & Limit Price */}
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="text-stone-400 text-[11px]">Quantity (Shares)</label>
@@ -341,7 +367,6 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Quick Quantity Presets */}
                   <div className="flex items-center gap-1.5 pt-1">
                     {[1000, 5000, 10000, 25000, 50000].map((q) => (
                       <button
@@ -354,18 +379,16 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                     ))}
                   </div>
 
-                  {/* Execution Action Button */}
                   <button
                     onClick={handleExecutePlan}
                     disabled={executing}
                     className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-black font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition-all cursor-pointer"
                   >
                     <Play className="w-4 h-4 fill-black" />
-                    <span>{executing ? 'Routing Algo Slices...' : `Stage & Execute ${strategy} Order`}</span>
+                    <span>{executing ? 'Staging Algo Slices...' : `Stage Paper ${strategy} Order`}</span>
                   </button>
                 </div>
 
-                {/* Risk & Slippage Warnings */}
                 {plan.riskWarnings.length > 0 && (
                   <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-800/40 space-y-1 text-xs font-mono">
                     <div className="font-bold text-amber-300 flex items-center gap-1.5">
@@ -381,38 +404,37 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* SLICE TIMELINE & COST MATRIX (7 cols) */}
+              {/* SLICE TIMELINE & COST MATRIX */}
               <div className="lg:col-span-7 space-y-4 text-xs font-mono">
-                {/* Cost & Slippage Estimate Summary */}
                 <div className="p-4 rounded-xl bg-stone-950 border border-stone-800 space-y-3">
-                  <div className="flex items-center justify-between border-b border-stone-850 pb-2">
+                  <div className="flex items-center justify-between border-b border-stone-800 pb-2">
                     <span className="font-bold text-white uppercase tracking-wider">
-                      Execution Summary & Fees ({strategy})
+                      Execution Summary &amp; SEBON Fees ({strategy})
                     </span>
-                    <span className="text-cyan-400 font-bold">Estimated Avg: रू {plan.expectedAvgExecutionPrice}</span>
+                    <span className="text-cyan-400 font-bold tabular-nums">Estimated Avg: रू {plan.expectedAvgExecutionPrice}</span>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-stone-300">
-                    <div className="p-2.5 rounded bg-stone-900 border border-stone-850">
+                    <div className="p-2.5 rounded bg-stone-900 border border-stone-800">
                       <div className="text-[10px] text-stone-400 uppercase">Gross Value</div>
                       <div className="font-bold text-white tabular-nums">
                         रू {(plan.estimatedTotalGrossAmount / 100000).toFixed(2)} L
                       </div>
                     </div>
-                    <div className="p-2.5 rounded bg-stone-900 border border-stone-850">
+                    <div className="p-2.5 rounded bg-stone-900 border border-stone-800">
                       <div className="text-[10px] text-stone-400 uppercase">Broker Commission</div>
                       <div className="font-bold text-amber-300 tabular-nums">
                         रू {plan.estimatedBrokerCommission.toLocaleString()}
                       </div>
                     </div>
-                    <div className="p-2.5 rounded bg-stone-900 border border-stone-850">
+                    <div className="p-2.5 rounded bg-stone-900 border border-stone-800">
                       <div className="text-[10px] text-stone-400 uppercase">SEBON + DP Fee</div>
                       <div className="font-bold text-stone-300 tabular-nums">
                         रू {(plan.estimatedSebonFee + plan.estimatedDpFee).toFixed(1)}
                       </div>
                     </div>
-                    <div className="p-2.5 rounded bg-stone-900 border border-stone-850">
-                      <div className="text-[10px] text-stone-400 uppercase">Slippage Penalty</div>
+                    <div className="p-2.5 rounded bg-stone-900 border border-stone-800">
+                      <div className="text-[10px] text-stone-400 uppercase">Slippage Estimate</div>
                       <div className="font-bold text-rose-400 tabular-nums">
                         +{plan.totalEstimatedSlippageBps} bps
                       </div>
@@ -420,7 +442,6 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Algorithmic Slicing Timeline Table */}
                 <div className="p-4 rounded-xl bg-stone-950 border border-stone-800 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-white uppercase tracking-wider">
@@ -429,7 +450,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                     <span className="text-stone-400 text-[11px]">{plan.executionTimeframe}</span>
                   </div>
 
-                  <div className="overflow-x-auto border border-stone-850 rounded-lg">
+                  <div className="overflow-x-auto border border-stone-800 rounded-lg">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-stone-900 border-b border-stone-800 text-[10px] text-stone-400 uppercase">
                         <tr>
@@ -441,7 +462,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                           <th className="py-2 px-2.5 text-center">Status</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-stone-850">
+                      <tbody className="divide-y divide-stone-800/70">
                         {plan.slices.map((slice) => (
                           <tr key={slice.sliceIndex} className="hover:bg-stone-900/50">
                             <td className="py-2 px-2.5 text-stone-500">#{slice.sliceIndex}</td>
@@ -474,10 +495,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                 </div>
               </div>
             </div>
-          )}
-
-          {/* TAB 2: CUSTODIAL DEMAT PORTFOLIO */}
-          {activeTab === 'demat' && (
+          ) : activeTab === 'demat' ? (
             <div className="space-y-4 font-mono text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3.5 rounded-xl bg-stone-950 border border-stone-800">
@@ -497,7 +515,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                   </div>
                 </div>
                 <div className="p-3.5 rounded-xl bg-stone-950 border border-stone-800">
-                  <div className="text-[10px] text-stone-400 uppercase">Unrealized P&L</div>
+                  <div className="text-[10px] text-stone-400 uppercase">Unrealized P&amp;L</div>
                   {(() => {
                     const totalPnl = Object.values(account.portfolioHoldings).reduce(
                       (acc, h) => acc + h.unrealizedPnl,
@@ -516,7 +534,6 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Holdings Table */}
               <div className="overflow-x-auto border border-stone-800/80 rounded-xl bg-stone-950/50">
                 <table className="w-full text-left">
                   <thead className="bg-stone-950 border-b border-stone-800 text-[10px] text-stone-400 uppercase">
@@ -526,13 +543,13 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                       <th className="py-2.5 px-3 text-right">Avg Cost</th>
                       <th className="py-2.5 px-3 text-right">LTP</th>
                       <th className="py-2.5 px-3 text-right">Market Value</th>
-                      <th className="py-2.5 px-3 text-right">Unrealized P&L</th>
+                      <th className="py-2.5 px-3 text-right">Unrealized P&amp;L</th>
                       <th className="py-2.5 px-3 text-center">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-850">
+                  <tbody className="divide-y divide-stone-800/70">
                     {Object.entries(account.portfolioHoldings).map(([sym, h]) => (
-                      <tr key={sym} className="hover:bg-stone-850/50">
+                      <tr key={sym} className="hover:bg-stone-800/40">
                         <td className="py-2.5 px-3 font-bold text-white">{sym}</td>
                         <td className="py-2.5 px-3 text-right font-bold text-white tabular-nums">
                           {h.shares.toLocaleString()}
@@ -565,10 +582,7 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                 </table>
               </div>
             </div>
-          )}
-
-          {/* TAB 3: EXECUTED TRADES */}
-          {activeTab === 'executions' && (
+          ) : (
             <div className="space-y-3 font-mono text-xs">
               <div className="overflow-x-auto border border-stone-800/80 rounded-xl bg-stone-950/50">
                 <table className="w-full text-left">
@@ -586,39 +600,47 @@ export const ExecutionSandboxModal: React.FC<Props> = ({
                       <th className="py-2.5 px-3 text-right">Net Settlement</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-stone-850">
-                    {account.executedTrades.map((t) => (
-                      <tr key={t.executionId} className="hover:bg-stone-850/50">
-                        <td className="py-2.5 px-3 text-stone-400">{t.executionId}</td>
-                        <td className="py-2.5 px-3 text-stone-400">{t.timestamp}</td>
-                        <td className="py-2.5 px-3 font-bold text-white">{t.symbol}</td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              t.side === 'BUY'
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                                : 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
-                            }`}
-                          >
-                            {t.side}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold text-cyan-300">{t.strategy}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-white font-bold">
-                          {t.executedQuantity.toLocaleString()}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-stone-200">रू {t.avgPrice.toFixed(1)}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-stone-200">
-                          रू {(t.grossAmount / 100000).toFixed(2)} L
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-amber-300">
-                          रू {t.commission.toFixed(0)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums font-bold text-white">
-                          रू {(t.netCashAmount / 100000).toFixed(2)} L
+                  <tbody className="divide-y divide-stone-800/70">
+                    {account.executedTrades.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="py-10 text-center text-stone-400">
+                          No paper executions staged in this session yet.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      account.executedTrades.map((t) => (
+                        <tr key={t.executionId} className="hover:bg-stone-800/40">
+                          <td className="py-2.5 px-3 text-stone-400">{t.executionId}</td>
+                          <td className="py-2.5 px-3 text-stone-400">{t.timestamp}</td>
+                          <td className="py-2.5 px-3 font-bold text-white">{t.symbol}</td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                t.side === 'BUY'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                  : 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
+                              }`}
+                            >
+                              {t.side}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-cyan-300">{t.strategy}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums text-white font-bold">
+                            {t.executedQuantity.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums text-stone-200">रू {t.avgPrice.toFixed(1)}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums text-stone-200">
+                            रू {(t.grossAmount / 100000).toFixed(2)} L
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums text-amber-300">
+                            रू {t.commission.toFixed(0)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums font-bold text-white">
+                            रू {(t.netCashAmount / 100000).toFixed(2)} L
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

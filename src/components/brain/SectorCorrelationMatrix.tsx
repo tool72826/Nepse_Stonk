@@ -24,7 +24,7 @@ import {
   Tooltip as RechartsTooltip,
   Legend
 } from 'recharts';
-import { NepseStock, NEPSE_STOCKS, NEPSE_SECTORS } from '../../data/nepseData';
+import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
 import { useMarketSnapshot } from '../../services/marketDataService';
 import {
   computeSectorCorrelationMatrix,
@@ -46,8 +46,7 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
   onSelectStock,
   onClose
 }) => {
-  const { stocks: snapshotStocks } = useMarketSnapshot();
-  const allStocks = snapshotStocks && snapshotStocks.length > 0 ? snapshotStocks : NEPSE_STOCKS;
+  const { stocks: allStocks, history30dMap } = useMarketSnapshot();
 
   const [activeSymbol, setActiveSymbol] = useState<string>(initialSelectedSymbol);
   const [hoveredCell, setHoveredCell] = useState<{ row: string; col: string; r: number } | null>(null);
@@ -57,10 +56,22 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
     return allStocks.find((s) => s.symbol === activeSymbol) || allStocks[0];
   }, [allStocks, activeSymbol]);
 
-  // Compute correlation matrix for current stock's sector
+  // Compute correlation matrix for current stock's sector strictly from real 30-day closing price histories
   const correlationResult: SectorCorrelationMatrixResult = useMemo(() => {
-    return computeSectorCorrelationMatrix(currentStock, allStocks);
-  }, [currentStock, allStocks]);
+    if (!currentStock) {
+      return {
+        sector: 'Commercial Banks',
+        symbols: [],
+        stocks: [],
+        matrix: [],
+        targetStockCorrelations: [],
+        meanSectorCorrelation: 0,
+        highestCorrelatedPeer: null,
+        lowestCorrelatedPeer: null
+      };
+    }
+    return computeSectorCorrelationMatrix(currentStock, allStocks, history30dMap);
+  }, [currentStock, allStocks, history30dMap]);
 
   const {
     sector,
@@ -83,9 +94,9 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
 
   // Comparative 30-Day normalized returns for Recharts overlay
   const comparativeChartData = useMemo(() => {
-    if (!activeComparisonPeer) return [];
-    const stockHistory = generate30DayPriceHistory(currentStock);
-    const peerHistory = generate30DayPriceHistory(activeComparisonPeer);
+    if (!activeComparisonPeer || !currentStock) return [];
+    const stockHistory = generate30DayPriceHistory(currentStock, history30dMap[currentStock.symbol]);
+    const peerHistory = generate30DayPriceHistory(activeComparisonPeer, history30dMap[activeComparisonPeer.symbol]);
 
     return stockHistory.points.map((p, idx) => {
       const peerPoint = peerHistory.points[idx] || peerHistory.points[peerHistory.points.length - 1];
@@ -98,9 +109,17 @@ export const SectorCorrelationMatrix: React.FC<Props> = ({
         peerPrice: peerPoint ? peerPoint.price : 0
       };
     });
-  }, [currentStock, activeComparisonPeer]);
+  }, [currentStock, activeComparisonPeer, history30dMap]);
 
   const sectorMeta = NEPSE_SECTORS[sector];
+
+  if (!currentStock) {
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-stone-950 text-stone-400 font-mono text-xs p-8">
+        Synchronizing NEPSE equity price histories for correlation matrix...
+      </div>
+    );
+  }
 
   // Cell color helper
   const getCellBgColor = (val: number, isSelected: boolean) => {

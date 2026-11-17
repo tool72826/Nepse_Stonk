@@ -186,29 +186,32 @@ export function generateAlgorithmicOrderPlan(
   };
 }
 
-// Initial Institutional Sandbox Account
 export const INITIAL_DEMAT_ACCOUNT: CustodialDematAccount = {
-  cashBalance: 5000000, // रू 50 Lakhs initial paper fund
-  portfolioHoldings: {
-    NABIL: { shares: 3500, avgCost: 480.0, currentPrice: 512.0, marketValue: 1792000, unrealizedPnl: 112000 },
-    UPPER: { shares: 8000, avgCost: 202.0, currentPrice: 194.0, marketValue: 1552000, unrealizedPnl: -64000 },
-    CHCL: { shares: 2000, avgCost: 440.0, currentPrice: 475.0, marketValue: 950000, unrealizedPnl: 70000 },
-  },
-  executedTrades: [
-    {
-      executionId: 'EX-98124',
-      orderId: 'ORD-89123',
-      symbol: 'NABIL',
-      side: 'BUY',
-      strategy: 'VWAP',
-      executedQuantity: 1000,
-      avgPrice: 482.5,
-      grossAmount: 482500,
-      commission: 1785.25,
-      sebonFee: 72.38,
-      dpFee: 25.0,
-      netCashAmount: 484382.63,
-      timestamp: '2026-11-06 13:45:10 NPT'
-    }
-  ]
+  cashBalance: 5000000,
+  portfolioHoldings: {},
+  executedTrades: []
 };
+
+export function createInitialDematAccount(stocks: NepseStock[]): CustodialDematAccount {
+  const holdings: CustodialDematAccount['portfolioHoldings'] = {};
+  const topLiquid = [...stocks].sort((a, b) => b.turnover - a.turnover).slice(0, 3);
+  for (const s of topLiquid) {
+    if (s.ltp > 0) {
+      const shares = s.ltp > 1000 ? 500 : 2000;
+      const cost = s.previousClose > 0 ? s.previousClose : s.ltp;
+      holdings[s.symbol] = {
+        shares,
+        avgCost: cost,
+        currentPrice: s.ltp,
+        marketValue: Math.round(shares * s.ltp),
+        unrealizedPnl: Math.round(shares * (s.ltp - cost))
+      };
+    }
+  }
+  return {
+    cashBalance: 5000000,
+    portfolioHoldings: holdings,
+    executedTrades: []
+  };
+}
+

@@ -21,18 +21,19 @@ import {
   History,
   Zap,
   Activity,
-  RotateCw
+  RotateCw,
+  Bookmark,
+  X
 } from 'lucide-react';
 import { NepseStock, NepseSector, NEPSE_SECTORS, MarketSummary } from '../../data/nepseData';
 import {
-  RECENT_FLOORSHEET_TRADES,
-  NEPSE_BROKERS,
   computeBrokerAnalytics,
   NepseFloorSheetTrade,
   BrokerPerformance,
   getStockBrokerActivity,
   StockBrokerActivity
 } from '../../data/floorsheetData';
+import { useFloorsheetData } from '../../services/marketDataService';
 import { getDirectConnections, RELATIONSHIP_TYPES } from '../../data/relationshipData';
 import { NepseRelationship2DMatrix } from '../brain/NepseRelationship2DMatrix';
 import { BrokerFloorAlertTicker } from './BrokerFloorAlertTicker';
@@ -44,11 +45,16 @@ import { SeasonalEarningsHeatmap } from './SeasonalEarningsHeatmap';
 import { VolatilityVoltmeter, computeStockVolatility } from './VolatilityVoltmeter';
 import { NepseFinancialNewsFeed } from './NepseFinancialNewsFeed';
 import { SectorRotationMonitor } from './SectorRotationMonitor';
+import { WatchlistTray } from './WatchlistTray';
 
 interface Props {
   stocks: NepseStock[];
   marketSummary: MarketSummary;
   onSelectStock: (stock: NepseStock) => void;
+  activeDrawerSymbol?: string | null;
+  watchlistSymbols: string[];
+  onToggleWatchlist: (symbol: string) => void;
+  onClearWatchlist: () => void;
   onExploreRelationships?: (symbol: string) => void;
   onRunAgent?: (symbol: string) => void;
 }
@@ -59,6 +65,10 @@ export const NepseTerminalView: React.FC<Props> = ({
   stocks,
   marketSummary,
   onSelectStock,
+  activeDrawerSymbol = null,
+  watchlistSymbols,
+  onToggleWatchlist,
+  onClearWatchlist,
   onExploreRelationships,
   onRunAgent,
 }) => {
@@ -72,8 +82,27 @@ export const NepseTerminalView: React.FC<Props> = ({
 
   const [historyModalStock, setHistoryModalStock] = useState<NepseStock | null>(null);
 
+  const {
+    trades: floorsheetTrades,
+    brokers: floorsheetBrokers,
+    date: floorsheetDate,
+    availableDates: floorsheetDates,
+    loadFloorsheet
+  } = useFloorsheetData();
+
   // Side-panel stock selection, mode & visibility
-  const [selectedPanelStock, setSelectedPanelStock] = useState<NepseStock>(() => stocks[0] || null);
+  const [selectedPanelStock, setSelectedPanelStock] = useState<NepseStock | null>(() => stocks[0] || null);
+  React.useEffect(() => {
+    if (!selectedPanelStock && stocks.length > 0) {
+      setSelectedPanelStock(stocks[0]);
+    } else if (selectedPanelStock && stocks.length > 0) {
+      const updated = stocks.find((s) => s.symbol === selectedPanelStock.symbol);
+      if (updated && updated !== selectedPanelStock) {
+        setSelectedPanelStock(updated);
+      }
+    }
+  }, [stocks, selectedPanelStock]);
+
   const [showBrokerPanel, setShowBrokerPanel] = useState(true);
   const [panelMode, setPanelMode] = useState<'broker_activity' | 'order_book' | 'news_feed'>('broker_activity');
 
@@ -81,16 +110,16 @@ export const NepseTerminalView: React.FC<Props> = ({
   const [fsSymbolFilter, setFsSymbolFilter] = useState('');
   const [fsBrokerFilter, setFsBrokerFilter] = useState<string>('ALL');
 
-  // Broker analytics
+  // Broker analytics strictly from real floorsheet trades
   const brokerAnalytics: BrokerPerformance[] = useMemo(() => {
-    return computeBrokerAnalytics(RECENT_FLOORSHEET_TRADES);
-  }, []);
+    return computeBrokerAnalytics(floorsheetTrades, floorsheetBrokers);
+  }, [floorsheetTrades, floorsheetBrokers]);
 
   // Selected Stock's Broker Activity
   const stockBrokerActivity: StockBrokerActivity = useMemo(() => {
-    if (!selectedPanelStock) return getStockBrokerActivity('NABIL');
-    return getStockBrokerActivity(selectedPanelStock.symbol);
-  }, [selectedPanelStock]);
+    const sym = selectedPanelStock?.symbol || stocks[0]?.symbol || '';
+    return getStockBrokerActivity(sym, floorsheetTrades, floorsheetBrokers);
+  }, [selectedPanelStock, stocks, floorsheetTrades, floorsheetBrokers]);
 
   // Selected Stock's Direct Central Brain Ties
   const directConnections = useMemo(() => {
@@ -121,7 +150,7 @@ export const NepseTerminalView: React.FC<Props> = ({
 
   // Floorsheet trades filtered
   const filteredTrades = useMemo(() => {
-    return RECENT_FLOORSHEET_TRADES.filter((t) => {
+    return floorsheetTrades.filter((t) => {
       const matchSym = fsSymbolFilter
         ? t.symbol.toLowerCase().includes(fsSymbolFilter.toLowerCase())
         : true;
@@ -132,7 +161,7 @@ export const NepseTerminalView: React.FC<Props> = ({
             t.sellerBroker === Number(fsBrokerFilter);
       return matchSym && matchBroker;
     });
-  }, [fsSymbolFilter, fsBrokerFilter]);
+  }, [floorsheetTrades, fsSymbolFilter, fsBrokerFilter]);
 
   // Movers calculation
   const topGainers = useMemo(
@@ -158,9 +187,10 @@ export const NepseTerminalView: React.FC<Props> = ({
   };
 
   const sectorList = ['ALL', ...Object.keys(NEPSE_SECTORS)];
+  const watchlistSet = useMemo(() => new Set(watchlistSymbols), [watchlistSymbols]);
 
   return (
-    <div className="w-full min-h-[calc(100vh-64px)] bg-[#090b0e] text-stone-200 font-sans pb-16">
+    <div className="w-full min-h-full bg-[#090b0e] text-stone-200 font-sans pb-16">
       {/* Top High-Density Market Tape Banner */}
       <div className="border-b border-stone-800/80 bg-stone-950/70 px-4 py-2.5 backdrop-blur flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-6 text-xs">
@@ -188,11 +218,17 @@ export const NepseTerminalView: React.FC<Props> = ({
 
           <div className="hidden md:flex items-center gap-2 text-stone-400 border-l border-stone-800 pl-6">
             <span>Market Breadth</span>
-            <span className="font-mono tabular-nums text-emerald-400 font-medium">172 Up</span>
+            <span className="font-mono tabular-nums text-emerald-400 font-medium">
+              {stocks.filter((s) => s.change > 0).length} Up
+            </span>
             <span className="text-stone-600">/</span>
-            <span className="font-mono tabular-nums text-rose-400 font-medium">58 Down</span>
+            <span className="font-mono tabular-nums text-rose-400 font-medium">
+              {stocks.filter((s) => s.change < 0).length} Down
+            </span>
             <span className="text-stone-600">/</span>
-            <span className="font-mono tabular-nums text-stone-400 font-medium">14 Unch.</span>
+            <span className="font-mono tabular-nums text-stone-400 font-medium">
+              {stocks.filter((s) => s.change === 0).length} Unch.
+            </span>
           </div>
 
           <div className="hidden lg:flex items-center gap-2 text-stone-400 border-l border-stone-800 pl-6">
@@ -201,17 +237,17 @@ export const NepseTerminalView: React.FC<Props> = ({
               {stocks.length} Companies
             </span>
             <span className="text-stone-500">·</span>
-            <span>13 Sectors</span>
+            <span>{Object.keys(NEPSE_SECTORS).length} Sectors</span>
           </div>
 
           <button
             onClick={() => setActiveTab('volatility_voltmeter')}
             className="hidden xl:flex items-center gap-2 border-l border-stone-800 pl-6 hover:opacity-80 transition-opacity text-left"
           >
-            <Zap className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+            <Zap className="w-3.5 h-3.5 text-amber-400" />
             <span className="text-stone-400">Volatility Voltmeter</span>
             <span className="font-mono tabular-nums font-bold text-amber-400 text-xs px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/30">
-              ⚡ LIVE SURGES
+              LIVE SCANNER
             </span>
           </button>
         </div>
@@ -221,7 +257,7 @@ export const NepseTerminalView: React.FC<Props> = ({
           <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
           <input
             type="text"
-            placeholder="Search 110+ stocks..."
+            placeholder={`Search ${stocks.length} stocks...`}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-8 pr-3 py-1.5 text-xs bg-stone-900/90 border border-stone-700/80 rounded-md text-white placeholder-stone-400 focus:outline-none focus:border-sky-500 font-mono"
@@ -236,16 +272,16 @@ export const NepseTerminalView: React.FC<Props> = ({
       <div className="max-w-[1780px] mx-auto px-4 pt-4">
         {/* Navigation Tabs (Interactive Segmented Control) */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3 mb-4">
-          <div className="flex items-center gap-1.5 p-1 bg-stone-950 border border-stone-800 rounded-lg">
+          <div className="flex items-center gap-1.5 p-1 bg-stone-950 border border-stone-800 rounded-lg overflow-x-auto">
             <button
               onClick={() => setActiveTab('screener')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'screener'
                   ? 'bg-stone-800 text-white shadow-sm font-semibold'
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              100+ Stock Screener ({filteredStocks.length})
+              Stock Screener ({filteredStocks.length})
             </button>
             <button
               onClick={() => setActiveTab('floorsheet')}
@@ -362,9 +398,27 @@ export const NepseTerminalView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* TAB 1: 100+ STOCK SCREENER WITH BROKER FLOOR ACTIVITY SIDE-PANEL */}
+        {/* TAB 1: 100+ STOCK SCREENER WITH WATCHLIST TRAY & BROKER FLOOR ACTIVITY SIDE-PANEL */}
         {activeTab === 'screener' && (
           <div className="space-y-3">
+            {/* Dedicated Selected Tickers Watchlist Tray */}
+            <WatchlistTray
+              stocks={stocks}
+              watchlistSymbols={watchlistSymbols}
+              activeInspectorSymbol={showBrokerPanel && selectedPanelStock ? selectedPanelStock.symbol : null}
+              activeDrawerSymbol={activeDrawerSymbol}
+              onToggleWatchlist={onToggleWatchlist}
+              onClearWatchlist={onClearWatchlist}
+              onFocusInspector={(stk) => {
+                setSelectedPanelStock(stk);
+                setShowBrokerPanel(true);
+              }}
+              onInspectDrawer={(stk) => {
+                setSelectedPanelStock(stk);
+                onSelectStock(stk);
+              }}
+            />
+
             {/* Sector Filters Strip */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-thin">
               <span className="text-xs text-stone-400 shrink-0 mr-1 flex items-center gap-1">
@@ -380,7 +434,7 @@ export const NepseTerminalView: React.FC<Props> = ({
                   <button
                     key={sec}
                     onClick={() => setSelectedSector(sec)}
-                    className={`whitespace-nowrap shrink-0 px-2.5 py-1 text-xs rounded transition-colors ${
+                    className={`whitespace-nowrap shrink-0 px-2.5 py-1 text-xs rounded transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50 font-semibold'
                         : 'bg-stone-900/60 text-stone-400 hover:text-stone-200 border border-stone-800/80'
@@ -400,6 +454,9 @@ export const NepseTerminalView: React.FC<Props> = ({
                   <table className="w-full text-left text-xs">
                     <thead className="bg-stone-900/80 text-stone-400 uppercase text-[11px] font-mono tracking-wider border-b border-stone-800">
                       <tr>
+                        <th className="py-2.5 px-2.5 text-center w-9" title="Pin ticker to Watchlist">
+                          Pin
+                        </th>
                         <th
                           className="py-2.5 px-3 cursor-pointer hover:text-white"
                           onClick={() => handleSort('symbol')}
@@ -472,14 +529,15 @@ export const NepseTerminalView: React.FC<Props> = ({
                     <tbody className="divide-y divide-stone-900">
                       {filteredStocks.length === 0 ? (
                         <tr>
-                          <td colSpan={11} className="py-12 text-center text-stone-400 font-sans">
+                          <td colSpan={12} className="py-12 text-center text-stone-400 font-sans">
                             No stocks found matching &quot;{searchQuery}&quot; in sector &quot;{selectedSector}&quot;
                           </td>
                         </tr>
                       ) : (
                         filteredStocks.map((stock) => {
                           const isPos = stock.changePercent >= 0;
-                          const isPanelActive = selectedPanelStock?.symbol === stock.symbol;
+                          const isPanelActive = showBrokerPanel && selectedPanelStock?.symbol === stock.symbol;
+                          const isPinned = watchlistSet.has(stock.symbol);
                           const range52wPercent = Math.min(
                             100,
                             Math.max(
@@ -495,11 +553,11 @@ export const NepseTerminalView: React.FC<Props> = ({
 
                           let pulseRowClass = '';
                           if (isBullishSurge) {
-                            pulseRowClass = 'bg-emerald-950/40 border-l-4 border-emerald-400 animate-pulse text-emerald-200 shadow-[inset_0_0_12px_rgba(16,185,129,0.25)]';
+                            pulseRowClass = 'bg-emerald-950/35 text-emerald-200';
                           } else if (isBearishPlunge) {
-                            pulseRowClass = 'bg-rose-950/40 border-l-4 border-rose-400 animate-pulse text-rose-200 shadow-[inset_0_0_12px_rgba(244,63,94,0.25)]';
+                            pulseRowClass = 'bg-rose-950/35 text-rose-200';
                           } else if (isPanelActive) {
-                            pulseRowClass = 'bg-sky-950/40 border-l-2 border-sky-400';
+                            pulseRowClass = 'bg-sky-950/35 ring-1 ring-inset ring-sky-500/40';
                           } else {
                             pulseRowClass = 'hover:bg-stone-900/60';
                           }
@@ -507,14 +565,32 @@ export const NepseTerminalView: React.FC<Props> = ({
                           return (
                             <tr
                               key={stock.symbol}
-                              onClick={() => setSelectedPanelStock(stock)}
+                              onClick={() => {
+                                setSelectedPanelStock(stock);
+                                setShowBrokerPanel(true);
+                              }}
                               className={`transition-colors cursor-pointer group ${pulseRowClass}`}
                             >
+                              <td className="py-2.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleWatchlist(stock.symbol)}
+                                  aria-label={isPinned ? `Unpin ${stock.symbol} from watchlist` : `Pin ${stock.symbol} to watchlist`}
+                                  title={isPinned ? 'Remove from Watchlist' : 'Pin to Watchlist'}
+                                  className={`p-1 rounded transition-colors cursor-pointer ${
+                                    isPinned
+                                      ? 'text-amber-400 bg-amber-500/15'
+                                      : 'text-stone-500 hover:text-amber-300 hover:bg-stone-800/80'
+                                  }`}
+                                >
+                                  <Bookmark className={`w-3.5 h-3.5 ${isPinned ? 'fill-amber-400' : ''}`} />
+                                </button>
+                              </td>
                               <td className="py-2.5 px-3 font-mono font-bold text-white text-sm">
                                 <div className="flex items-center gap-1.5">
                                   <span>{stock.symbol}</span>
                                   {isBullishSurge && (
-                                    <span className="inline-flex items-center px-1 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 animate-pulse gap-0.5">
+                                    <span className="inline-flex items-center px-1 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/30 text-emerald-300 border border-emerald-400/50 gap-0.5">
                                       <Zap className="w-2.5 h-2.5" />
                                       <span>+{vol.delta15m}% 15m</span>
                                     </span>
@@ -598,9 +674,46 @@ export const NepseTerminalView: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Right Side-Panel: BROKER FLOOR ACTIVITY & LEVEL-2 ORDER BOOK FOR SELECTED STOCK */}
+              {/* Right Side-Panel: SINGLE-STOCK FLOOR INSPECTOR */}
               {showBrokerPanel && selectedPanelStock && (
                 <div className="w-full xl:w-[410px] shrink-0 border border-stone-800 rounded-lg p-4 bg-stone-950/90 shadow-xl space-y-4">
+                  {/* Clear Inspector Context Header */}
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-stone-800">
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-stone-400">
+                        Single-Stock Floor Inspector
+                      </div>
+                      <div className="text-xs font-mono font-bold text-white">
+                        {selectedPanelStock.symbol} · {panelMode === 'broker_activity' ? 'Broker Flow' : panelMode === 'order_book' ? 'Order Book' : 'News'}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleWatchlist(selectedPanelStock.symbol)}
+                        className={`px-2 py-1 rounded text-[11px] font-mono flex items-center gap-1 border transition-colors cursor-pointer ${
+                          watchlistSet.has(selectedPanelStock.symbol)
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                            : 'bg-stone-900 hover:bg-stone-800 text-stone-300 border-stone-800'
+                        }`}
+                        title={watchlistSet.has(selectedPanelStock.symbol) ? 'Remove from Watchlist' : 'Pin to Watchlist'}
+                      >
+                        <Bookmark className={`w-3 h-3 ${watchlistSet.has(selectedPanelStock.symbol) ? 'fill-amber-400 text-amber-400' : ''}`} />
+                        <span>{watchlistSet.has(selectedPanelStock.symbol) ? 'Pinned' : 'Pin'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBrokerPanel(false)}
+                        aria-label="Close floor inspector panel"
+                        title="Hide Inspector Panel"
+                        className="p-1 rounded bg-stone-900 hover:bg-stone-800 text-stone-400 hover:text-white border border-stone-800 transition-colors cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Mode Selector Toggle */}
                   <div className="flex items-center gap-1 p-1 bg-stone-900 rounded-lg border border-stone-800 text-[11px] font-mono">
                     <button
@@ -891,18 +1004,33 @@ export const NepseTerminalView: React.FC<Props> = ({
                     onChange={(e) => setFsBrokerFilter(e.target.value)}
                     className="px-2.5 py-1 bg-stone-900 border border-stone-700 rounded text-white text-xs focus:outline-none focus:border-sky-500"
                   >
-                    <option value="ALL">All Brokers</option>
-                    {Object.values(NEPSE_BROKERS).map((b) => (
+                    <option value="ALL">All Brokers ({Object.keys(floorsheetBrokers).length})</option>
+                    {Object.values(floorsheetBrokers).map((b) => (
                       <option key={b.brokerNo} value={b.brokerNo}>
                         #{b.brokerNo} - {b.name}
                       </option>
                     ))}
                   </select>
                 </div>
+
+                {floorsheetDates.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-stone-400">Session:</span>
+                    <select
+                      value={floorsheetDate}
+                      onChange={(e) => void loadFloorsheet({ date: e.target.value, limit: 2500 })}
+                      className="px-2.5 py-1 bg-stone-900 border border-stone-700 rounded text-sky-300 text-xs focus:outline-none focus:border-sky-500 font-mono"
+                    >
+                      {floorsheetDates.map((d) => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="text-xs text-stone-400 font-mono">
-                Showing {filteredTrades.length} of {RECENT_FLOORSHEET_TRADES.length} trades
+                Showing {filteredTrades.length} of {floorsheetTrades.length} trades ({floorsheetDate || 'Active Session'})
               </div>
             </div>
 
@@ -923,9 +1051,9 @@ export const NepseTerminalView: React.FC<Props> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-900 font-mono">
-                    {filteredTrades.map((t) => {
-                      const buyer = NEPSE_BROKERS[t.buyerBroker];
-                      const seller = NEPSE_BROKERS[t.sellerBroker];
+                    {filteredTrades.slice(0, 250).map((t) => {
+                      const buyer = floorsheetBrokers[t.buyerBroker];
+                      const seller = floorsheetBrokers[t.sellerBroker];
                       return (
                         <tr key={t.tradeId} className="hover:bg-stone-900/50 transition-colors">
                           <td className="py-2 px-3 text-stone-400 text-[11px]">#{t.tradeId}</td>
