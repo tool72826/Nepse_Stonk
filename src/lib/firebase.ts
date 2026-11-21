@@ -25,9 +25,13 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AgmVideoSummary,
   CompanyDossier,
+  CorporatePersonProfile,
+  CorporatePublication,
   EditorialNewsArticle,
   StrategyBlueprint,
+  VettedVideoBriefing,
   WalkForwardResultPayload,
   BacktestResultPayload
 } from '../types/researchAndStrategy';
@@ -219,7 +223,11 @@ export async function readDossierFromFirestoreCache(symbol: string): Promise<Com
       groundingOutlets: Array.isArray(d.groundingOutlets) ? d.groundingOutlets : [],
       currentSituation: d.currentSituation,
       futureProjects: Array.isArray(d.futureProjects) ? d.futureProjects : [],
-      companyNews: []
+      companyNews: [],
+      agmBriefings: Array.isArray(d.agmBriefings) ? d.agmBriefings : [],
+      vettedVideos: Array.isArray(d.vettedVideos) ? d.vettedVideos : [],
+      publications: Array.isArray(d.publications) ? d.publications : [],
+      keyPeople: Array.isArray(d.keyPeople) ? d.keyPeople : [],
     } as CompanyDossier;
   } catch (error) {
     // Non-blocking fallback when unauthenticated or rules reject missing cache
@@ -235,6 +243,22 @@ export async function syncDossierToFirestoreCache(dossier: CompanyDossier): Prom
   const sym = sanitizeDocId(dossier.symbol.toUpperCase());
   const docPath = `tickerDossiers/${sym}`;
   const ref = doc(db, 'tickerDossiers', sym);
+  const safePeople: CorporatePersonProfile[] = (dossier.keyPeople || []).slice(0, 25).map((p, idx) => ({
+    id: sanitizeDocId(p.id || `person_${sym}_${idx}`),
+    fullName: String(p.fullName || 'Board Representative').slice(0, 100),
+    roleTitle: String(p.roleTitle || 'Director').slice(0, 100),
+    category: p.category === 'EXECUTIVE' || p.category === 'PROMOTER' ? p.category : 'BOARD',
+    tenureLabel: String(p.tenureLabel || 'Current Term').slice(0, 60),
+    ownershipPct: typeof p.ownershipPct === 'number' && Number.isFinite(p.ownershipPct) ? p.ownershipPct : null,
+    backgroundSummary: String(p.backgroundSummary || '').slice(0, 600),
+    governanceNote: String(p.governanceNote || '').slice(0, 400),
+    interlockingCompanies: (p.interlockingCompanies || []).slice(0, 12).map((link) => ({
+      symbol: String(link.symbol || '').slice(0, 20),
+      companyName: String(link.companyName || '').slice(0, 120),
+      role: String(link.role || '').slice(0, 80),
+    })),
+  }));
+
   const payload = {
     symbol: sym,
     companyName: String(dossier.companyName || sym).slice(0, 140),
@@ -245,6 +269,10 @@ export async function syncDossierToFirestoreCache(dossier: CompanyDossier): Prom
     currentSituation: dossier.currentSituation,
     futureProjects: (dossier.futureProjects || []).slice(0, 15),
     groundingOutlets: (dossier.groundingOutlets || []).map((o) => String(o).slice(0, 80)).slice(0, 20),
+    agmBriefings: (dossier.agmBriefings || []).slice(0, 10),
+    vettedVideos: (dossier.vettedVideos || []).slice(0, 15),
+    publications: (dossier.publications || []).slice(0, 20),
+    keyPeople: safePeople,
   };
 
   try {
@@ -264,6 +292,10 @@ export async function syncDossierToFirestoreCache(dossier: CompanyDossier): Prom
         currentSituation: payload.currentSituation,
         futureProjects: payload.futureProjects,
         groundingOutlets: payload.groundingOutlets,
+        agmBriefings: payload.agmBriefings,
+        vettedVideos: payload.vettedVideos,
+        publications: payload.publications,
+        keyPeople: payload.keyPeople,
         updatedAt: serverTimestamp(),
       });
     }
@@ -344,6 +376,225 @@ export async function syncNewsToFirestoreCache(articles: EditorialNewsArticle[])
           symbols: base.symbols,
           bodyParagraphs: base.bodyParagraphs,
           takeaways: base.takeaways,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  }
+}
+
+export async function readVettedMediaFromFirestoreCache(): Promise<{
+  agmBriefings: AgmVideoSummary[];
+  vettedVideos: VettedVideoBriefing[];
+  publications: CorporatePublication[];
+}> {
+  const pathStr = 'vettedMedia';
+  try {
+    const q = query(
+      collection(db, pathStr),
+      where('visibility', '==', 'public'),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const agmBriefings: AgmVideoSummary[] = [];
+    const vettedVideos: VettedVideoBriefing[] = [];
+    const publications: CorporatePublication[] = [];
+
+    for (const d of snap.docs) {
+      const data = d.data();
+      const payload = (data.payload || {}) as Record<string, any>;
+      if (data.mediaType === 'AGM_VIDEO') {
+        agmBriefings.push({
+          id: data.mediaId || d.id,
+          symbol: String(payload.symbol || data.symbols?.[0] || 'NEPSE'),
+          companyName: String(payload.companyName || data.title),
+          title: data.title,
+          fiscalYear: String(payload.fiscalYear || ''),
+          meetingDate: data.publishedAt,
+          videoId: data.videoId ? String(data.videoId) : null,
+          channelName: data.channelOrIssuer,
+          durationLabel: String(payload.durationLabel || 'Recorded Session'),
+          isEmbedVerified: Boolean(payload.isEmbedVerified && data.videoId),
+          embedCheckNote: String(payload.embedCheckNote || ''),
+          summaryText: String(payload.summaryText || ''),
+          keyResolutions: Array.isArray(payload.keyResolutions) ? payload.keyResolutions : (data.summaryBullets || []),
+          dividendAndCapital: Array.isArray(payload.dividendAndCapital) ? payload.dividendAndCapital : [],
+          managementQaHighlights: Array.isArray(payload.managementQaHighlights) ? payload.managementQaHighlights : [],
+          operationalOutlook: Array.isArray(payload.operationalOutlook) ? payload.operationalOutlook : [],
+          sourceLabel: String(payload.sourceLabel || data.channelOrIssuer)
+        });
+      } else if (data.mediaType === 'VETTED_YOUTUBE') {
+        vettedVideos.push({
+          id: data.mediaId || d.id,
+          title: data.title,
+          channelName: data.channelOrIssuer,
+          channelTier: payload.channelTier || 'Independent Analyst',
+          publishedAt: data.publishedAt,
+          videoId: data.videoId ? String(data.videoId) : null,
+          durationLabel: String(payload.durationLabel || 'Video Briefing'),
+          symbols: Array.isArray(data.symbols) ? data.symbols : [],
+          isEmbedVerified: Boolean(payload.isEmbedVerified && data.videoId),
+          embedCheckNote: String(payload.embedCheckNote || ''),
+          verdict: data.verdict,
+          trustScore: Number(data.trustScore || 0),
+          vettingRationale: String(payload.vettingRationale || ''),
+          summaryBullets: Array.isArray(data.summaryBullets) ? data.summaryBullets : [],
+          claimChecks: Array.isArray(payload.claimChecks) ? payload.claimChecks : [],
+          corroboratingNotices: Array.isArray(payload.corroboratingNotices) ? payload.corroboratingNotices : []
+        });
+      } else if (data.mediaType === 'PUBLICATION') {
+        publications.push({
+          id: data.mediaId || d.id,
+          kind: payload.kind || 'OFFICIAL_NOTICE',
+          issuerOrOutlet: data.channelOrIssuer,
+          publishedAt: data.publishedAt,
+          referenceCode: String(payload.referenceCode || ''),
+          title: data.title,
+          summary: String(payload.summary || ''),
+          bulletPoints: Array.isArray(data.summaryBullets) ? data.summaryBullets : [],
+          fullTextParagraphs: Array.isArray(payload.fullTextParagraphs) ? payload.fullTextParagraphs : [],
+          symbols: Array.isArray(data.symbols) ? data.symbols : []
+        });
+      }
+    }
+    return { agmBriefings, vettedVideos, publications };
+  } catch (error) {
+    console.debug('[FirestoreCache] Vetted media read skipped:', error);
+    return { agmBriefings: [], vettedVideos: [], publications: [] };
+  }
+}
+
+export async function syncVettedMediaToFirestoreCache(params: {
+  agmBriefings?: AgmVideoSummary[];
+  vettedVideos?: VettedVideoBriefing[];
+  publications?: CorporatePublication[];
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  type SyncRecord = {
+    mediaId: string;
+    mediaType: 'AGM_VIDEO' | 'VETTED_YOUTUBE' | 'PUBLICATION';
+    title: string;
+    channelOrIssuer: string;
+    publishedAt: string;
+    videoId: string;
+    trustScore: number;
+    verdict: 'VERIFIED' | 'PARTIALLY_CORROBORATED' | 'NEEDS_CAUTION' | 'UNVERIFIED_RUMOR';
+    symbols: string[];
+    summaryBullets: string[];
+    payload: Record<string, unknown>;
+  };
+
+  const queue: SyncRecord[] = [];
+
+  for (const agm of (params.agmBriefings || []).slice(0, 4)) {
+    queue.push({
+      mediaId: sanitizeDocId(agm.id, `agm_${Date.now()}`),
+      mediaType: 'AGM_VIDEO',
+      title: String(agm.title).slice(0, 240),
+      channelOrIssuer: String(agm.channelName || agm.sourceLabel || 'Company AGM').slice(0, 100),
+      publishedAt: String(agm.meetingDate || agm.fiscalYear || 'Recent').slice(0, 48),
+      videoId: agm.videoId ? String(agm.videoId).slice(0, 16) : '',
+      trustScore: agm.isEmbedVerified ? 92 : 85,
+      verdict: 'VERIFIED',
+      symbols: [String(agm.symbol || 'NEPSE').slice(0, 20)],
+      summaryBullets: [...(agm.keyResolutions || []), ...(agm.dividendAndCapital || [])]
+        .map((s) => String(s).slice(0, 600))
+        .slice(0, 16),
+      payload: {
+        symbol: agm.symbol,
+        companyName: agm.companyName,
+        fiscalYear: agm.fiscalYear,
+        durationLabel: agm.durationLabel,
+        isEmbedVerified: agm.isEmbedVerified,
+        embedCheckNote: agm.embedCheckNote,
+        summaryText: String(agm.summaryText || '').slice(0, 2000),
+        keyResolutions: (agm.keyResolutions || []).slice(0, 8),
+        dividendAndCapital: (agm.dividendAndCapital || []).slice(0, 8),
+        managementQaHighlights: (agm.managementQaHighlights || []).slice(0, 8),
+        operationalOutlook: (agm.operationalOutlook || []).slice(0, 8),
+        sourceLabel: agm.sourceLabel
+      }
+    });
+  }
+
+  for (const vid of (params.vettedVideos || []).slice(0, 4)) {
+    queue.push({
+      mediaId: sanitizeDocId(vid.id, `vid_${Date.now()}`),
+      mediaType: 'VETTED_YOUTUBE',
+      title: String(vid.title).slice(0, 240),
+      channelOrIssuer: String(vid.channelName || 'Financial Media').slice(0, 100),
+      publishedAt: String(vid.publishedAt || 'Recent').slice(0, 48),
+      videoId: vid.videoId ? String(vid.videoId).slice(0, 16) : '',
+      trustScore: Math.max(0, Math.min(100, Math.round(vid.trustScore || 0))),
+      verdict: vid.verdict,
+      symbols: (vid.symbols || []).map((s) => String(s).slice(0, 20)).slice(0, 20),
+      summaryBullets: (vid.summaryBullets || []).map((s) => String(s).slice(0, 600)).slice(0, 16),
+      payload: {
+        channelTier: vid.channelTier,
+        durationLabel: vid.durationLabel,
+        isEmbedVerified: vid.isEmbedVerified,
+        embedCheckNote: vid.embedCheckNote,
+        vettingRationale: String(vid.vettingRationale || '').slice(0, 1000),
+        claimChecks: (vid.claimChecks || []).slice(0, 8),
+        corroboratingNotices: (vid.corroboratingNotices || []).slice(0, 8)
+      }
+    });
+  }
+
+  for (const pub of (params.publications || []).slice(0, 4)) {
+    queue.push({
+      mediaId: sanitizeDocId(pub.id, `pub_${Date.now()}`),
+      mediaType: 'PUBLICATION',
+      title: String(pub.title).slice(0, 240),
+      channelOrIssuer: String(pub.issuerOrOutlet || 'NEPSE Official').slice(0, 100),
+      publishedAt: String(pub.publishedAt || 'Recent').slice(0, 48),
+      videoId: '',
+      trustScore: pub.kind === 'OFFICIAL_NOTICE' || pub.kind === 'REGULATORY_CIRCULAR' ? 96 : 88,
+      verdict: 'VERIFIED',
+      symbols: (pub.symbols || []).map((s) => String(s).slice(0, 20)).slice(0, 20),
+      summaryBullets: (pub.bulletPoints || []).map((s) => String(s).slice(0, 600)).slice(0, 16),
+      payload: {
+        kind: pub.kind,
+        referenceCode: pub.referenceCode,
+        summary: String(pub.summary || '').slice(0, 1200),
+        fullTextParagraphs: (pub.fullTextParagraphs || []).slice(0, 12)
+      }
+    });
+  }
+
+  for (const rec of queue.slice(0, 10)) {
+    const docPath = `vettedMedia/${rec.mediaId}`;
+    const ref = doc(db, 'vettedMedia', rec.mediaId);
+    try {
+      const existingSnap = await getDoc(ref);
+      const base = {
+        ...rec,
+        visibility: 'public',
+        updatedBy: user.uid
+      };
+      if (!existingSnap.exists()) {
+        await setDoc(ref, {
+          ...base,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, {
+          mediaType: base.mediaType,
+          title: base.title,
+          channelOrIssuer: base.channelOrIssuer,
+          publishedAt: base.publishedAt,
+          videoId: base.videoId,
+          trustScore: base.trustScore,
+          verdict: base.verdict,
+          updatedBy: base.updatedBy,
+          symbols: base.symbols,
+          summaryBullets: base.summaryBullets,
+          payload: base.payload,
           updatedAt: serverTimestamp(),
         });
       }

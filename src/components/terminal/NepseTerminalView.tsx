@@ -28,7 +28,10 @@ import {
   Bookmark,
   X,
   Flame,
-  CandlestickChart
+  CandlestickChart,
+  ArrowUpRight,
+  ArrowDownRight,
+  Minus
 } from 'lucide-react';
 import { AppNavSection } from '../xr/TopMarketBar';
 import { TechnicalChartWorkspace } from './TechnicalChartWorkspace';
@@ -74,6 +77,8 @@ import {
 } from '../../services/institutionalSmartMoney';
 import { NepseNewsWorkspace } from '../news/NepseNewsWorkspace';
 import { StrategyLabWorkspace } from '../strategy/StrategyLabWorkspace';
+import { OneClickTradeModal } from './OneClickTradeModal';
+import { StockContextMenu } from './StockContextMenu';
 
 interface Props {
   stocks: NepseStock[];
@@ -89,6 +94,7 @@ interface Props {
   watchlistSymbols: string[];
   onToggleWatchlist: (symbol: string) => void;
   onClearWatchlist: () => void;
+  onViewReport?: (symbol: string) => void;
 }
 
 type BrokerSubTab = 'floorsheet' | 'broker_flow';
@@ -114,8 +120,11 @@ export const NepseTerminalView: React.FC<Props> = ({
   watchlistSymbols,
   onToggleWatchlist,
   onClearWatchlist,
+  onViewReport,
 }) => {
   const [brokerSubTab, setBrokerSubTab] = useState<BrokerSubTab>('floorsheet');
+  const [tradeModalStock, setTradeModalStock] = useState<NepseStock | null>(null);
+  const [inspectorContextMenu, setInspectorContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [analyticsSubTab, setAnalyticsSubTab] = useState<AnalyticsSubTab>('heatmap');
   const [searchQuery, setSearchQuery] = useState('');
   const [assetFilter, setAssetFilter] = useState<'ALL' | AssetClass>('ALL');
@@ -388,6 +397,35 @@ export const NepseTerminalView: React.FC<Props> = ({
   }, [assetFilter]);
   const watchlistSet = useMemo(() => new Set(watchlistSymbols), [watchlistSymbols]);
 
+  const marketSentiment = useMemo(() => {
+    let gainers = 0;
+    let losers = 0;
+    let unchanged = 0;
+    for (const s of stocks) {
+      if (s.change > 0) gainers += 1;
+      else if (s.change < 0) losers += 1;
+      else unchanged += 1;
+    }
+    const total = stocks.length;
+    const ratio = losers > 0 ? gainers / losers : gainers > 0 ? gainers : 1;
+    let label = 'Neutral';
+    let tone: 'emerald' | 'rose' | 'stone' = 'stone';
+    if (ratio >= 1.75) {
+      label = 'Strongly Bullish';
+      tone = 'emerald';
+    } else if (ratio >= 1.15) {
+      label = 'Bullish';
+      tone = 'emerald';
+    } else if (ratio <= 0.57) {
+      label = 'Strongly Bearish';
+      tone = 'rose';
+    } else if (ratio <= 0.87) {
+      label = 'Bearish';
+      tone = 'rose';
+    }
+    return { gainers, losers, unchanged, total, ratio, label, tone };
+  }, [stocks]);
+
   return (
     <div className="w-full min-h-full bg-[#090b0e] text-stone-200 font-sans pb-16">
       {/* Top High-Density Market Tape Banner */}
@@ -418,19 +456,48 @@ export const NepseTerminalView: React.FC<Props> = ({
           <div className="hidden md:flex items-center gap-2 text-stone-400 border-l border-stone-800 pl-6">
             <span>Market Breadth</span>
             <span className="font-mono tabular-nums text-emerald-400 font-medium">
-              {stocks.filter((s) => s.change > 0).length} Up
+              {marketSentiment.gainers} Up
             </span>
             <span className="text-stone-600">/</span>
             <span className="font-mono tabular-nums text-rose-400 font-medium">
-              {stocks.filter((s) => s.change < 0).length} Down
+              {marketSentiment.losers} Down
             </span>
             <span className="text-stone-600">/</span>
             <span className="font-mono tabular-nums text-stone-400 font-medium">
-              {stocks.filter((s) => s.change === 0).length} Unch.
+              {marketSentiment.unchanged} Unch.
             </span>
           </div>
 
-          <div className="hidden lg:flex items-center gap-2 text-stone-400 border-l border-stone-800 pl-6">
+          <div
+            className="hidden lg:flex items-center gap-2 text-stone-400 border-l border-stone-800 pl-6"
+            title={`Aggregate Gainers vs Losers Ratio: ${marketSentiment.gainers} advancing / ${marketSentiment.losers} declining`}
+          >
+            <span>Market Sentiment</span>
+            <span
+              className={`inline-flex items-center gap-1 font-mono tabular-nums font-bold ${
+                marketSentiment.tone === 'emerald'
+                  ? 'text-emerald-400'
+                  : marketSentiment.tone === 'rose'
+                  ? 'text-rose-400'
+                  : 'text-stone-300'
+              }`}
+            >
+              {marketSentiment.tone === 'emerald' ? (
+                <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+              ) : marketSentiment.tone === 'rose' ? (
+                <TrendingDown className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Minus className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{marketSentiment.label}</span>
+            </span>
+            <span className="text-stone-600">·</span>
+            <span className="font-mono tabular-nums text-stone-200 font-semibold">
+              A/D {marketSentiment.ratio.toFixed(2)}x
+            </span>
+          </div>
+
+          <div className="hidden 2xl:flex items-center gap-2 text-stone-400 border-l border-stone-800 pl-6">
             <span>Listed Universe</span>
             <span className="font-mono tabular-nums text-sky-400 font-semibold">
               {stocks.length} Companies
@@ -1246,9 +1313,15 @@ export const NepseTerminalView: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* Right Side-Panel: SINGLE-STOCK FLOOR INSPECTOR */}
+              {/* Right Side-Panel: SINGLE-STOCK FLOOR INSPECTOR (Right-Click Menu Enabled) */}
               {showBrokerPanel && selectedPanelStock && (
-                <div className="w-full xl:w-[410px] shrink-0 border border-stone-800 rounded-lg p-4 bg-stone-950/90 shadow-xl space-y-4">
+                <div
+                  className="w-full xl:w-[410px] shrink-0 border border-stone-800 rounded-lg p-4 bg-stone-950/90 shadow-xl space-y-4"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setInspectorContextMenu({ x: e.clientX, y: e.clientY });
+                  }}
+                >
                   {/* Clear Inspector Context Header */}
                   <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-stone-800">
                     <div>
@@ -1359,31 +1432,64 @@ export const NepseTerminalView: React.FC<Props> = ({
                       {selectedPanelStock.name}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 p-2 bg-stone-900/60 rounded border border-stone-800/80 text-xs font-mono">
-                      <div>
-                        <span className="text-[10px] text-stone-400">LTP / Change</span>
-                        <div className="font-bold text-white text-sm">
-                          रू {selectedPanelStock.ltp.toFixed(1)}{' '}
-                          <span
-                            className={`text-xs ${
-                              selectedPanelStock.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    <div className="relative p-2.5 bg-stone-900/60 rounded-lg border border-stone-800/80 text-xs font-mono space-y-2">
+                      <div className="grid grid-cols-2 gap-2 items-start">
+                        <div>
+                          <span className="text-[10px] text-stone-400 block">LTP / Change</span>
+                          <div className="font-bold text-white text-sm tabular-nums flex items-center gap-1 flex-wrap">
+                            <span>रू {selectedPanelStock.ltp.toFixed(1)}</span>
+                            {selectedPanelStock.changePercent > 0 ? (
+                              <ArrowUpRight
+                                aria-label="Daily trend up"
+                                className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                              />
+                            ) : selectedPanelStock.changePercent < 0 ? (
+                              <ArrowDownRight
+                                aria-label="Daily trend down"
+                                className="w-3.5 h-3.5 text-rose-400 shrink-0"
+                              />
+                            ) : (
+                              <Minus
+                                aria-label="Daily trend flat"
+                                className="w-3.5 h-3.5 text-stone-400 shrink-0"
+                              />
+                            )}
+                            <span
+                              className={`text-xs ${
+                                selectedPanelStock.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              ({selectedPanelStock.changePercent >= 0 ? '+' : ''}
+                              {selectedPanelStock.changePercent.toFixed(2)}%)
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-stone-400 font-mono block">Net Turnover</span>
+                          <div
+                            className={`font-bold text-sm tabular-nums ${
+                              stockBrokerActivity.netAmount >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
-                            ({selectedPanelStock.changePercent >= 0 ? '+' : ''}
-                            {selectedPanelStock.changePercent.toFixed(2)}%)
-                          </span>
+                            {stockBrokerActivity.netAmount >= 0 ? '+' : ''}रू{' '}
+                            {(stockBrokerActivity.netAmount / 100000).toFixed(1)} Lakhs
+                          </div>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <span className="text-[10px] text-stone-400 font-mono">Net Turnover</span>
-                        <div
-                          className={`font-bold text-sm tabular-nums ${
-                            stockBrokerActivity.netAmount >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
+
+                      <div className="pt-2 border-t border-stone-800/80 flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-stone-500">
+                          Right-click inspector for quick actions
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTradeModalStock(selectedPanelStock)}
+                          className="px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-[11px] flex items-center gap-1 shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          title="Open One-Click Simulated Trade & Broker TMS Portal Prep"
                         >
-                          {stockBrokerActivity.netAmount >= 0 ? '+' : ''}रू{' '}
-                          {(stockBrokerActivity.netAmount / 100000).toFixed(1)} Lakhs
-                        </div>
+                          <Zap className="w-3 h-3" />
+                          <span>One-Click Trade</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -2191,6 +2297,39 @@ export const NepseTerminalView: React.FC<Props> = ({
             : undefined
         }
       />
+
+      {/* Simulated One-Click Trade & Broker TMS Prep Modal */}
+      {tradeModalStock && (
+        <OneClickTradeModal
+          isOpen={Boolean(tradeModalStock)}
+          onClose={() => setTradeModalStock(null)}
+          stock={tradeModalStock}
+          brokersMap={mergedBrokersMap}
+        />
+      )}
+
+      {/* Side Floor Inspector Right-Click Context Menu */}
+      {selectedPanelStock && (
+        <StockContextMenu
+          position={inspectorContextMenu}
+          symbol={selectedPanelStock.symbol}
+          isWatched={watchlistSet.has(selectedPanelStock.symbol)}
+          onClose={() => setInspectorContextMenu(null)}
+          onOneClickTrade={() => setTradeModalStock(selectedPanelStock)}
+          onViewReport={(sym) => {
+            if (onViewReport) {
+              onViewReport(sym);
+            } else {
+              onSelectStock(selectedPanelStock);
+            }
+          }}
+          onToggleWatchlist={onToggleWatchlist}
+          onOpenTechnicalChart={(sym) => {
+            if (onSelectChartSymbol) onSelectChartSymbol(sym);
+            onSelectSection('technical_chart');
+          }}
+        />
+      )}
     </div>
   );
 };

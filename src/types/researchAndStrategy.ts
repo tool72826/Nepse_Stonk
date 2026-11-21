@@ -56,6 +56,96 @@ export interface CompanySituationReport {
   keyRisks: string[];
 }
 
+export interface AgmVideoSummary {
+  id: string;
+  symbol: string;
+  companyName: string;
+  title: string;
+  fiscalYear: string;
+  meetingDate: string;
+  videoId: string | null;
+  channelName: string;
+  durationLabel: string;
+  isEmbedVerified: boolean;
+  embedCheckNote: string;
+  summaryText: string;
+  keyResolutions: string[];
+  dividendAndCapital: string[];
+  managementQaHighlights: string[];
+  operationalOutlook: string[];
+  sourceLabel: string;
+}
+
+export type VettingVerdict =
+  | 'VERIFIED'
+  | 'PARTIALLY_CORROBORATED'
+  | 'NEEDS_CAUTION'
+  | 'UNVERIFIED_RUMOR';
+
+export interface VettedClaimCheck {
+  claim: string;
+  status: 'CORROBORATED' | 'UNVERIFIED' | 'CONTRADICTED';
+  matchedNoticeOrFiling: string;
+}
+
+export interface VettedVideoBriefing {
+  id: string;
+  title: string;
+  channelName: string;
+  channelTier: 'Official / Exchange' | 'Established Financial Media' | 'Independent Analyst';
+  publishedAt: string;
+  videoId: string | null;
+  durationLabel: string;
+  symbols: string[];
+  isEmbedVerified: boolean;
+  embedCheckNote: string;
+  verdict: VettingVerdict;
+  trustScore: number;
+  vettingRationale: string;
+  summaryBullets: string[];
+  claimChecks: VettedClaimCheck[];
+  corroboratingNotices: string[];
+}
+
+export type PublicationKind =
+  | 'OFFICIAL_NOTICE'
+  | 'NEWSLETTER'
+  | 'AGM_CALL'
+  | 'REGULATORY_CIRCULAR';
+
+export interface CorporatePublication {
+  id: string;
+  kind: PublicationKind;
+  issuerOrOutlet: string;
+  publishedAt: string;
+  referenceCode: string;
+  title: string;
+  summary: string;
+  bulletPoints: string[];
+  fullTextParagraphs: string[];
+  symbols: string[];
+}
+
+export type PersonRoleCategory = 'BOARD' | 'EXECUTIVE' | 'PROMOTER';
+
+export interface InterlockingCompanyLink {
+  symbol: string;
+  companyName: string;
+  role: string;
+}
+
+export interface CorporatePersonProfile {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  category: PersonRoleCategory;
+  tenureLabel: string;
+  ownershipPct: number | null;
+  backgroundSummary: string;
+  governanceNote: string;
+  interlockingCompanies: InterlockingCompanyLink[];
+}
+
 export interface CompanyDossier {
   symbol: string;
   companyName: string;
@@ -66,6 +156,20 @@ export interface CompanyDossier {
   currentSituation: CompanySituationReport;
   futureProjects: CompanyFutureProject[];
   companyNews: EditorialNewsArticle[];
+  agmBriefings?: AgmVideoSummary[];
+  vettedVideos?: VettedVideoBriefing[];
+  publications?: CorporatePublication[];
+  keyPeople?: CorporatePersonProfile[];
+}
+
+export interface MarketNewsFeedPayload {
+  researchedAt: string;
+  isWebGrounded: boolean;
+  outlets: string[];
+  articles: EditorialNewsArticle[];
+  agmBriefings: AgmVideoSummary[];
+  vettedVideos: VettedVideoBriefing[];
+  publications: CorporatePublication[];
 }
 
 export type StrategyMetricKey =

@@ -23,6 +23,10 @@ import {
   getMarketNewsFeedServer
 } from "./server/services/companyResearchService.ts";
 import {
+  discoverTickerIntelligence,
+  getCorporatePeopleForSymbol
+} from "./server/services/corporateIntelligenceEngine.ts";
+import {
   runBacktestServer,
   runWalkForwardServer
 } from "./server/services/backtestEngine.ts";
@@ -63,90 +67,110 @@ async function startServer() {
 
   app.post("/api/tts", async (req, res) => {
     try {
-      const { text } = req.body;
-      if (!text) {
-        return res.status(400).json({ error: "Missing text." });
+      const { text, style, voiceName } = req.body ?? {};
+      const trimmedText = typeof text === "string" ? text.trim().slice(0, 4000) : "";
+      if (!trimmedText) {
+        return res.status(400).json({ error: "Missing text for speech synthesis." });
       }
 
       if (!process.env.GEMINI_API_KEY) {
         return res.status(500).json({ error: "GEMINI_API_KEY is not configured on the server." });
       }
 
-      const ai = new GoogleGenAI({ 
+      const allowedVoices = new Set(["Puck", "Charon", "Kore", "Fenrir", "Zephyr"]);
+      const selectedVoice =
+        typeof voiceName === "string" && allowedVoices.has(voiceName) ? voiceName : "Kore";
+      const selectedStyle =
+        typeof style === "string" && style.trim().length > 0
+          ? style.trim()
+          : "Clear, authoritative financial news anchor";
+
+      const ai = new GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY,
         httpOptions: {
           headers: {
-            'User-Agent': 'aistudio-build'
-          }
-        }
+            "User-Agent": "aistudio-build",
+          },
+        },
       });
-      const interaction = await ai.interactions.create({
-        model: 'gemini-3.8-flash-tts',
-        input: text,
-        response_modalities: ['audio'],
-        generation_config: {
-          speech_config: [
-            {
-              speaker: "Speaker 1",
-              language: "en-us",
-              voice: "kore"
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3.8-flash-lite-tts",
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: trimmedText,
+                speechMetadata: {
+                  style: selectedStyle,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: selectedVoice },
             },
-            {
-              speaker: "Speaker 2",
-              language: "en-us",
-              voice: "aoede"
-            }
-          ]
-        }
+          },
+        },
       });
 
-      let audioBuffer = null;
-      let mimeType = "audio/wav";
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p: any) => Boolean(p?.inlineData?.data));
+      const base64Audio = audioPart?.inlineData?.data;
+      const rawMimeType = (audioPart?.inlineData?.mimeType || "").toLowerCase();
 
-      for (const step of interaction.steps) {
-        if (step.type === 'model_output') {
-          const audioContent = step.content?.find(c => c.type === 'audio');
-          if (audioContent && audioContent.data) {
-            const pcmBuffer = Buffer.from(audioContent.data, 'base64');
-            
-            // If it's raw PCM, wrap it in a WAV header so browsers can play it
-            if (audioContent.mime_type === 'audio/l16' || !audioContent.mime_type) {
-              const sampleRate = 24000;
-              const numChannels = 1;
-              const wavHeader = Buffer.alloc(44);
-              wavHeader.write("RIFF", 0);
-              wavHeader.writeUInt32LE(36 + pcmBuffer.length, 4);
-              wavHeader.write("WAVE", 8);
-              wavHeader.write("fmt ", 12);
-              wavHeader.writeUInt32LE(16, 16);
-              wavHeader.writeUInt16LE(1, 20);
-              wavHeader.writeUInt16LE(numChannels, 22);
-              wavHeader.writeUInt32LE(sampleRate, 24);
-              wavHeader.writeUInt32LE(sampleRate * numChannels * 2, 28);
-              wavHeader.writeUInt16LE(numChannels * 2, 32);
-              wavHeader.writeUInt16LE(16, 34);
-              wavHeader.write("data", 36);
-              wavHeader.writeUInt32LE(pcmBuffer.length, 40);
-              
-              audioBuffer = Buffer.concat([wavHeader, pcmBuffer]);
-              mimeType = "audio/wav";
-            } else {
-              audioBuffer = pcmBuffer;
-              mimeType = audioContent.mime_type;
-            }
-          }
-        }
+      if (!base64Audio) {
+        return res.status(502).json({ error: "TTS model returned no audio content." });
       }
 
-      if (audioBuffer) {
-        res.setHeader("Content-Type", mimeType);
-        res.send(audioBuffer);
+      const decodedBuffer = Buffer.from(base64Audio, "base64");
+      const hasRiffHeader =
+        decodedBuffer.length >= 12 &&
+        decodedBuffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        decodedBuffer.subarray(8, 12).toString("ascii") === "WAVE";
+
+      let audioBuffer: Buffer;
+      let mimeType: string;
+
+      if (hasRiffHeader) {
+        audioBuffer = decodedBuffer;
+        mimeType = "audio/wav";
+      } else if (!rawMimeType || rawMimeType.includes("l16") || rawMimeType.includes("pcm")) {
+        const sampleRate = 24000;
+        const numChannels = 1;
+        const wavHeader = Buffer.alloc(44);
+        wavHeader.write("RIFF", 0);
+        wavHeader.writeUInt32LE(36 + decodedBuffer.length, 4);
+        wavHeader.write("WAVE", 8);
+        wavHeader.write("fmt ", 12);
+        wavHeader.writeUInt32LE(16, 16);
+        wavHeader.writeUInt16LE(1, 20);
+        wavHeader.writeUInt16LE(numChannels, 22);
+        wavHeader.writeUInt32LE(sampleRate, 24);
+        wavHeader.writeUInt32LE(sampleRate * numChannels * 2, 28);
+        wavHeader.writeUInt16LE(numChannels * 2, 32);
+        wavHeader.writeUInt16LE(16, 34);
+        wavHeader.write("data", 36);
+        wavHeader.writeUInt32LE(decodedBuffer.length, 40);
+
+        audioBuffer = Buffer.concat([wavHeader, decodedBuffer]);
+        mimeType = "audio/wav";
       } else {
-        res.status(500).json({ error: "Failed to generate audio content" });
+        audioBuffer = decodedBuffer;
+        mimeType = audioPart?.inlineData?.mimeType || "audio/wav";
       }
+
+      res.setHeader("Content-Type", mimeType);
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(audioBuffer);
     } catch (error: any) {
       console.error("[TTS] Error:", error);
-      res.status(500).json({ error: error.message || "TTS Generation failed" });
+      return res.status(500).json({ error: error?.message || "TTS generation failed" });
     }
   });
 
@@ -589,6 +613,39 @@ Return ONLY valid JSON.`;
     } catch (e: any) {
       console.error("[News API] feed error:", e);
       res.status(500).json({ error: e?.message || "Failed to load NEPSE news stream." });
+    }
+  });
+
+  // On-Demand YouTube Vetting, AGM Video Summarizer & Notice Discovery
+  app.post("/api/research/vet-media", async (req, res) => {
+    try {
+      const rawSymbol = req.body?.symbol ? String(req.body.symbol).trim().toUpperCase() : "";
+      const forceRefresh = req.body?.refresh !== false;
+      if (!rawSymbol) {
+        const feed = await getMarketNewsFeedServer({ forceRefresh });
+        return res.json(feed);
+      }
+      const bundle = await discoverTickerIntelligence(rawSymbol, forceRefresh);
+      res.json(bundle);
+    } catch (e: any) {
+      console.error("[Research API] vet-media error:", e);
+      res.status(500).json({ error: e?.message || "Failed to vet corporate media stream." });
+    }
+  });
+
+  // Corporate Leadership, Promoters & Cross-Company Board Interlocks
+  app.get("/api/research/people/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const forceRefresh = req.query.refresh === "true";
+      const payload = await getCorporatePeopleForSymbol(symbol, forceRefresh);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Research API] people error:", e);
+      res.status(500).json({ error: e?.message || "Failed to resolve corporate leadership profiles." });
     }
   });
 

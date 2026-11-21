@@ -354,6 +354,7 @@ export default function App() {
             watchlistSymbols={watchlistSymbols}
             onToggleWatchlist={toggleWatchlist}
             onClearWatchlist={clearWatchlist}
+            onViewReport={handleViewReport}
           />
         </div>
 

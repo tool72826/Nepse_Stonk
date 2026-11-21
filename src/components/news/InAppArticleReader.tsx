@@ -45,26 +45,15 @@ export const InAppArticleReader: React.FC<ReaderProps> = ({
       ? TrendingDown
       : Minus;
 
-  const sentimentColor =
-    article.sentiment === 'BULLISH'
-      ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
-      : article.sentiment === 'BEARISH'
-      ? 'text-rose-400 border-rose-500/30 bg-rose-500/10'
-      : 'text-stone-300 border-stone-700 bg-stone-900';
-
   return (
     <article className="max-w-2xl mx-auto py-4 px-2 sm:px-4 space-y-6 font-sans text-stone-200 select-text">
       {/* Kicker & Outlet Citation Attribution */}
       <header className="space-y-3 pb-4 border-b border-stone-800">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-sky-300 font-bold uppercase tracking-wider">
-              {article.outletName}
-            </span>
-            <span className="text-stone-500">·</span>
-            <span className="uppercase tracking-widest text-stone-400">
-              {CATEGORY_LABEL[article.category] || article.category}
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <div className="flex items-center gap-2 flex-wrap text-stone-400">
+            <span className="text-sky-300 font-semibold">{article.outletName}</span>
+            <span aria-hidden="true">·</span>
+            <span>{CATEGORY_LABEL[article.category] || article.category}</span>
           </div>
 
           <div className="flex items-center gap-2.5 text-stone-400 tabular-nums">
@@ -72,8 +61,17 @@ export const InAppArticleReader: React.FC<ReaderProps> = ({
               <Calendar className="w-3.5 h-3.5 text-stone-500" />
               <span>{article.publishedAt}</span>
             </span>
-            <span className={`px-2 py-0.5 rounded border text-[10px] font-bold flex items-center gap-1 ${sentimentColor}`}>
-              <SentimentIcon className="w-3 h-3" />
+            <span aria-hidden="true">·</span>
+            <span
+              className={`font-semibold flex items-center gap-1 ${
+                article.sentiment === 'BULLISH'
+                  ? 'text-emerald-400'
+                  : article.sentiment === 'BEARISH'
+                  ? 'text-rose-400'
+                  : 'text-stone-300'
+              }`}
+            >
+              <SentimentIcon className="w-3.5 h-3.5" />
               <span>{article.sentiment}</span>
             </span>
           </div>
@@ -83,7 +81,7 @@ export const InAppArticleReader: React.FC<ReaderProps> = ({
           {article.title}
         </h1>
 
-        <p className="text-sm text-stone-300 leading-relaxed font-medium border-l-2 border-sky-500/60 pl-3.5 py-0.5">
+        <p className="text-sm text-stone-300 leading-relaxed font-medium pt-1">
           {article.summary}
         </p>
       </header>

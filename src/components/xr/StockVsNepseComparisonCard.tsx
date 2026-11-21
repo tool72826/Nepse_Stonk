@@ -9,7 +9,7 @@ import {
   ReferenceLine,
   CartesianGrid
 } from 'recharts';
-import { Scale, TrendingUp, TrendingDown } from 'lucide-react';
+import { Scale, TrendingUp, TrendingDown, Users } from 'lucide-react';
 import { NepseStock } from '../../data/nepseData';
 import { HistoricalPricePoint } from '../../data/nepseHistoryData';
 import { useNepseDailyBenchmark } from '../../services/marketDataService';
@@ -21,6 +21,8 @@ interface Props {
   adjustmentMode: PriceAdjustmentMode;
   stockHigh52w: number;
   stockLow52w: number;
+  allStocks?: NepseStock[];
+  peerHistoryMap?: Record<string, Array<{ date: string; price: number }>>;
 }
 
 type ComparisonWindow = '1M' | '3M' | '6M' | '52W';
@@ -33,6 +35,8 @@ interface ComparisonPoint {
   stockReturnPct: number;
   nepseReturnPct: number;
   alphaPct: number;
+  peerAvgReturnPct: number | null;
+  peerSpreadPct: number | null;
 }
 
 export const StockVsNepseComparisonCard: React.FC<Props> = ({
@@ -40,11 +44,28 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
   stockHistory,
   adjustmentMode,
   stockHigh52w,
-  stockLow52w
+  stockLow52w,
+  allStocks = [],
+  peerHistoryMap = {}
 }) => {
   const [windowRange, setWindowRange] = useState<ComparisonWindow>('52W');
+  const [comparePeers, setComparePeers] = useState<boolean>(false);
   const { series: nepseSeries, currentIndex, high52w: nepseHigh52w, low52w: nepseLow52w, isLoading } =
     useNepseDailyBenchmark(400);
+
+  // Liquid sector peers for optional normalized % return overlay
+  const sectorPeerSymbols = useMemo(() => {
+    return allStocks
+      .filter(
+        (s) =>
+          s.symbol !== stock.symbol &&
+          s.sector === stock.sector &&
+          (peerHistoryMap[s.symbol.toUpperCase()]?.length || 0) >= 2
+      )
+      .sort((a, b) => (b.turnover || 0) - (a.turnover || 0))
+      .slice(0, 15)
+      .map((s) => s.symbol.toUpperCase());
+  }, [allStocks, stock.symbol, stock.sector, peerHistoryMap]);
 
   const comparison = useMemo(() => {
     if (!stockHistory || stockHistory.length < 2 || !nepseSeries || nepseSeries.length < 2) {
@@ -90,10 +111,74 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
 
     const baseStock = matchedRaw[0].stockClose;
     const baseNepse = matchedRaw[0].nepseClose;
+    const windowStartDate = matchedRaw[0].date;
+
+    // Pre-align sector peers when toggled on (normalized from windowStartDate)
+    const alignedPeers = comparePeers
+      ? sectorPeerSymbols
+          .map((sym) => {
+            const rawBars = peerHistoryMap[sym] || [];
+            const sortedBars = [...rawBars]
+              .filter((b) => b.price > 0)
+              .sort((a, b) => a.date.localeCompare(b.date));
+            if (sortedBars.length < 2) return null;
+
+            const exactMap = new Map<string, number>();
+            for (const b of sortedBars) exactMap.set(b.date, b.price);
+
+            // Baseline price at or just prior to windowStartDate (fallback to earliest point inside window)
+            let basePrice = exactMap.get(windowStartDate);
+            if (basePrice === undefined) {
+              const prior = sortedBars.filter((b) => b.date <= windowStartDate);
+              if (prior.length > 0) {
+                basePrice = prior[prior.length - 1].price;
+              } else {
+                const inside = sortedBars.find((b) => b.date >= windowStartDate);
+                basePrice = inside?.price;
+              }
+            }
+            if (!basePrice || basePrice <= 0) return null;
+
+            return { sym, sortedBars, exactMap, basePrice, cursor: 0 };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+      : [];
 
     const points: ComparisonPoint[] = matchedRaw.map((row) => {
       const sRet = ((row.stockClose - baseStock) / baseStock) * 100;
       const nRet = ((row.nepseClose - baseNepse) / baseNepse) * 100;
+
+      let peerAvgReturnPct: number | null = null;
+      let peerSpreadPct: number | null = null;
+
+      if (comparePeers && alignedPeers.length > 0) {
+        let sumRet = 0;
+        let countRet = 0;
+        for (const p of alignedPeers) {
+          let px = p.exactMap.get(row.date);
+          if (px === undefined) {
+            while (
+              p.cursor + 1 < p.sortedBars.length &&
+              p.sortedBars[p.cursor + 1].date <= row.date
+            ) {
+              p.cursor += 1;
+            }
+            if (p.sortedBars[p.cursor] && p.sortedBars[p.cursor].date <= row.date) {
+              px = p.sortedBars[p.cursor].price;
+            }
+          }
+          if (px && px > 0) {
+            sumRet += ((px - p.basePrice) / p.basePrice) * 100;
+            countRet += 1;
+          }
+        }
+        if (countRet > 0) {
+          const avg = sumRet / countRet;
+          peerAvgReturnPct = Math.round(avg * 100) / 100;
+          peerSpreadPct = Math.round((sRet - avg) * 100) / 100;
+        }
+      }
+
       return {
         date: row.date,
         label: row.date.slice(5),
@@ -101,7 +186,9 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
         nepseClose: row.nepseClose,
         stockReturnPct: Math.round(sRet * 100) / 100,
         nepseReturnPct: Math.round(nRet * 100) / 100,
-        alphaPct: Math.round((sRet - nRet) * 100) / 100
+        alphaPct: Math.round((sRet - nRet) * 100) / 100,
+        peerAvgReturnPct,
+        peerSpreadPct
       };
     });
 
@@ -111,10 +198,13 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
       stockReturnPct: latest.stockReturnPct,
       nepseReturnPct: latest.nepseReturnPct,
       alphaPct: latest.alphaPct,
+      peerAvgReturnPct: latest.peerAvgReturnPct,
+      peerSpreadPct: latest.peerSpreadPct,
+      peerCount: alignedPeers.length,
       startDate: points[0].date,
       endDate: latest.date
     };
-  }, [stockHistory, nepseSeries, windowRange]);
+  }, [stockHistory, nepseSeries, windowRange, comparePeers, sectorPeerSymbols, peerHistoryMap]);
 
   // 52-week percentile position comparison
   const stock52wPos = useMemo(() => {
@@ -143,35 +233,65 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-stone-200 font-bold font-sans text-sm">
             <Scale className="w-4 h-4 text-sky-400 shrink-0" />
-            <span>{stock.symbol} vs. NEPSE Benchmark</span>
+            <span>
+              {stock.symbol} vs. NEPSE{comparePeers ? ` & ${stock.sector} Peers` : ' Benchmark'}
+            </span>
           </div>
           <span className="text-[10px] text-stone-400 block">
-            Relative % return ({modeLabel}) vs broad NEPSE Index
+            Normalized % return ({modeLabel}) vs NEPSE Index{comparePeers ? ` & ${comparison?.peerCount || sectorPeerSymbols.length} sector peers` : ''}
           </span>
         </div>
 
-        <div className="flex items-center gap-1 p-0.5 bg-stone-950 border border-stone-800 rounded-lg text-[10px] shrink-0">
-          {(['1M', '3M', '6M', '52W'] as ComparisonWindow[]).map((w) => (
-            <button
-              key={w}
-              type="button"
-              onClick={() => setWindowRange(w)}
-              className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                windowRange === w
-                  ? 'bg-sky-500 text-black font-bold'
-                  : 'text-stone-400 hover:text-stone-200'
-              }`}
-            >
-              {w}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setComparePeers((prev) => !prev)}
+            disabled={sectorPeerSymbols.length === 0}
+            aria-pressed={comparePeers}
+            title={
+              sectorPeerSymbols.length === 0
+                ? 'No peer price history available for this sector'
+                : `Overlay ${stock.sector} sector average normalized % return`
+            }
+            className={`px-2 py-1 rounded-lg border text-[10px] font-mono flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              comparePeers
+                ? 'bg-violet-500/20 border-violet-400/50 text-violet-200 font-bold'
+                : 'bg-stone-950 border-stone-800 text-stone-300 hover:border-stone-600'
+            }`}
+          >
+            <Users className="w-3 h-3 text-violet-400 shrink-0" />
+            <span>Compare with Industry Peers</span>
+          </button>
+
+          <div className="flex items-center gap-1 p-0.5 bg-stone-950 border border-stone-800 rounded-lg text-[10px] shrink-0">
+            {(['1M', '3M', '6M', '52W'] as ComparisonWindow[]).map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setWindowRange(w)}
+                className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  windowRange === w
+                    ? 'bg-sky-500 text-black font-bold'
+                    : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                {w}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {/* Comparative Summary Strip */}
       {comparison ? (
         <>
-          <div className="grid grid-cols-3 gap-2 tabular-nums">
+          <div
+            className={`grid gap-2 tabular-nums ${
+              comparePeers && comparison.peerAvgReturnPct !== null
+                ? 'grid-cols-2 sm:grid-cols-4'
+                : 'grid-cols-3'
+            }`}
+          >
             <div className="p-2 rounded-lg bg-stone-950/70 border border-stone-800/80">
               <span className="text-[10px] text-stone-500 uppercase block">{stock.symbol} ({windowRange})</span>
               <span
@@ -203,18 +323,53 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
               </span>
             </div>
 
+            {comparePeers && comparison.peerAvgReturnPct !== null && (
+              <div className="p-2 rounded-lg bg-stone-950/70 border border-violet-500/35">
+                <span className="text-[10px] text-violet-300 uppercase block truncate">
+                  Sector Peers ({comparison.peerCount})
+                </span>
+                <span
+                  className={`text-sm font-bold ${
+                    comparison.peerAvgReturnPct >= 0 ? 'text-violet-300' : 'text-rose-300'
+                  }`}
+                >
+                  {comparison.peerAvgReturnPct >= 0 ? '+' : ''}
+                  {comparison.peerAvgReturnPct.toFixed(2)}%
+                </span>
+              </div>
+            )}
+
             <div className="p-2 rounded-lg bg-stone-950/70 border border-stone-800/80">
-              <span className="text-[10px] text-stone-500 uppercase block">Relative Alpha</span>
-              <span
-                className={`text-sm font-bold ${
-                  comparison.alphaPct >= 0 ? 'text-sky-400' : 'text-rose-400'
-                }`}
-              >
-                {comparison.alphaPct >= 0 ? '+' : ''}
-                {comparison.alphaPct.toFixed(2)}%
+              <span className="text-[10px] text-stone-500 uppercase block">
+                {comparePeers && comparison.peerSpreadPct !== null ? 'vs. Peers Spread' : 'Relative Alpha'}
               </span>
+              {comparePeers && comparison.peerSpreadPct !== null ? (
+                <span
+                  className={`text-sm font-bold ${
+                    comparison.peerSpreadPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {comparison.peerSpreadPct >= 0 ? '+' : ''}
+                  {comparison.peerSpreadPct.toFixed(2)}%
+                </span>
+              ) : (
+                <span
+                  className={`text-sm font-bold ${
+                    comparison.alphaPct >= 0 ? 'text-sky-400' : 'text-rose-400'
+                  }`}
+                >
+                  {comparison.alphaPct >= 0 ? '+' : ''}
+                  {comparison.alphaPct.toFixed(2)}%
+                </span>
+              )}
             </div>
           </div>
+
+          {comparePeers && comparison.peerAvgReturnPct === null && (
+            <div className="text-[10px] text-stone-400 px-1">
+              Peer history not synced for {stock.sector} over this window; showing NEPSE Index overlay only.
+            </div>
+          )}
 
           {/* Normalized Comparison Sparkline Chart */}
           <div className="h-36 w-full">
@@ -248,6 +403,14 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
                             {pt.nepseReturnPct >= 0 ? '+' : ''}{pt.nepseReturnPct.toFixed(2)}%
                           </span>
                         </div>
+                        {comparePeers && pt.peerAvgReturnPct !== null && (
+                          <div className="flex items-center justify-between gap-4">
+                            <span className="text-violet-300">{stock.sector} Peers Avg</span>
+                            <span className="text-violet-200 font-bold">
+                              {pt.peerAvgReturnPct >= 0 ? '+' : ''}{pt.peerAvgReturnPct.toFixed(2)}%
+                            </span>
+                          </div>
+                        )}
                         <div className="pt-1 border-t border-stone-800 flex items-center justify-between gap-4">
                           <span className="text-stone-400">Alpha Spread</span>
                           <span className={pt.alphaPct >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
@@ -277,6 +440,19 @@ export const StockVsNepseComparisonCard: React.FC<Props> = ({
                   dot={false}
                   isAnimationActive={false}
                 />
+                {comparePeers && (
+                  <Line
+                    type="monotone"
+                    dataKey="peerAvgReturnPct"
+                    name={`${stock.sector} Peers Avg`}
+                    stroke="#a78bfa"
+                    strokeWidth={1.75}
+                    strokeDasharray="3 3"
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
               </LineChart>
             </ResponsiveContainer>
           </div>

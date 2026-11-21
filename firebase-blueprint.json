@@ -333,6 +333,22 @@
           "type": "array",
           "description": "Bounded array of respected outlet citation names (max 20)."
         },
+        "agmBriefings": {
+          "type": "array",
+          "description": "Bounded array of verified AGM video recordings and structured bullet-point summaries (max 10)."
+        },
+        "vettedVideos": {
+          "type": "array",
+          "description": "Bounded array of NEPSE notice cross-checked YouTube briefings and trust scores (max 15)."
+        },
+        "publications": {
+          "type": "array",
+          "description": "Bounded array of official NEPSE notices, AGM calls, and corporate newsletters (max 20)."
+        },
+        "keyPeople": {
+          "type": "array",
+          "description": "Bounded array of public corporate officers, board directors, promoters, and cross-company board links without private PII (max 25)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -455,6 +471,107 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VettedMediaCache": {
+      "title": "VettedMediaCache",
+      "description": "Non-PII Firestore cache of vetted AGM video summaries, NEPSE-checked YouTube financial briefings, and official corporate newsletters/notices.",
+      "type": "object",
+      "properties": {
+        "mediaId": {
+          "type": "string",
+          "description": "Deterministic media record identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["AGM_VIDEO", "VETTED_YOUTUBE", "PUBLICATION"],
+          "description": "Media classification."
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline or AGM meeting title.",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "channelOrIssuer": {
+          "type": "string",
+          "description": "YouTube channel or official issuing authority.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "Meeting or publication date label.",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Validated 11-character YouTube video ID or empty string when text archive only.",
+          "maxLength": 16
+        },
+        "trustScore": {
+          "type": "integer",
+          "description": "Deterministic vetting trust score (0-100)."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["VERIFIED", "PARTIALLY_CORROBORATED", "NEEDS_CAUTION", "UNVERIFIED_RUMOR"],
+          "description": "Engine vetting verdict."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public non-PII cache visibility marker."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID that synced this vetted media record.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbols": {
+          "type": "array",
+          "description": "Bounded list of referenced NEPSE ticker symbols (max 20)."
+        },
+        "summaryBullets": {
+          "type": "array",
+          "description": "Bounded array of AGM bullet highlights or video takeaways (max 16)."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured AGM resolution groups, claim cross-checks, or full publication text map."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        }
+      },
+      "required": [
+        "mediaId",
+        "mediaType",
+        "title",
+        "channelOrIssuer",
+        "publishedAt",
+        "videoId",
+        "trustScore",
+        "verdict",
+        "visibility",
+        "updatedBy",
+        "symbols",
+        "summaryBullets",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -480,11 +597,15 @@
     },
     "/tickerDossiers/{symbol}": {
       "schema": "CompanyDossierCache",
-      "description": "Public non-PII cache of web-grounded company dossiers detailing future projects and operational position."
+      "description": "Public non-PII cache of web-grounded company dossiers detailing future projects, AGM briefings, vetted videos, notices, and corporate governance profiles."
     },
     "/marketNews/{articleId}": {
       "schema": "MarketNewsArticle",
       "description": "Public non-PII cache of full in-app financial news articles with outlet citations."
+    },
+    "/vettedMedia/{mediaId}": {
+      "schema": "VettedMediaCache",
+      "description": "Public non-PII cache of verified AGM video summaries, vetted YouTube commentary, and corporate newsletters/notices."
     }
   }
 }

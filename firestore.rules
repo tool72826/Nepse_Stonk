@@ -175,6 +175,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'symbol', 'companyName', 'sector', 'visibility', 'updatedBy',
           'researchedAt', 'currentSituation', 'futureProjects', 'groundingOutlets',
+          'agmBriefings', 'vettedVideos', 'publications', 'keyPeople',
           'createdAt', 'updatedAt'
         ])
         && data.symbol is string
@@ -200,6 +201,10 @@ service cloud.firestore {
         && data.groundingOutlets is list
         && data.groundingOutlets.size() <= 20
         && (data.groundingOutlets.size() == 0 || (data.groundingOutlets[0] is string && data.groundingOutlets[0].size() <= 80))
+        && (!('agmBriefings' in data) || (data.agmBriefings is list && data.agmBriefings.size() <= 10 && (data.agmBriefings.size() == 0 || data.agmBriefings[0] is map)))
+        && (!('vettedVideos' in data) || (data.vettedVideos is list && data.vettedVideos.size() <= 15 && (data.vettedVideos.size() == 0 || data.vettedVideos[0] is map)))
+        && (!('publications' in data) || (data.publications is list && data.publications.size() <= 20 && (data.publications.size() == 0 || data.publications[0] is map)))
+        && (!('keyPeople' in data) || (data.keyPeople is list && data.keyPeople.size() <= 25 && (data.keyPeople.size() == 0 || data.keyPeople[0] is map)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -247,6 +252,51 @@ service cloud.firestore {
         && data.takeaways is list
         && data.takeaways.size() <= 10
         && (data.takeaways.size() == 0 || (data.takeaways[0] is string && data.takeaways[0].size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVettedMediaCache(data, mediaIdParam) {
+      return data.keys().hasAll([
+          'mediaId', 'mediaType', 'title', 'channelOrIssuer', 'publishedAt',
+          'videoId', 'trustScore', 'verdict', 'visibility', 'updatedBy',
+          'symbols', 'summaryBullets', 'payload', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'mediaId', 'mediaType', 'title', 'channelOrIssuer', 'publishedAt',
+          'videoId', 'trustScore', 'verdict', 'visibility', 'updatedBy',
+          'symbols', 'summaryBullets', 'payload', 'createdAt', 'updatedAt'
+        ])
+        && data.mediaId is string
+        && isValidId(data.mediaId)
+        && data.mediaId == mediaIdParam
+        && data.mediaType in ['AGM_VIDEO', 'VETTED_YOUTUBE', 'PUBLICATION']
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 240
+        && data.channelOrIssuer is string
+        && data.channelOrIssuer.size() >= 1
+        && data.channelOrIssuer.size() <= 100
+        && data.publishedAt is string
+        && data.publishedAt.size() >= 2
+        && data.publishedAt.size() <= 48
+        && data.videoId is string
+        && data.videoId.size() <= 16
+        && data.trustScore is int
+        && data.trustScore >= 0
+        && data.trustScore <= 100
+        && data.verdict in ['VERIFIED', 'PARTIALLY_CORROBORATED', 'NEEDS_CAUTION', 'UNVERIFIED_RUMOR']
+        && data.visibility == 'public'
+        && data.updatedBy is string
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.symbols is list
+        && data.symbols.size() <= 20
+        && (data.symbols.size() == 0 || (data.symbols[0] is string && data.symbols[0].size() <= 20))
+        && data.summaryBullets is list
+        && data.summaryBullets.size() <= 16
+        && (data.summaryBullets.size() == 0 || (data.summaryBullets[0] is string && data.summaryBullets[0].size() <= 600))
+        && data.payload is map
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -423,7 +473,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'companyName', 'sector', 'updatedBy', 'researchedAt',
-          'currentSituation', 'futureProjects', 'groundingOutlets', 'updatedAt'
+          'currentSituation', 'futureProjects', 'groundingOutlets',
+          'agmBriefings', 'vettedVideos', 'publications', 'keyPeople',
+          'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -447,6 +499,29 @@ service cloud.firestore {
           'title', 'summary', 'outletName', 'category', 'sentiment',
           'publishedAt', 'updatedBy', 'symbols', 'bodyParagraphs',
           'takeaways', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Collection Rules: Public Non-PII Vetted Media & Notice Cache ---
+    match /vettedMedia/{mediaId} {
+      allow get: if isValidId(mediaId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerified()
+        && isValidId(mediaId)
+        && isValidVettedMediaCache(incoming(), mediaId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(mediaId)
+        && isValidVettedMediaCache(incoming(), mediaId)
+        && incoming().mediaId == existing().mediaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mediaType', 'title', 'channelOrIssuer', 'publishedAt',
+          'videoId', 'trustScore', 'verdict', 'updatedBy',
+          'symbols', 'summaryBullets', 'payload', 'updatedAt'
         ]);
       allow delete: if false;
     }

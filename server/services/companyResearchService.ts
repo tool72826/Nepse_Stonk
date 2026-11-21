@@ -7,9 +7,14 @@ import type {
   CompanyDossier,
   CompanyFutureProject,
   EditorialNewsArticle,
+  MarketNewsFeedPayload,
   NewsCategory,
   ProjectStage
 } from '../../src/types/researchAndStrategy.ts';
+import {
+  discoverMarketMediaFeed,
+  discoverTickerIntelligence
+} from './corporateIntelligenceEngine.ts';
 
 const CACHE_DIR = path.join(process.cwd(), 'server', 'cache');
 const DOSSIER_CACHE_PATH = path.join(CACHE_DIR, 'company_dossiers_v1.json');
@@ -402,14 +407,33 @@ export async function getCompanyDossierServer(
   if (!forceRefresh && cached) {
     const ageMs = Date.now() - new Date(cached.researchedAt).getTime();
     if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < DOSSIER_TTL_MS && cached.isWebGrounded) {
-      return cached;
+      if (
+        Array.isArray(cached.agmBriefings) &&
+        Array.isArray(cached.publications) &&
+        Array.isArray(cached.keyPeople) &&
+        cached.keyPeople.length > 0
+      ) {
+        return cached;
+      }
+      const intel = await discoverTickerIntelligence(symbol, false);
+      const upgraded: CompanyDossier = {
+        ...cached,
+        agmBriefings: intel.agmBriefings,
+        vettedVideos: intel.vettedVideos,
+        publications: intel.publications,
+        keyPeople: intel.keyPeople
+      };
+      store.dossiers[symbol] = upgraded;
+      writeJsonFile(DOSSIER_CACHE_PATH, store);
+      return upgraded;
     }
   }
 
-  const [snapshot, detail, macro] = await Promise.all([
+  const [snapshot, detail, macro, intel] = await Promise.all([
     MarketSnapshotEngine.getCurrentSnapshot(),
     nepseRealDataService.getStockDetail(symbol, false),
-    nepseRealDataService.getMacroAndRegulatory()
+    nepseRealDataService.getMacroAndRegulatory(),
+    discoverTickerIntelligence(symbol, forceRefresh)
   ]);
 
   const stock = snapshot.stocks.find((s) => s.symbol.toUpperCase() === symbol) || {
@@ -430,7 +454,13 @@ export async function getCompanyDossierServer(
     keyInsights: []
   };
 
-  const fallbackDossier = buildFallbackDossier(symbol, stock, detail, macro);
+  const fallbackDossier: CompanyDossier = {
+    ...buildFallbackDossier(symbol, stock, detail, macro),
+    agmBriefings: intel.agmBriefings,
+    vettedVideos: intel.vettedVideos,
+    publications: intel.publications,
+    keyPeople: intel.keyPeople
+  };
   const ai = getAiClient();
   if (!ai) {
     store.dossiers[symbol] = fallbackDossier;
@@ -596,7 +626,11 @@ STRICT COMPLIANCE RULES:
           : fallbackDossier.currentSituation.keyRisks
       },
       futureProjects,
-      companyNews: mergedNews
+      companyNews: mergedNews,
+      agmBriefings: intel.agmBriefings,
+      vettedVideos: intel.vettedVideos,
+      publications: intel.publications,
+      keyPeople: intel.keyPeople
     };
 
     store.dossiers[symbol] = finalDossier;
@@ -613,12 +647,7 @@ STRICT COMPLIANCE RULES:
 export async function getMarketNewsFeedServer(options?: {
   symbol?: string;
   forceRefresh?: boolean;
-}): Promise<{
-  researchedAt: string;
-  isWebGrounded: boolean;
-  outlets: string[];
-  articles: EditorialNewsArticle[];
-}> {
+}): Promise<MarketNewsFeedPayload> {
   const forceRefresh = Boolean(options?.forceRefresh);
   const symbolFilter = options?.symbol?.trim().toUpperCase() || '';
 
@@ -847,10 +876,18 @@ STRICT RULES:
 
   const outlets = Array.from(new Set(combined.map((a) => a.outletName))).sort();
 
+  const mediaFeed = await discoverMarketMediaFeed({
+    symbol: symbolFilter || undefined,
+    forceRefresh
+  });
+
   return {
-    researchedAt: newsCache.researchedAt || new Date().toISOString(),
-    isWebGrounded,
+    researchedAt: newsCache.researchedAt || mediaFeed.researchedAt || new Date().toISOString(),
+    isWebGrounded: isWebGrounded || mediaFeed.isWebGrounded,
     outlets,
-    articles: combined
+    articles: combined,
+    agmBriefings: mediaFeed.agmBriefings,
+    vettedVideos: mediaFeed.vettedVideos,
+    publications: mediaFeed.publications
   };
 }

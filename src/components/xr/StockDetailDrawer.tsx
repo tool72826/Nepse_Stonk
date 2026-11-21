@@ -1,8 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   X,
   TrendingUp,
   TrendingDown,
+  ArrowUpRight,
+  ArrowDownRight,
+  Minus,
   Building2,
   Sparkles,
   Volume2,
@@ -30,7 +33,9 @@ import {
   Zap,
   Layers,
   Bookmark,
-  Briefcase
+  Briefcase,
+  NotebookPen,
+  Trash2
 } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
@@ -88,6 +93,51 @@ import {
   PriceAdjustmentMode
 } from '../../utils/priceAdjuster';
 import { CompanyDossierTab } from './CompanyDossierTab';
+import { OneClickTradeModal } from '../terminal/OneClickTradeModal';
+import { StockContextMenu } from '../terminal/StockContextMenu';
+
+const RESEARCH_NOTES_STORAGE_KEY = 'nepse_research_notes_v1';
+
+interface StoredResearchNote {
+  text: string;
+  updatedAt: string;
+}
+
+function readStockResearchNote(symbol: string): StoredResearchNote {
+  try {
+    const raw = localStorage.getItem(RESEARCH_NOTES_STORAGE_KEY);
+    if (!raw) return { text: '', updatedAt: '' };
+    const parsed = JSON.parse(raw) as Record<string, StoredResearchNote | string>;
+    const entry = parsed[symbol.toUpperCase()];
+    if (typeof entry === 'string') {
+      return { text: entry, updatedAt: '' };
+    }
+    if (entry && typeof entry.text === 'string') {
+      return { text: entry.text, updatedAt: entry.updatedAt || '' };
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return { text: '', updatedAt: '' };
+}
+
+function writeStockResearchNote(symbol: string, text: string): string {
+  const nowIso = new Date().toISOString();
+  try {
+    const raw = localStorage.getItem(RESEARCH_NOTES_STORAGE_KEY);
+    const parsed: Record<string, StoredResearchNote> = raw ? JSON.parse(raw) : {};
+    const key = symbol.toUpperCase();
+    if (!text.trim()) {
+      delete parsed[key];
+    } else {
+      parsed[key] = { text, updatedAt: nowIso };
+    }
+    localStorage.setItem(RESEARCH_NOTES_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage write errors
+  }
+  return text.trim() ? nowIso : '';
+}
 
 interface Props {
   stock: NepseStock;
@@ -115,12 +165,46 @@ export const StockDetailDrawer: React.FC<Props> = ({
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
 
   const [pulseIntervalMs, setPulseIntervalMs] = useState<number>(10_000);
   const [priceAdjustmentMode, setPriceAdjustmentMode] = useState<PriceAdjustmentMode>('adjusted');
   const [showAdjustmentLedger, setShowAdjustmentLedger] = useState<boolean>(false);
+  const [tradeModalOpen, setTradeModalOpen] = useState<boolean>(false);
+  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [researchNote, setResearchNote] = useState<string>(() => readStockResearchNote(stock.symbol).text);
+  const [noteSavedAt, setNoteSavedAt] = useState<string>(() => readStockResearchNote(stock.symbol).updatedAt);
 
-  useEscapeToClose(true, onClose);
+  useEffect(() => {
+    const loaded = readStockResearchNote(stock.symbol);
+    setResearchNote(loaded.text);
+    setNoteSavedAt(loaded.updatedAt);
+    setContextMenuPos(null);
+    setAudioError(null);
+  }, [stock.symbol]);
+
+  useEffect(() => {
+    return () => {
+      if (audioElement) {
+        audioElement.pause();
+        audioElement.src = '';
+      }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
+      setIsPlayingAudio(false);
+    };
+  }, [audioElement, stock.symbol]);
+
+  const handleResearchNoteChange = (nextText: string) => {
+    setResearchNote(nextText);
+    const savedIso = writeStockResearchNote(stock.symbol, nextText);
+    setNoteSavedAt(savedIso);
+  };
+
+  useEscapeToClose(!tradeModalOpen && !contextMenuPos && !regimeProofRecord, onClose);
 
   // Active Snapshot Service, Floorsheet, Live Pulse & Real Stock Detail Context
   const { asOfDate, fullDate, stocks: snapshotStocks, history30dMap, regimeHistoryMap } = useMarketSnapshot();
@@ -467,15 +551,33 @@ export const StockDetailDrawer: React.FC<Props> = ({
   const handlePlayVoiceBriefing = async () => {
     if (isPlayingAudio && audioElement) {
       audioElement.pause();
+      audioElement.currentTime = 0;
       setIsPlayingAudio(false);
       return;
     }
 
     try {
+      setAudioError(null);
       setLoadingAudio(true);
       spatialAudio.playTick();
 
-      const textToSpeak = `Executive briefing for ${stock.name}, trading under ticker ${stock.symbol} on the Nepal Stock Exchange. Current price is ${stock.ltp.toFixed(1)} Nepalese Rupees, ${isPositive ? 'up' : 'down'} ${Math.abs(stock.changePercent).toFixed(2)} percent today. Market capitalization stands at ${(stock.marketCapCrores / 100).toFixed(2)} Arba Rupees with price to earnings ratio of ${stock.peRatio.toFixed(1)}. Key highlight: ${stock.keyInsights[0] || stock.description}`;
+      if (audioElement) {
+        audioElement.pause();
+        audioElement.src = '';
+      }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
+
+      const liveStock = pulsedActiveStock;
+      const livePositive = liveStock.changePercent >= 0;
+      const peSentence =
+        Number.isFinite(liveStock.peRatio) && liveStock.peRatio > 0
+          ? ` with a price to earnings ratio of ${liveStock.peRatio.toFixed(1)}`
+          : '';
+      const insightText = liveStock.keyInsights?.[0] || liveStock.description || '';
+      const textToSpeak = `Executive briefing for ${liveStock.name}, trading under ticker ${liveStock.symbol} on the Nepal Stock Exchange. Current price is ${liveStock.ltp.toFixed(1)} Nepalese Rupees, ${livePositive ? 'up' : 'down'} ${Math.abs(liveStock.changePercent).toFixed(2)} percent today. Market capitalization stands at ${(liveStock.marketCapCrores / 100).toFixed(2)} Arba Rupees${peSentence}.${insightText ? ` Key highlight: ${insightText}` : ''}`;
 
       const res = await fetch('/api/tts', {
         method: 'POST',
@@ -484,22 +586,44 @@ export const StockDetailDrawer: React.FC<Props> = ({
       });
 
       if (!res.ok) {
-        throw new Error('TTS failed');
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || `TTS request failed (HTTP ${res.status})`);
       }
 
       const blob = await res.blob();
+      if (!blob || blob.size === 0) {
+        throw new Error('Received empty audio stream from server');
+      }
+
       const audioUrl = URL.createObjectURL(blob);
+      audioObjectUrlRef.current = audioUrl;
       const audio = new Audio(audioUrl);
 
       audio.onended = () => {
         setIsPlayingAudio(false);
+        if (audioObjectUrlRef.current === audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+          audioObjectUrlRef.current = null;
+        }
+      };
+
+      audio.onerror = () => {
+        setIsPlayingAudio(false);
+        setAudioError('Browser failed to decode audio briefing.');
+        if (audioObjectUrlRef.current === audioUrl) {
+          URL.revokeObjectURL(audioUrl);
+          audioObjectUrlRef.current = null;
+        }
       };
 
       setAudioElement(audio);
       await audio.play();
       setIsPlayingAudio(true);
-    } catch (e) {
-      console.error('Audio playback error', e);
+    } catch (e: any) {
+      const msg = e?.message || 'Unable to generate voice briefing';
+      setAudioError(msg);
+      setIsPlayingAudio(false);
+      console.warn('Audio briefing unavailable:', msg);
     } finally {
       setLoadingAudio(false);
     }
@@ -553,8 +677,14 @@ export const StockDetailDrawer: React.FC<Props> = ({
         className="w-full md:max-w-xl h-full bg-stone-950/95 border-l border-stone-800 text-stone-100 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sticky Top Header */}
-        <div className="shrink-0 p-4 border-b border-stone-800/80 bg-stone-900/90 backdrop-blur-sm">
+        {/* Sticky Top Header (supports Right-Click Context Menu) */}
+        <div
+          className="shrink-0 p-4 border-b border-stone-800/80 bg-stone-900/90 backdrop-blur-sm"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setContextMenuPos({ x: e.clientX, y: e.clientY });
+          }}
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 mb-1 text-[11px] font-mono text-stone-400 flex-wrap">
@@ -696,34 +826,67 @@ export const StockDetailDrawer: React.FC<Props> = ({
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <>
-            {/* Price & Change Pill */}
-            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-4 flex items-center justify-between">
+            {/* Price & Change Hero with Trend Arrow + One-Click Trade Overlay (supports Right-Click Menu) */}
+            <div
+              className="relative bg-stone-900/60 border border-stone-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setContextMenuPos({ x: e.clientX, y: e.clientY });
+              }}
+            >
               <div>
                 <div className="text-xs font-mono text-stone-400 uppercase tracking-wider mb-1 flex items-center gap-2">
                   <span>Last Traded Price</span>
                   {stockDetail?.liveWorkerQuote && (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px]">
-                      LIVE: रू {stockDetail.liveWorkerQuote.ltp.toFixed(1)}
+                    <span className="text-emerald-300 font-mono text-[10px] tabular-nums">
+                      · LIVE रू {stockDetail.liveWorkerQuote.ltp.toFixed(1)}
                     </span>
                   )}
                 </div>
-                <div className="text-3xl font-bold font-mono text-white">
-                  रू {(stockDetail?.liveWorkerQuote?.ltp || stock.ltp).toFixed(1)}
+                <div className="text-3xl font-bold font-mono text-white tabular-nums flex items-center gap-2">
+                  <span>रू {(stockDetail?.liveWorkerQuote?.ltp || pulsedActiveStock.ltp).toFixed(1)}</span>
+                  {pulsedActiveStock.changePercent > 0 ? (
+                    <ArrowUpRight
+                      aria-label="Daily price up"
+                      className="w-6 h-6 text-emerald-400 shrink-0"
+                    />
+                  ) : pulsedActiveStock.changePercent < 0 ? (
+                    <ArrowDownRight
+                      aria-label="Daily price down"
+                      className="w-6 h-6 text-rose-400 shrink-0"
+                    />
+                  ) : (
+                    <Minus
+                      aria-label="Daily price flat"
+                      className="w-5 h-5 text-stone-400 shrink-0"
+                    />
+                  )}
                 </div>
               </div>
-              <div
-                className={`px-3 py-1.5 rounded-xl text-sm font-mono font-bold flex items-center gap-1.5 ${
-                  isPositive
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                }`}
-              >
-                {isPositive ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
-                <span>
-                  {isPositive ? '+' : ''}
-                  {stock.change.toFixed(1)} ({isPositive ? '+' : ''}
-                  {stock.changePercent.toFixed(2)}%)
-                </span>
+
+              <div className="flex flex-col items-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTradeModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-mono font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-950/50 transition-colors whitespace-nowrap cursor-pointer"
+                  title="Instant simulated market/limit order & NEPSE TMS broker portal prep"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>One-Click Trade</span>
+                </button>
+
+                <div
+                  className={`text-xs font-mono font-bold flex items-center gap-1 tabular-nums ${
+                    isPositive ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {isPositive ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
+                  <span>
+                    {isPositive ? '+' : ''}
+                    {pulsedActiveStock.change.toFixed(1)} ({isPositive ? '+' : ''}
+                    {pulsedActiveStock.changePercent.toFixed(2)}%)
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1037,7 +1200,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
             </div>
 
             {/* Audio Briefing Action */}
-            <div className="grid grid-cols-1 gap-2">
+            <div className="grid grid-cols-1 gap-1.5">
               <button
                 type="button"
                 onClick={handlePlayVoiceBriefing}
@@ -1053,6 +1216,12 @@ export const StockDetailDrawer: React.FC<Props> = ({
                 )}
                 <span>{isPlayingAudio ? 'Stop Voice Briefing' : 'Play Audio Briefing'}</span>
               </button>
+              {audioError && (
+                <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-md px-2.5 py-1.5 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                  <span className="truncate">{audioError}</span>
+                </div>
+              )}
             </div>
 
             {/* TradingView Interactive Candlestick Chart (Zoom-Locked, Respects Adjusted vs Unadjusted Basis) */}
@@ -1194,13 +1363,15 @@ export const StockDetailDrawer: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Stock vs NEPSE Index Historical Performance Comparison Sparkline */}
+            {/* Stock vs NEPSE Index & Industry Peers Historical Performance Comparison */}
             <StockVsNepseComparisonCard
               stock={pulsedActiveStock}
               stockHistory={adjusted1YResult.series}
               adjustmentMode={priceAdjustmentMode}
               stockHigh52w={range52wStats.high52w}
               stockLow52w={range52wStats.low52w}
+              allStocks={effectivePeerUniverse}
+              peerHistoryMap={combinedRegimeHistoryMap}
             />
 
             {/* Forward Dividend Outlook Summary Banner (Overview Teaser) */}
@@ -1322,6 +1493,53 @@ export const StockDetailDrawer: React.FC<Props> = ({
                     <span className="leading-snug">{insight}</span>
                   </div>
                 ))}
+              </div>
+            </div>
+
+            {/* Personal Research Note (Persisted per Symbol in localStorage) */}
+            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor={`research-note-${stock.symbol}`}
+                  className="text-xs font-mono uppercase tracking-wider text-stone-200 font-bold flex items-center gap-1.5"
+                >
+                  <NotebookPen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Research Note · {stock.symbol}</span>
+                </label>
+                <div className="flex items-center gap-2 text-[10px] font-mono text-stone-400">
+                  <span className="tabular-nums">
+                    {noteSavedAt
+                      ? `Saved ${new Date(noteSavedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })}`
+                      : 'Local browser storage'}
+                  </span>
+                  {researchNote.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleResearchNoteChange('')}
+                      className="text-stone-400 hover:text-rose-400 flex items-center gap-0.5 cursor-pointer"
+                      title="Clear research note"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <textarea
+                id={`research-note-${stock.symbol}`}
+                rows={4}
+                value={researchNote}
+                onChange={(e) => handleResearchNoteChange(e.target.value)}
+                placeholder={`Record thesis, catalyst targets, TMS entry levels, or dividend notes for ${stock.symbol}...`}
+                className="w-full rounded-lg bg-stone-950 border border-stone-800 focus:border-sky-500 p-2.5 text-xs text-stone-100 placeholder-stone-500 outline-none resize-y leading-relaxed"
+              />
+              <div className="flex items-center justify-between text-[10px] font-mono text-stone-500 tabular-nums">
+                <span>Automatically persisted per ticker in localStorage</span>
+                <span>{researchNote.length} chars</span>
               </div>
             </div>
           </>
@@ -1962,6 +2180,24 @@ export const StockDetailDrawer: React.FC<Props> = ({
       <RegimeProofModal
         record={regimeProofRecord}
         onClose={() => setRegimeProofRecord(null)}
+      />
+
+      <OneClickTradeModal
+        isOpen={tradeModalOpen}
+        onClose={() => setTradeModalOpen(false)}
+        stock={pulsedActiveStock}
+        brokersMap={floorsheetBrokers}
+      />
+
+      <StockContextMenu
+        position={contextMenuPos}
+        symbol={pulsedActiveStock.symbol}
+        isWatched={isWatched}
+        onClose={() => setContextMenuPos(null)}
+        onOneClickTrade={() => setTradeModalOpen(true)}
+        onViewReport={onViewReport}
+        onToggleWatchlist={onToggleWatchlist}
+        onOpenTechnicalChart={onOpenTechnicalChart}
       />
     </div>
   );
