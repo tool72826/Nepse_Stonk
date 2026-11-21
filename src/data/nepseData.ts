@@ -1,7 +1,10 @@
+export type AssetClass = 'Equity' | 'Mutual Fund' | 'Debenture';
+
 export interface NepseStock {
   symbol: string;
   name: string;
   sector: NepseSector;
+  assetClass?: AssetClass;
   ltp: number; // Last traded price (NPR)
   change: number; // NPR change
   changePercent: number; // % change
@@ -36,6 +39,7 @@ export type NepseSector =
   | 'Hotels & Tourism'
   | 'Investment'
   | 'Mutual Funds'
+  | 'Debentures'
   | 'Trading'
   | 'Others';
 
@@ -135,6 +139,14 @@ export const NEPSE_SECTORS: Record<NepseSector, SectorMeta> = {
     color: '#a855f7',
     icon: 'PieChart',
     weight: 0.015,
+    avgChange: 0,
+  },
+  'Debentures': {
+    name: 'Debentures',
+    shortName: 'Debentures',
+    color: '#0ea5e9',
+    icon: 'Landmark',
+    weight: 0.01,
     avgChange: 0,
   },
   'Trading': {

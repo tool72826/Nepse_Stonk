@@ -26,7 +26,7 @@ interface MarketAlertsModalProps {
   stocks: NepseStock[];
   macroRegulatory?: MacroRegulatoryPayload | null;
   onSelectStock: (stock: NepseStock) => void;
-  onOpenBrokerRadar?: () => void;
+  onOpenBrokerFlow?: (symbol?: string) => void;
   onRefreshData?: () => void;
   isRefreshing?: boolean;
 }
@@ -51,7 +51,7 @@ export const MarketAlertsModal: React.FC<MarketAlertsModalProps> = ({
   stocks,
   macroRegulatory,
   onSelectStock,
-  onOpenBrokerRadar,
+  onOpenBrokerFlow,
   onRefreshData,
   isRefreshing = false
 }) => {
@@ -209,17 +209,17 @@ export const MarketAlertsModal: React.FC<MarketAlertsModalProps> = ({
                 <span className="hidden sm:inline">Refresh</span>
               </button>
             )}
-            {onOpenBrokerRadar && (
+            {onOpenBrokerFlow && (
               <button
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenBrokerRadar();
+                  onOpenBrokerFlow();
                 }}
                 className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-mono font-semibold text-amber-300 flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Syndicate Radar</span>
+                <span className="hidden sm:inline">Brokers &amp; Floor Sheet</span>
               </button>
             )}
             <button

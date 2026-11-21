@@ -1,4 +1,4 @@
-import type { NepseSector } from '../src/data/nepseData';
+import type { AssetClass, NepseSector } from '../src/data/nepseData';
 
 export type TransportMode = 'WS' | 'SSE' | 'IDLE_POLL';
 
@@ -85,6 +85,7 @@ export interface StreamQuoteItem {
   symbol: string;
   name: string;
   sector: NepseSector;
+  assetClass?: AssetClass;
   ltp: number;
   change: number;
   changePercent: number;

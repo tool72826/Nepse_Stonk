@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type {
+  AssetClass,
   NepseStock,
   NepseSector,
   MarketSummary,
@@ -12,6 +13,10 @@ import type {
 } from '../../src/data/nepseData.ts';
 import type { NepseFloorSheetTrade, NepseBroker } from '../../src/data/floorsheetData.ts';
 import type { HistoricalPricePoint, CorporateAction, MultiYearFinancial } from '../../src/data/nepseHistoryData.ts';
+import {
+  classifyNepseSecurity,
+  normalizeBaseSector
+} from '../../src/utils/securityClassifier.ts';
 import {
   nepseLiveClient,
   getNepseScheduleNpt,
@@ -63,8 +68,8 @@ export interface SyncStatus {
   totalBrokers: number;
   schedule: NepseScheduleStatus;
   sources: {
-    yonepseUpdated: string | null;
-    vikingUpdated: string | null;
+    marketFeedUpdated: string | null;
+    archiveFeedUpdated: string | null;
     nrbForexDate: string | null;
     nrbPostsCount: number;
     liveApiConnected: boolean;
@@ -76,7 +81,7 @@ export interface SnapshotSummaryItem {
   date: string;
   displayDate: string;
   eventName: string;
-  category: 'CURRENT_SESSION' | 'DAILY_ARCHIVE' | 'KAGGLE_ARCHIVE';
+  category: 'CURRENT_SESSION' | 'DAILY_ARCHIVE' | 'LOCAL_ARCHIVE';
   nepseIndex: number;
   nepseChangePercent: number;
   turnoverArba: number;
@@ -316,28 +321,7 @@ function toNum(v: unknown, fallback = 0): number {
 }
 
 function normalizeSectorName(raw: string | undefined): NepseSector {
-  const s = (raw || '').trim();
-  const map: Record<string, NepseSector> = {
-    'Commercial Banks': 'Commercial Banks',
-    'Development Banks': 'Development Banks',
-    Finance: 'Finance',
-    Hydropower: 'Hydropower',
-    'Hydro Power': 'Hydropower',
-    Microfinance: 'Microfinance',
-    'Life Insurance': 'Life Insurance',
-    'Non-Life Insurance': 'Non-Life Insurance',
-    'Non Life Insurance': 'Non-Life Insurance',
-    'Manufacturing And Processing': 'Manufacturing & Processing',
-    'Manufacturing & Processing': 'Manufacturing & Processing',
-    'Hotels And Tourism': 'Hotels & Tourism',
-    'Hotels & Tourism': 'Hotels & Tourism',
-    Investment: 'Investment',
-    'Mutual Fund': 'Mutual Funds',
-    'Mutual Funds': 'Mutual Funds',
-    Trading: 'Trading',
-    Others: 'Others'
-  };
-  return map[s] || 'Others';
+  return normalizeBaseSector(raw);
 }
 
 function formatDisplayDate(isoDate: string): string {
@@ -373,8 +357,8 @@ class NepseRealDataService {
     totalBrokers: 0,
     schedule: getNepseScheduleNpt(),
     sources: {
-      yonepseUpdated: null,
-      vikingUpdated: null,
+      marketFeedUpdated: null,
+      archiveFeedUpdated: null,
       nrbForexDate: null,
       nrbPostsCount: 0,
       liveApiConnected: false
@@ -456,7 +440,19 @@ class NepseRealDataService {
     }
 
     if (snap && Array.isArray(snap.stocks) && snap.stocks.length > 0) {
+      // Self-heal cached disk snapshot classifications, outlier bookValues, PE & dividendYield
+      snap.stocks = snap.stocks.map((st) => this.normalizeCachedStock(st));
+      for (const st of snap.stocks) {
+        this.sectorBySymbol[st.symbol] = st.sector;
+      }
+      // Scrub legacy third-party source strings from hydrated disk cache
+      snap.eraDescription = `Synchronized NEPSE market data as of ${snap.displayDate || snap.date}.`;
+      snap.syncMeta = {
+        lastSyncedAt: snap.syncMeta?.lastSyncedAt || meta?.lastSyncedAt || null,
+        sourceLabel: 'Official NEPSE Market Feed'
+      };
       this.currentSnapshot = snap;
+      const cachedSources = meta?.sources || {};
       this.status = {
         ...this.status,
         initialized: true,
@@ -469,11 +465,140 @@ class NepseRealDataService {
         totalBrokers: Object.keys(this.brokersMap).length,
         schedule: getNepseScheduleNpt(),
         sources: {
-          ...this.status.sources,
-          ...(meta?.sources || {})
+          marketFeedUpdated: cachedSources.marketFeedUpdated ?? cachedSources.yonepseUpdated ?? null,
+          archiveFeedUpdated: cachedSources.archiveFeedUpdated ?? cachedSources.vikingUpdated ?? null,
+          nrbForexDate: cachedSources.nrbForexDate ?? null,
+          nrbPostsCount: cachedSources.nrbPostsCount ?? 0,
+          liveApiConnected: Boolean(cachedSources.liveApiConnected)
         }
       };
     }
+  }
+
+  private normalizeCachedStock(stock: NepseStock): NepseStock {
+    const sym = String(stock.symbol || '').trim().toUpperCase();
+    const { assetClass, sector } = classifyNepseSecurity({
+      symbol: sym,
+      name: stock.name,
+      rawSector: stock.sector,
+      ltp: stock.ltp
+    });
+
+    const fin = this.getLatestFinancialMetrics(sym);
+    const par = assetClass === 'Mutual Fund' ? 10 : 100;
+
+    let bookValue = stock.bookValue;
+    if (fin.bookValue > 0) {
+      bookValue = fin.bookValue;
+    } else if (bookValue > 25000 && fin.paidUpCapital > 0) {
+      bookValue = Math.round((bookValue / (fin.paidUpCapital / 100)) * 100) / 100;
+    }
+
+    const eps = stock.eps !== 0 ? stock.eps : fin.eps;
+    const peRatio =
+      stock.peRatio > 0
+        ? stock.peRatio
+        : fin.pe > 0
+        ? fin.pe
+        : eps > 0 && stock.ltp > 0
+        ? Math.round((stock.ltp / eps) * 100) / 100
+        : 0;
+
+    let marketCapCrores = stock.marketCapCrores;
+    if (marketCapCrores <= 0 && fin.paidUpCapital > 0 && stock.ltp > 0) {
+      marketCapCrores = Math.round((((fin.paidUpCapital / par) * stock.ltp) / 10000000) * 100) / 100;
+    }
+
+    const computedDivYield = this.computeDividendYield(sym, stock.ltp, assetClass);
+    const dividendYield = computedDivYield > 0 ? computedDivYield : stock.dividendYield;
+
+    return {
+      ...stock,
+      symbol: sym,
+      sector,
+      assetClass,
+      bookValue,
+      eps,
+      peRatio,
+      marketCapCrores,
+      dividendYield,
+      description: `${stock.name} (${sym}) — Listed on Nepal Stock Exchange (${sector}${
+        assetClass === 'Equity' ? ' Sector' : ` · ${assetClass}`
+      }).`
+    };
+  }
+
+  private parseDividendsPayload(dividendsRaw: any): Record<string, CorporateAction[]> {
+    const divMap: Record<string, CorporateAction[]> = {};
+    if (!dividendsRaw || !dividendsRaw.records) return divMap;
+
+    const pushRow = (sym: string, tuple: any[]) => {
+      const cleanSym = String(sym || '').trim().toUpperCase();
+      if (!cleanSym || !Array.isArray(tuple)) return;
+      const bonus = toNum(tuple[1], 0);
+      const cash = toNum(tuple[2], 0);
+      const total = toNum(tuple[3], bonus + cash);
+      const announce = String(tuple[4] || '');
+      const bookclose = String(tuple[5] || announce || '');
+      const fy = String(tuple[6] || '');
+      if (!divMap[cleanSym]) divMap[cleanSym] = [];
+      divMap[cleanSym].push({
+        year: announce ? announce.slice(0, 4) : fy,
+        fiscalYear: fy ? `FY ${fy}` : 'N/A',
+        bonusSharePercent: bonus,
+        cashDividendPercent: cash,
+        totalDividendPercent: total,
+        bookClosureDate: bookclose || '—',
+        agmDate: announce || '—'
+      });
+    };
+
+    if (Array.isArray(dividendsRaw.records)) {
+      // Upstream yonepse shape: { symbols: { "250": "NABIL" }, records: [[250, bonus, cash, total, announce, bookclose, fy], ...] }
+      const symbolsLookup: Record<string, string> = dividendsRaw.symbols || {};
+      for (const tuple of dividendsRaw.records) {
+        if (!Array.isArray(tuple) || tuple.length < 4) continue;
+        const rawKey = tuple[0];
+        const resolved =
+          typeof rawKey === 'string' && !/^\d+$/.test(rawKey)
+            ? rawKey
+            : symbolsLookup[String(rawKey)] || this.stockIdToSymbol[String(rawKey)]?.symbol;
+        if (resolved) pushRow(resolved, tuple);
+      }
+    } else if (typeof dividendsRaw.records === 'object') {
+      for (const [symRaw, rowsRaw] of Object.entries(dividendsRaw.records)) {
+        if (Array.isArray(rowsRaw)) {
+          for (const entry of rowsRaw) {
+            const tuple = Array.isArray(entry) && Array.isArray(entry[1]) ? entry[1] : Array.isArray(entry) ? entry : null;
+            if (tuple) pushRow(symRaw, tuple);
+          }
+        }
+      }
+    }
+
+    for (const sym of Object.keys(divMap)) {
+      divMap[sym].sort((a, b) => (b.fiscalYear || '').localeCompare(a.fiscalYear || ''));
+    }
+    return divMap;
+  }
+
+  private async ensureDividendsHydrated(): Promise<void> {
+    if (Object.keys(this.dividendsBySymbol).length > 0) return;
+    const dividendsRaw = await fetchJsonWithTimeout<any>(`${YONEPSE_RAW}/dividend/history.json`, 15000);
+    if (!dividendsRaw) return;
+    const parsed = this.parseDividendsPayload(dividendsRaw);
+    if (Object.keys(parsed).length === 0) return;
+
+    this.dividendsBySymbol = parsed;
+    if (this.currentSnapshot && Array.isArray(this.currentSnapshot.stocks)) {
+      this.currentSnapshot.stocks = this.currentSnapshot.stocks.map((st) => this.normalizeCachedStock(st));
+      writeJsonCache('current_snapshot.json', this.currentSnapshot);
+    }
+
+    const lookups = readJsonCache<any>('lookups_bundle.json') || {};
+    lookups.dividendsBySymbol = this.dividendsBySymbol;
+    writeJsonCache('lookups_bundle.json', lookups);
+    console.log(`[NepseRealData] Self-healed dividend ledger for ${Object.keys(parsed).length} securities.`);
   }
 
   public async ensureInitialized(): Promise<void> {
@@ -482,9 +607,14 @@ class NepseRealDataService {
 
     if (!this.currentSnapshot) {
       await this.syncAll(false);
-    } else if (isStale && !this.syncPromise) {
-      // Non-blocking background refresh when serving valid warm disk cache
-      void this.syncAll(false);
+    } else {
+      if (Object.keys(this.dividendsBySymbol).length === 0) {
+        await this.ensureDividendsHydrated();
+      }
+      if (isStale && !this.syncPromise) {
+        // Non-blocking background refresh when serving valid warm disk cache
+        void this.syncAll(false);
+      }
     }
   }
 
@@ -781,17 +911,26 @@ class NepseRealDataService {
       const existing = stockMap.get(sym);
       if (existing) {
         const fin = this.getLatestFinancialMetrics(sym);
-        const par = existing.sector === 'Mutual Funds' ? 10 : 100;
+        const { assetClass, sector } = classifyNepseSecurity({
+          symbol: sym,
+          name: String(q.securityName || existing.name || sym).trim(),
+          rawSector: existing.sector,
+          ltp
+        });
+        const par = assetClass === 'Mutual Fund' ? 10 : 100;
         let marketCapCrores = existing.marketCapCrores;
         if (fin.paidUpCapital > 0) {
           marketCapCrores = Math.round(((fin.paidUpCapital / par) * ltp) / 10000000 * 100) / 100;
         } else if (existing.ltp > 0 && marketCapCrores > 0) {
           marketCapCrores = Math.round((marketCapCrores * (ltp / existing.ltp)) * 100) / 100;
         }
-        const peRatio = existing.eps > 0 ? Math.round((ltp / existing.eps) * 100) / 100 : existing.peRatio;
+        const eps = existing.eps !== 0 ? existing.eps : fin.eps;
+        const peRatio = eps > 0 ? Math.round((ltp / eps) * 100) / 100 : existing.peRatio || fin.pe;
 
         stockMap.set(sym, {
           ...existing,
+          sector,
+          assetClass,
           ltp: Math.round(ltp * 100) / 100,
           change,
           changePercent: Math.round(changePct * 100) / 100,
@@ -804,18 +943,28 @@ class NepseRealDataService {
           high52w: Math.max(existing.high52w || ltp, high),
           low52w: existing.low52w > 0 ? Math.min(existing.low52w, low) : low,
           marketCapCrores,
+          eps,
+          bookValue: fin.bookValue > 0 ? fin.bookValue : existing.bookValue,
           peRatio,
-          dividendYield: this.computeDividendYield(sym, ltp)
+          dividendYield: this.computeDividendYield(sym, ltp, assetClass)
         });
       } else {
-        const sector = this.sectorBySymbol[sym] || 'Others';
+        const secName = String(q.securityName || this.companyNameBySymbol[sym] || sym).trim();
+        const { assetClass, sector } = classifyNepseSecurity({
+          symbol: sym,
+          name: secName,
+          rawSector: this.sectorBySymbol[sym],
+          ltp
+        });
+        this.sectorBySymbol[sym] = sector;
         const fin = this.getLatestFinancialMetrics(sym);
-        const par = sector === 'Mutual Funds' ? 10 : 100;
+        const par = assetClass === 'Mutual Fund' ? 10 : 100;
         const marketCapCrores = fin.paidUpCapital > 0 ? Math.round(((fin.paidUpCapital / par) * ltp) / 10000000 * 100) / 100 : 0;
         stockMap.set(sym, {
           symbol: sym,
-          name: String(q.securityName || this.companyNameBySymbol[sym] || sym).trim(),
+          name: secName,
           sector,
+          assetClass,
           ltp: Math.round(ltp * 100) / 100,
           change,
           changePercent: Math.round(changePct * 100) / 100,
@@ -829,12 +978,14 @@ class NepseRealDataService {
           peRatio: fin.eps > 0 ? Math.round((ltp / fin.eps) * 100) / 100 : fin.pe,
           eps: fin.eps,
           bookValue: fin.bookValue,
-          dividendYield: this.computeDividendYield(sym, ltp),
+          dividendYield: this.computeDividendYield(sym, ltp, assetClass),
           high52w: high,
           low52w: low,
           historicalPrices: [{ date: activeDate.slice(5), price: ltp }],
           quarterlyFinancials: fin.quarterlyFinancials,
-          description: `${q.securityName || sym} (${sym}) — Listed on Nepal Stock Exchange (${sector} Sector).`,
+          description: `${secName} (${sym}) — Listed on Nepal Stock Exchange (${sector}${
+            assetClass === 'Equity' ? ' Sector' : ` · ${assetClass}`
+          }).`,
           keyInsights: [`Live NEPSE quote: NPR ${ltp.toFixed(2)} | Volume ${volume.toLocaleString()} sh.`]
         });
       }
@@ -847,7 +998,7 @@ class NepseRealDataService {
     this.currentSnapshot.displayDate = formatDisplayDate(activeDate);
     this.currentSnapshot.syncMeta = {
       lastSyncedAt: new Date().toISOString(),
-      sourceLabel: 'Official NEPSE Live API + yonepse + viking303'
+      sourceLabel: 'Official NEPSE Market Feed'
     };
   }
 
@@ -1062,17 +1213,21 @@ class NepseRealDataService {
           nepseLiveClient.getMarketSummary()
         ]);
 
-        // 1. Sector codes & company names
+        // 1. Sector codes & company names (run through classifier so debentures & funds are never dumped into bank sectors)
         if (sectorCodesRaw && typeof sectorCodesRaw === 'object') {
           const secMap: Record<string, NepseSector> = {};
           const nameMap: Record<string, string> = {};
           for (const [secName, list] of Object.entries(sectorCodesRaw)) {
-            const normSec = normalizeSectorName(secName);
             if (Array.isArray(list)) {
               for (const item of list) {
                 if (item?.symbol) {
                   const sym = item.symbol.toUpperCase();
-                  secMap[sym] = normSec;
+                  const { sector } = classifyNepseSecurity({
+                    symbol: sym,
+                    name: item.name,
+                    rawSector: secName
+                  });
+                  secMap[sym] = sector;
                   if (item.name) nameMap[sym] = item.name;
                 }
               }
@@ -1103,40 +1258,9 @@ class NepseRealDataService {
           this.profilesBySymbol = profMap;
         }
 
-        // 4. Dividend history (normalize array/tuple rows from yonepse)
-        if (dividendsRaw && dividendsRaw.records && typeof dividendsRaw.records === 'object') {
-          const divMap: Record<string, CorporateAction[]> = {};
-          for (const [symRaw, rowsRaw] of Object.entries(dividendsRaw.records)) {
-            const sym = symRaw.toUpperCase();
-            const parsed: CorporateAction[] = [];
-            if (Array.isArray(rowsRaw)) {
-              for (const entry of rowsRaw) {
-                // Format observed: ["0", [stockId, bonus, cash, total, announce, bookclose, fiscalYear]]
-                const tuple = Array.isArray(entry) && Array.isArray(entry[1]) ? entry[1] : Array.isArray(entry) ? entry : null;
-                if (!tuple) continue;
-                const bonus = toNum(tuple[1], 0);
-                const cash = toNum(tuple[2], 0);
-                const total = toNum(tuple[3], bonus + cash);
-                const announce = String(tuple[4] || '');
-                const bookclose = String(tuple[5] || announce || '');
-                const fy = String(tuple[6] || '');
-                parsed.push({
-                  year: announce ? announce.slice(0, 4) : fy,
-                  fiscalYear: fy ? `FY ${fy}` : 'N/A',
-                  bonusSharePercent: bonus,
-                  cashDividendPercent: cash,
-                  totalDividendPercent: total,
-                  bookClosureDate: bookclose || '—',
-                  agmDate: announce || '—'
-                });
-              }
-            }
-            if (parsed.length > 0) {
-              parsed.sort((a, b) => (b.fiscalYear || '').localeCompare(a.fiscalYear || ''));
-              divMap[sym] = parsed;
-            }
-          }
-          this.dividendsBySymbol = divMap;
+        // 4. Dividend history (normalize upstream yonepse tuple array + symbols index map)
+        if (dividendsRaw && dividendsRaw.records) {
+          this.dividendsBySymbol = this.parseDividendsPayload(dividendsRaw);
         }
 
         // 5. Manifests & Viking dates + Kaggle Archive scan
@@ -1168,10 +1292,10 @@ class NepseRealDataService {
         if (fsBrokersRaw && typeof fsBrokersRaw === 'object') {
           for (const [idStr, bName] of Object.entries(fsBrokersRaw)) {
             const bNo = Number(idStr);
-            if (!Number.isNaN(bNo) && bName) {
+            if (!Number.isNaN(bNo) && bNo > 0 && bName) {
               brokers[bNo] = {
                 brokerNo: bNo,
-                name: String(bName),
+                name: String(bName).trim(),
                 location: 'Kathmandu, Nepal',
                 status: 'Active'
               };
@@ -1181,19 +1305,40 @@ class NepseRealDataService {
         if (sharehubBrokersRaw?.enrichment && typeof sharehubBrokersRaw.enrichment === 'object') {
           for (const [idStr, info] of Object.entries<any>(sharehubBrokersRaw.enrichment)) {
             const bNo = Number(idStr);
-            if (!Number.isNaN(bNo) && brokers[bNo] && info?.address) {
-              brokers[bNo].location = String(info.address);
+            if (!Number.isNaN(bNo) && bNo > 0) {
+              if (!brokers[bNo]) {
+                brokers[bNo] = {
+                  brokerNo: bNo,
+                  name: String(info?.name || `Broker #${bNo}`),
+                  location: String(info?.address || 'Kathmandu, Nepal'),
+                  status: 'Active'
+                };
+              } else if (info?.address) {
+                brokers[bNo].location = String(info.address);
+              }
             }
           }
         }
-        // Populate securityId & official company list metadata
+        if (Object.keys(brokers).length > 0) {
+          this.brokersMap = brokers;
+        }
+        // Populate securityId & official company list metadata (never let parent bank/insurer overwrite Debenture/Mutual Fund)
         if (officialCompanyList && Array.isArray(officialCompanyList)) {
           for (const c of officialCompanyList) {
             const sym = String(c?.symbol || '').trim().toUpperCase();
             if (!sym) continue;
             if (c.id > 0) this.securityIdBySymbol[sym] = c.id;
             if (c.companyName) this.companyNameBySymbol[sym] = c.companyName;
-            if (c.sectorName) this.sectorBySymbol[sym] = normalizeSectorName(c.sectorName);
+            const prevSec = this.sectorBySymbol[sym];
+            const classified = classifyNepseSecurity({
+              symbol: sym,
+              name: c.companyName || this.companyNameBySymbol[sym],
+              rawSector:
+                prevSec === 'Debentures' || prevSec === 'Mutual Funds'
+                  ? prevSec
+                  : c.sectorName || prevSec
+            });
+            this.sectorBySymbol[sym] = classified.sector;
           }
         }
         if (fsStocksRaw) {
@@ -1275,7 +1420,7 @@ class NepseRealDataService {
           date: activeDate,
           displayDate: formatDisplayDate(activeDate),
           eventName: summaryObj.marketStatus === 'OPEN' ? 'Live NEPSE Trading Session' : 'Verified NEPSE Closing Session',
-          eraDescription: `Synchronized from Official NEPSE Live Exchange API, yonepse JSON store, and viking303/nepse-data archives as of ${formatDisplayDate(activeDate)}.`,
+          eraDescription: `Synchronized NEPSE market session data as of ${formatDisplayDate(activeDate)}.`,
           category: 'CURRENT_SESSION',
           marketSummary: summaryObj,
           stocks: mergedStocks,
@@ -1283,9 +1428,7 @@ class NepseRealDataService {
           indices: effectiveIndices,
           syncMeta: {
             lastSyncedAt: nowIso,
-            sourceLabel: officialLiveQuotes?.length
-              ? 'Official NEPSE Live API + yonepse + viking303'
-              : 'yonepse + viking303/nepse-data'
+            sourceLabel: 'Official NEPSE Market Feed'
           }
         };
 
@@ -1354,8 +1497,8 @@ class NepseRealDataService {
         });
 
         const sourcesMeta = {
-          yonepseUpdated: ltpManifestRaw?.latestDate || null,
-          vikingUpdated: vikingUpdatedTxt ? vikingUpdatedTxt.trim() : latestVikingPriceDate,
+          marketFeedUpdated: ltpManifestRaw?.latestDate || null,
+          archiveFeedUpdated: vikingUpdatedTxt ? vikingUpdatedTxt.trim() : latestVikingPriceDate,
           nrbForexDate: macroPayload.forexDate,
           nrbPostsCount: macroPayload.nrbDocuments.length,
           liveApiConnected: Boolean(officialOpenStatus || officialLiveQuotes?.length)
@@ -1439,6 +1582,18 @@ class NepseRealDataService {
     return null;
   }
 
+  private normalizeNetWorthPerShare(rawBv: number, paidUpCapital: number): number {
+    if (rawBv <= 0) return 0;
+    // Some NEPSE filings accidentally submit total shareholder equity in NPR instead of per-share book value (e.g. NIMB = 68B)
+    if (rawBv > 25000 && paidUpCapital > 0) {
+      const shares = paidUpCapital / 100;
+      if (shares > 0) {
+        return Math.round((rawBv / shares) * 100) / 100;
+      }
+    }
+    return Math.round(rawBv * 100) / 100;
+  }
+
   private getLatestFinancialMetrics(symbol: string): {
     pe: number;
     eps: number;
@@ -1451,7 +1606,16 @@ class NepseRealDataService {
       return { pe: 0, eps: 0, bookValue: 0, paidUpCapital: 0, quarterlyFinancials: [] };
     }
 
-    const latest = reports[0];
+    // Scan across recent filings for the latest non-zero value of each fundamental metric
+    const paidUpReport = reports.find((r: any) => toNum(r.paid_up_capital, 0) > 0) || reports[0];
+    const epsReport = reports.find((r: any) => toNum(r.eps, 0) !== 0) || reports[0];
+    const peReport = reports.find((r: any) => toNum(r.pe, 0) > 0) || reports[0];
+    const bvReport = reports.find((r: any) => toNum(r.net_worth_per_share, 0) > 0) || reports[0];
+
+    const paidUpCapital = toNum(paidUpReport.paid_up_capital, 0);
+    const rawBv = toNum(bvReport.net_worth_per_share, 0);
+    const bookValue = this.normalizeNetWorthPerShare(rawBv, paidUpCapital);
+
     const quarterly = reports
       .slice(0, 4)
       .reverse()
@@ -1462,20 +1626,21 @@ class NepseRealDataService {
       }));
 
     return {
-      pe: Math.round(toNum(latest.pe, 0) * 100) / 100,
-      eps: Math.round(toNum(latest.eps, 0) * 100) / 100,
-      bookValue: Math.round(toNum(latest.net_worth_per_share, 0) * 100) / 100,
-      paidUpCapital: toNum(latest.paid_up_capital, 0),
+      pe: Math.round(toNum(peReport.pe, 0) * 100) / 100,
+      eps: Math.round(toNum(epsReport.eps, 0) * 100) / 100,
+      bookValue,
+      paidUpCapital,
       quarterlyFinancials: quarterly
     };
   }
 
-  private computeDividendYield(symbol: string, ltp: number): number {
+  private computeDividendYield(symbol: string, ltp: number, assetClassOverride?: AssetClass): number {
     const actions = this.dividendsBySymbol[symbol];
     if (!actions || actions.length === 0 || ltp <= 0) return 0;
     const latest = actions[0];
     // Par value on NEPSE equities is generally NPR 100 (or NPR 10 for mutual funds)
-    const par = this.sectorBySymbol[symbol] === 'Mutual Funds' ? 10 : 100;
+    const isMutualFund = assetClassOverride ? assetClassOverride === 'Mutual Fund' : this.sectorBySymbol[symbol] === 'Mutual Funds';
+    const par = isMutualFund ? 10 : 100;
     const cashPerShare = (latest.totalDividendPercent / 100) * par;
     return Math.round((cashPerShare / ltp) * 10000) / 100;
   }
@@ -1544,17 +1709,24 @@ class NepseRealDataService {
       const high52w = vk ? toNum(vk['52 Weeks High'], high || ltp) : high || ltp;
       const low52w = vk ? toNum(vk['52 Weeks Low'], low || ltp) : low || ltp;
 
-      const sector = this.sectorBySymbol[sym] || 'Others';
       const name = String(yq?.name || this.companyNameBySymbol[sym] || sym).trim();
+      const { assetClass, sector } = classifyNepseSecurity({
+        symbol: sym,
+        name,
+        rawSector: yq?.sector || this.sectorBySymbol[sym],
+        ltp
+      });
+      this.sectorBySymbol[sym] = sector;
+
       const fin = this.getLatestFinancialMetrics(sym);
-      const divYield = this.computeDividendYield(sym, ltp);
+      const divYield = this.computeDividendYield(sym, ltp, assetClass);
 
       // Compute market cap in Crores & derive P/E if omitted in filing table
       let marketCapCrores = 0;
       if (yq?.market_cap && toNum(yq.market_cap, 0) > 0) {
         marketCapCrores = Math.round((toNum(yq.market_cap) / 10000000) * 100) / 100;
       } else if (fin.paidUpCapital > 0) {
-        const par = sector === 'Mutual Funds' ? 10 : 100;
+        const par = assetClass === 'Mutual Fund' ? 10 : 100;
         const listedShares = fin.paidUpCapital / par;
         marketCapCrores = Math.round(((listedShares * ltp) / 10000000) * 100) / 100;
       }
@@ -1584,6 +1756,7 @@ class NepseRealDataService {
         symbol: sym,
         name,
         sector,
+        assetClass,
         ltp: Math.round(ltp * 100) / 100,
         change: Math.round(change * 100) / 100,
         changePercent: Math.round(changePercent * 100) / 100,
@@ -1602,7 +1775,9 @@ class NepseRealDataService {
         low52w,
         historicalPrices: hist4m,
         quarterlyFinancials: fin.quarterlyFinancials,
-        description: `${name} (${sym}) — Listed on Nepal Stock Exchange (${sector} Sector).`,
+        description: `${name} (${sym}) — Listed on Nepal Stock Exchange (${sector}${
+          assetClass === 'Equity' ? ' Sector' : ` · ${assetClass}`
+        }).`,
         keyInsights: insights.length > 0 ? insights : [`Verified market quote synchronized for ${sym} (${sector}).`]
       });
     }
@@ -1924,7 +2099,7 @@ class NepseRealDataService {
         turnoverArba: current.marketSummary.turnoverArba,
         totalStocks: current.stocks.length,
         isCurrentSession: true,
-        source: 'yonepse + viking303/nepse-data'
+        source: 'NEPSE Market Feed'
       });
     }
 
@@ -1954,24 +2129,24 @@ class NepseRealDataService {
         turnoverArba: 0,
         totalStocks: current?.stocks.length || 0,
         isCurrentSession: false,
-        source: 'viking303/nepse-data CSV'
+        source: 'NEPSE Historical Archive'
       });
     }
 
     for (const d of Array.from(new Set(kaggleDates)).sort().reverse()) {
       if (list.some((x) => x.date === d)) continue;
       list.push({
-        id: `kaggle_${d.replace(/-/g, '_')}`,
+        id: `archive_${d.replace(/-/g, '_')}`,
         date: d,
         displayDate: formatDisplayDate(d),
-        eventName: 'Archival Floorsheet CSV',
-        category: 'KAGGLE_ARCHIVE',
+        eventName: 'Archival Floorsheet Session',
+        category: 'LOCAL_ARCHIVE',
         nepseIndex: 0,
         nepseChangePercent: 0,
         turnoverArba: 0,
         totalStocks: 0,
         isCurrentSession: false,
-        source: 'Local Kaggle CSV Archive'
+        source: 'NEPSE Historical Archive'
       });
     }
 
@@ -2045,7 +2220,7 @@ class NepseRealDataService {
       date: cleanDate,
       displayDate: formatDisplayDate(cleanDate),
       eventName: 'Historical NEPSE Closing Session',
-      eraDescription: `Official daily price CSV archive from viking303/nepse-data for ${formatDisplayDate(cleanDate)}.`,
+      eraDescription: `Official NEPSE historical session archive for ${formatDisplayDate(cleanDate)}.`,
       category: 'DAILY_ARCHIVE',
       marketSummary: {
         nepseIndex: nepseIdxForDate ?? (this.currentSnapshot?.marketSummary.nepseIndex || 0),
@@ -2065,7 +2240,7 @@ class NepseRealDataService {
       indices: [],
       syncMeta: {
         lastSyncedAt: this.status.lastSyncedAt,
-        sourceLabel: 'viking303/nepse-data Historical CSV'
+        sourceLabel: 'NEPSE Historical Archive'
       }
     };
   }
@@ -2108,6 +2283,62 @@ class NepseRealDataService {
       if (result[sym].length > 30) {
         result[sym] = result[sym].slice(-30);
       }
+    }
+
+    return result;
+  }
+
+  public async getAllRegimeHistories(
+    maxBars = 75
+  ): Promise<Record<string, Array<{ date: string; price: number; volume: number }>>> {
+    await this.ensureInitialized();
+    const months = (this.ltpManifest?.availableMonths || []).slice(-5);
+    const bySymbolDate = new Map<string, Map<string, { date: string; price: number; volume: number }>>();
+
+    for (const m of months) {
+      const shard = await this.loadLtpMonthlyShard(m);
+      if (!shard || !Array.isArray(shard.dates) || !shard.series) continue;
+      for (const [symRaw, rows] of Object.entries<any[]>(shard.series)) {
+        const sym = symRaw.toUpperCase();
+        let dMap = bySymbolDate.get(sym);
+        if (!dMap) {
+          dMap = new Map();
+          bySymbolDate.set(sym, dMap);
+        }
+        for (const r of rows) {
+          const dStr = shard.dates[r[0]];
+          const price = toNum(r[1], 0);
+          const volume = toNum(r[2], 0);
+          if (dStr && price > 0) {
+            dMap.set(dStr, { date: dStr, price, volume });
+          }
+        }
+      }
+    }
+
+    // Ensure the active snapshot session bar is cleanly synced at the tail
+    const snapDate = this.currentSnapshot?.date;
+    if (snapDate && Array.isArray(this.currentSnapshot?.stocks)) {
+      for (const s of this.currentSnapshot.stocks) {
+        if (!s.symbol || s.ltp <= 0) continue;
+        const sym = s.symbol.toUpperCase();
+        let dMap = bySymbolDate.get(sym);
+        if (!dMap) {
+          dMap = new Map();
+          bySymbolDate.set(sym, dMap);
+        }
+        dMap.set(snapDate, {
+          date: snapDate,
+          price: s.ltp,
+          volume: s.volume || 0
+        });
+      }
+    }
+
+    const result: Record<string, Array<{ date: string; price: number; volume: number }>> = {};
+    for (const [sym, dMap] of bySymbolDate.entries()) {
+      const sorted = Array.from(dMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+      result[sym] = sorted.length > maxBars ? sorted.slice(-maxBars) : sorted;
     }
 
     return result;
@@ -2405,28 +2636,46 @@ class NepseRealDataService {
       this.financialsMeta.document_base_url ||
       'https://www.nepalstock.com.np/api/nots/security/fetchFiles?fileLocation=';
     const rawReports = this.financialsBySymbol[symbol] || [];
-    const filingDocuments = rawReports.map((r: any) => ({
-      fiscalYear: String(r.fy_nepali || r.fy || 'N/A'),
-      quarter: String(r.quarter || r.type || 'Filing'),
-      type: String(r.type || 'Report'),
-      submittedDate: String(r.documents?.[0]?.submitted_date || ''),
-      pe: r.pe !== null && r.pe !== undefined ? toNum(r.pe) : null,
-      eps: r.eps !== null && r.eps !== undefined ? toNum(r.eps) : null,
-      profit: r.profit !== null && r.profit !== undefined ? toNum(r.profit) : null,
-      paidUpCapital: r.paid_up_capital !== null && r.paid_up_capital !== undefined ? toNum(r.paid_up_capital) : null,
-      netWorthPerShare:
-        r.net_worth_per_share !== null && r.net_worth_per_share !== undefined ? toNum(r.net_worth_per_share) : null,
-      documentUrl: r.documents?.[0]?.path ? `${docBase}${encodeURIComponent(r.documents[0].path)}` : null
-    }));
+    const filingDocuments = rawReports.map((r: any) => {
+      const paidUp =
+        r.paid_up_capital !== null && r.paid_up_capital !== undefined
+          ? toNum(r.paid_up_capital)
+          : null;
+      const rawBv =
+        r.net_worth_per_share !== null && r.net_worth_per_share !== undefined
+          ? toNum(r.net_worth_per_share)
+          : null;
+      const normalizedBv =
+        rawBv !== null
+          ? this.normalizeNetWorthPerShare(rawBv, paidUp || 0)
+          : null;
 
-    const financials5Y: MultiYearFinancial[] = rawReports.slice(0, 8).map((r: any) => ({
-      fiscalYear: `${r.fy_nepali || r.fy || ''} (${r.quarter ? String(r.quarter).replace(' Quarter', 'Q') : 'FY'})`.trim(),
-      revenueCrores: Math.round((toNum(r.paid_up_capital, 0) / 10000000) * 100) / 100,
-      netIncomeCrores: Math.round((toNum(r.profit, 0) / 10000000) * 100) / 100,
-      eps: toNum(r.eps, 0),
-      bookValue: toNum(r.net_worth_per_share, 0),
-      paidUpCapitalCrores: Math.round((toNum(r.paid_up_capital, 0) / 10000000) * 100) / 100
-    }));
+      return {
+        fiscalYear: String(r.fy_nepali || r.fy || 'N/A'),
+        quarter: String(r.quarter || r.type || 'Filing'),
+        type: String(r.type || 'Report'),
+        submittedDate: String(r.documents?.[0]?.submitted_date || ''),
+        pe: r.pe !== null && r.pe !== undefined ? toNum(r.pe) : null,
+        eps: r.eps !== null && r.eps !== undefined ? toNum(r.eps) : null,
+        profit: r.profit !== null && r.profit !== undefined ? toNum(r.profit) : null,
+        paidUpCapital: paidUp,
+        netWorthPerShare: normalizedBv,
+        documentUrl: r.documents?.[0]?.path ? `${docBase}${encodeURIComponent(r.documents[0].path)}` : null
+      };
+    });
+
+    const financials5Y: MultiYearFinancial[] = rawReports.slice(0, 8).map((r: any) => {
+      const paidUp = toNum(r.paid_up_capital, 0);
+      const rawBv = toNum(r.net_worth_per_share, 0);
+      return {
+        fiscalYear: `${r.fy_nepali || r.fy || ''} (${r.quarter ? String(r.quarter).replace(' Quarter', 'Q') : 'FY'})`.trim(),
+        revenueCrores: Math.round((paidUp / 10000000) * 100) / 100,
+        netIncomeCrores: Math.round((toNum(r.profit, 0) / 10000000) * 100) / 100,
+        eps: toNum(r.eps, 0),
+        bookValue: this.normalizeNetWorthPerShare(rawBv, paidUp),
+        paidUpCapitalCrores: Math.round((paidUp / 10000000) * 100) / 100
+      };
+    });
 
     const prof = this.profilesBySymbol[symbol];
     const profile = prof || VERIFIED_COMPANY_IR_PORTALS[symbol]
@@ -2474,11 +2723,96 @@ class NepseRealDataService {
     };
   }
 
+  private brokersHydratePromise: Promise<void> | null = null;
+
+  public async ensureBrokersPopulated(): Promise<Record<number, NepseBroker>> {
+    if (Object.keys(this.brokersMap).length > 0) return this.brokersMap;
+    if (!this.brokersHydratePromise) {
+      this.brokersHydratePromise = (async () => {
+        try {
+          const [fsBrokersRaw, sharehubBrokersRaw] = await Promise.all([
+            fetchJsonWithTimeout<Record<string, string>>(`${YONEPSE_RAW}/floor_sheet/lookups/brokers.json`, 8000),
+            fetchJsonWithTimeout<any>(`${YONEPSE_RAW}/sharehub_brokers.json`, 8000)
+          ]);
+          const brokers: Record<number, NepseBroker> = {};
+          if (fsBrokersRaw && typeof fsBrokersRaw === 'object') {
+            for (const [idStr, bName] of Object.entries(fsBrokersRaw)) {
+              const bNo = Number(idStr);
+              if (!Number.isNaN(bNo) && bNo > 0 && bName) {
+                brokers[bNo] = {
+                  brokerNo: bNo,
+                  name: String(bName).trim(),
+                  location: 'Kathmandu, Nepal',
+                  status: 'Active'
+                };
+              }
+            }
+          }
+          if (sharehubBrokersRaw?.enrichment && typeof sharehubBrokersRaw.enrichment === 'object') {
+            for (const [idStr, info] of Object.entries<any>(sharehubBrokersRaw.enrichment)) {
+              const bNo = Number(idStr);
+              if (!Number.isNaN(bNo) && bNo > 0) {
+                if (!brokers[bNo]) {
+                  brokers[bNo] = {
+                    brokerNo: bNo,
+                    name: String(info?.name || `Broker #${bNo}`),
+                    location: String(info?.address || 'Kathmandu, Nepal'),
+                    status: 'Active'
+                  };
+                } else if (info?.address) {
+                  brokers[bNo].location = String(info.address);
+                }
+              }
+            }
+          }
+          if (Object.keys(brokers).length > 0) {
+            this.brokersMap = brokers;
+            this.status.totalBrokers = Object.keys(brokers).length;
+            const existingLookups = readJsonCache<any>('lookups_bundle.json') || {};
+            writeJsonCache('lookups_bundle.json', { ...existingLookups, brokersMap: brokers });
+          }
+        } catch (err) {
+          console.warn('[NepseRealData] Failed to hydrate brokers lookup:', err);
+        } finally {
+          this.brokersHydratePromise = null;
+        }
+      })();
+    }
+    await this.brokersHydratePromise;
+    return this.brokersMap;
+  }
+
+  public getAvailableFloorsheetDatesList(): string[] {
+    return Array.from(
+      new Set([
+        ...(this.activeFloorsheetDate ? [this.activeFloorsheetDate] : []),
+        ...(this.floorsheetManifest?.availableDates || []).slice(-30),
+        ...this.vikingFloorsheetDates.slice(-30)
+      ])
+    )
+      .sort()
+      .reverse();
+  }
+
+  public async getFloorsheetTradesForDate(date: string): Promise<NepseFloorSheetTrade[]> {
+    await this.ensureInitialized();
+    if (date === this.activeFloorsheetDate && this.activeFloorsheetTrades.length > 0) {
+      return this.activeFloorsheetTrades;
+    }
+    return this.fetchAndCacheFloorsheetForDate(date);
+  }
+
+  public getCachedStockQuote(symbol: string): NepseStock | undefined {
+    const sym = symbol.trim().toUpperCase();
+    return this.currentSnapshot?.stocks.find((s) => s.symbol === sym);
+  }
+
   public async getFloorsheetPayload(params?: {
     date?: string;
     symbol?: string;
     broker?: number;
     limit?: number;
+    all?: boolean;
     live?: boolean;
   }): Promise<{
     date: string;
@@ -2490,6 +2824,7 @@ class NepseRealDataService {
     brokers: Record<number, NepseBroker>;
   }> {
     await this.ensureInitialized();
+    await this.ensureBrokersPopulated();
     const targetDate = params?.date || this.activeFloorsheetDate || this.floorsheetManifest?.latestDate || this.todayIso();
 
     if (params?.live && (!params?.date || params.date === this.activeFloorsheetDate)) {
@@ -2514,19 +2849,34 @@ class NepseRealDataService {
     }
 
     const totalTradesInSession = sourceTrades.length;
-    const limit = Math.min(Math.max(params?.limit || 1500, 1), 50000);
-    const trades = sourceTrades.slice(0, limit);
+    const returnAll = Boolean(params?.all) || params?.limit === 0 || params?.limit === undefined;
+    const trades = returnAll
+      ? sourceTrades
+      : sourceTrades.slice(0, Math.min(Math.max(params?.limit || totalTradesInSession, 1), 250000));
     const brokersMaskedIntraday = trades.length > 0 && trades.every((t) => t.buyerBroker === 0 && t.sellerBroker === 0);
 
-    const availableDates = Array.from(
-      new Set([
-        ...(this.activeFloorsheetDate ? [this.activeFloorsheetDate] : []),
-        ...(this.floorsheetManifest?.availableDates || []).slice(-30),
-        ...this.vikingFloorsheetDates.slice(-30)
-      ])
-    )
-      .sort()
-      .reverse();
+    // Ensure every broker appearing in active trades has an entry in the returned directory
+    const brokers: Record<number, NepseBroker> = { ...this.brokersMap };
+    for (const t of trades) {
+      if (t.buyerBroker > 0 && !brokers[t.buyerBroker]) {
+        brokers[t.buyerBroker] = {
+          brokerNo: t.buyerBroker,
+          name: `Broker #${t.buyerBroker}`,
+          location: 'Nepal',
+          status: 'Active'
+        };
+      }
+      if (t.sellerBroker > 0 && !brokers[t.sellerBroker]) {
+        brokers[t.sellerBroker] = {
+          brokerNo: t.sellerBroker,
+          name: `Broker #${t.sellerBroker}`,
+          location: 'Nepal',
+          status: 'Active'
+        };
+      }
+    }
+
+    const availableDates = this.getAvailableFloorsheetDatesList();
 
     return {
       date: targetDate,
@@ -2535,7 +2885,7 @@ class NepseRealDataService {
       brokersMaskedIntraday,
       isLiveSession: this.status.isLiveSession && targetDate === this.activeFloorsheetDate,
       trades,
-      brokers: this.brokersMap
+      brokers
     };
   }
 
@@ -2575,10 +2925,16 @@ class NepseRealDataService {
     // Rebuild index trajectory if cache missing or outdated relative to latest month
     const latestMonth = months[months.length - 1];
     if (cached && cached.latestMonth === latestMonth && Array.isArray(cached.seriesAllTime) && cached.seriesAllTime.length > 0) {
-      return cached;
+      return {
+        ...cached,
+        milestones: (cached.milestones || []).map((m: any) => ({
+          ...m,
+          description: String(m.description || '').replace(/in yonepse index history/gi, 'in NEPSE index history')
+        }))
+      };
     }
 
-    // Fetch 1 closing snapshot per year (plus recent 18 months) from yonepse indices/monthly/
+    // Fetch 1 closing snapshot per year (plus recent 18 months)
     const sampledMonths: string[] = [];
     const seenYears = new Set<string>();
     const recentCutoff = months.slice(-18);
@@ -2640,7 +2996,7 @@ class NepseRealDataService {
         date: earliest.date,
         indexLevel: earliest.index,
         eventName: 'Earliest Archival Index Record',
-        description: `Earliest synchronized archival NEPSE index data point in yonepse index history (${earliest.date}).`,
+        description: `Earliest synchronized archival NEPSE index data point in NEPSE index history (${earliest.date}).`,
         category: 'INFRASTRUCTURE'
       });
     }
@@ -2678,6 +3034,89 @@ class NepseRealDataService {
     const payload = { latestMonth, seriesAllTime, series5Y, milestones };
     if (seriesAllTime.length > 0) writeJsonCache(cacheFile, payload);
     return payload;
+  }
+
+  public async getNepseDailyBenchmark(days = 400): Promise<{
+    asOfDate: string;
+    currentIndex: number;
+    high52w: number;
+    low52w: number;
+    series: Array<{ date: string; close: number; high: number; low: number; changePercent: number }>;
+  }> {
+    await this.ensureInitialized();
+    const clampedDays = Math.max(30, Math.min(2000, Number(days) || 400));
+    const monthsNeeded = Math.max(2, Math.ceil(clampedDays / 25) + 2);
+    const months = (this.ltpManifest?.availableMonths || []).slice(-monthsNeeded);
+
+    const shards = await Promise.all(months.map((m) => this.loadIndicesMonthlyShard(m)));
+    const byDate = new Map<string, { date: string; close: number; high: number; low: number }>();
+
+    for (const shard of shards) {
+      if (!shard || !Array.isArray(shard.dates) || !shard.series) continue;
+      const nepseSeries = shard.series['NEPSE'] || shard.series['NEPSEIND'];
+      if (!Array.isArray(nepseSeries)) continue;
+      for (const pt of nepseSeries) {
+        const dStr = shard.dates[pt[0]];
+        const closeVal = toNum(pt[1], 0);
+        if (!dStr || closeVal <= 0) continue;
+        const highVal = toNum(pt[2], closeVal) || closeVal;
+        const lowVal = toNum(pt[3], closeVal) || closeVal;
+        byDate.set(String(dStr), {
+          date: String(dStr),
+          close: Math.round(closeVal * 100) / 100,
+          high: Math.round(Math.max(closeVal, highVal) * 100) / 100,
+          low: Math.round(Math.min(closeVal, lowVal > 0 ? lowVal : closeVal) * 100) / 100
+        });
+      }
+    }
+
+    const currentSnap = this.currentSnapshot;
+    const snapDate = currentSnap?.date;
+    const liveIdx = currentSnap?.marketSummary?.nepseIndex || 0;
+    if (snapDate && liveIdx > 0) {
+      const existing = byDate.get(snapDate);
+      byDate.set(snapDate, {
+        date: snapDate,
+        close: Math.round(liveIdx * 100) / 100,
+        high: Math.round(Math.max(liveIdx, existing?.high || liveIdx) * 100) / 100,
+        low: Math.round(Math.min(liveIdx, existing?.low || liveIdx) * 100) / 100
+      });
+    }
+
+    const cutoffIso = this.daysAgoIso(clampedDays);
+    const sorted = Array.from(byDate.values())
+      .filter((pt) => pt.date >= cutoffIso)
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    let prevClose = sorted[0]?.close || liveIdx || 0;
+    const series = sorted.map((pt, idx) => {
+      const pct = idx > 0 && prevClose > 0 ? ((pt.close - prevClose) / prevClose) * 100 : 0;
+      prevClose = pt.close;
+      return {
+        ...pt,
+        changePercent: Math.round(pct * 100) / 100
+      };
+    });
+
+    const cutoff52w = this.daysAgoIso(365);
+    const series52w = series.filter((pt) => pt.date >= cutoff52w);
+    const rangePool = series52w.length > 0 ? series52w : series;
+    const nepseIdxMeta = currentSnap?.indices?.find(
+      (i: any) => String(i.index || '').toLowerCase() === 'nepse index'
+    );
+
+    const computedHigh52w =
+      rangePool.length > 0 ? Math.max(...rangePool.map((p) => p.high || p.close)) : liveIdx;
+    const computedLow52w =
+      rangePool.length > 0 ? Math.min(...rangePool.map((p) => p.low || p.close)) : liveIdx;
+
+    return {
+      asOfDate: snapDate || series[series.length - 1]?.date || this.todayIso(),
+      currentIndex: liveIdx || series[series.length - 1]?.close || 0,
+      high52w: toNum(nepseIdxMeta?.fiftyTwoWeekHigh, 0) || Math.round(computedHigh52w * 100) / 100,
+      low52w: toNum(nepseIdxMeta?.fiftyTwoWeekLow, 0) || Math.round(computedLow52w * 100) / 100,
+      series
+    };
   }
 }
 

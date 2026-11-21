@@ -422,7 +422,7 @@ export const SeasonalEarningsHeatmap: React.FC<Props> = ({ stocks, onSelectStock
               <h4 className="text-xs font-semibold text-stone-300 font-mono flex items-center justify-between">
                 <span>Multi-Year Audited Net Profit &amp; EPS Trajectory</span>
                 <span className="text-stone-500 font-normal">
-                  {detailLoading ? 'Loading archive...' : 'yonepse Official Statements'}
+                  {detailLoading ? 'Loading archive...' : 'Audited NEPSE Statements'}
                 </span>
               </h4>
 

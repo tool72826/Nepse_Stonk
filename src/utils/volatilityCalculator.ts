@@ -22,8 +22,8 @@ export interface StockVolatilityProfile {
 }
 
 /**
- * Computes 30-day realized annualized volatility (%) from real synchronized daily close prices
- * (yonepse / nepse-data archive), falling back to 52-week Parkinson range estimator if < 5 prints.
+ * Computes 30-day realized annualized volatility (%) from synchronized daily close prices,
+ * falling back to 52-week Parkinson range estimator if < 5 prints.
  */
 export function computeStock30DayVolatility(
   stock: NepseStock,

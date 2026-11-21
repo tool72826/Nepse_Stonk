@@ -334,3 +334,273 @@ export function getStockSmartMoneyProfile(
     totalDailyVolume: totalVol || (stock ? stock.volume : 0)
   };
 }
+
+export interface SymbolFloorsheetFlowMetric {
+  symbol: string;
+  sector: string;
+  ltp: number;
+  changePercent: number;
+  totalTrades: number;
+  totalVolume: number;
+  totalTurnover: number;
+  smartMoneyRatio: number;
+  concentrationFlowRatio: number;
+  pressureScore: number; // 0..100 (0 = extreme distribution, 50 = neutral, 100 = extreme accumulation)
+  direction: 'ACCUMULATION' | 'DISTRIBUTION' | 'NEUTRAL';
+  sentimentLabel: StockSmartMoneyProfile['sentiment'];
+  institutionalNetTurnover: number;
+  top5BuyVolume: number;
+  top5SellVolume: number;
+  top5NetAmount: number;
+  topBuyerBrokerNo: number | null;
+  topBuyerName: string;
+  topBuyerSharePct: number;
+  topSellerBrokerNo: number | null;
+  topSellerName: string;
+  topSellerSharePct: number;
+  top3BuyConcentrationPct: number;
+  top3SellConcentrationPct: number;
+  hhi: number;
+  blockTradeCount: number;
+  brokersMasked: boolean;
+  isSmartMoneyAlert: boolean;
+  alertHeadline: string;
+  alertReason: string;
+}
+
+const INSTITUTIONAL_BROKER_SET = new Set([58, 45, 34, 49, 57, 28, 17, 38, 42, 44]);
+
+/**
+ * Single-pass O(N) floorsheet aggregator across all active symbols.
+ * Powers Screener sentiment row overlays, Terminal Smart Money banner, and Gauge components.
+ */
+export function buildSymbolFloorsheetFlowMap(
+  stocks: NepseStock[],
+  tradesParam?: NepseFloorSheetTrade[],
+  brokersParam?: Record<number, NepseBroker>
+): Map<string, SymbolFloorsheetFlowMetric> {
+  const fs = marketDataService.getFloorsheetPayload();
+  const allTrades = tradesParam || fs.trades || [];
+  const brokers = brokersParam || fs.brokers || {};
+
+  const stockMap = new Map<string, NepseStock>();
+  for (const s of stocks) {
+    stockMap.set(s.symbol, s);
+  }
+
+  interface Bucket {
+    totalTrades: number;
+    totalVol: number;
+    totalTurnover: number;
+    instBuyAmt: number;
+    instSellAmt: number;
+    buyers: Map<number, { amt: number; vol: number }>;
+    sellers: Map<number, { amt: number; vol: number }>;
+    blockCount: number;
+    unmaskedTrades: number;
+  }
+
+  const buckets = new Map<string, Bucket>();
+
+  for (const t of allTrades) {
+    const sym = (t.symbol || '').trim().toUpperCase();
+    if (!sym) continue;
+    let b = buckets.get(sym);
+    if (!b) {
+      b = {
+        totalTrades: 0,
+        totalVol: 0,
+        totalTurnover: 0,
+        instBuyAmt: 0,
+        instSellAmt: 0,
+        buyers: new Map(),
+        sellers: new Map(),
+        blockCount: 0,
+        unmaskedTrades: 0
+      };
+      buckets.set(sym, b);
+    }
+
+    b.totalTrades += 1;
+    b.totalVol += t.quantity;
+    b.totalTurnover += t.amount;
+
+    if (t.buyerBroker > 0) {
+      b.unmaskedTrades += 1;
+      if (INSTITUTIONAL_BROKER_SET.has(t.buyerBroker)) {
+        b.instBuyAmt += t.amount;
+      }
+      const prev = b.buyers.get(t.buyerBroker);
+      if (prev) {
+        prev.amt += t.amount;
+        prev.vol += t.quantity;
+      } else {
+        b.buyers.set(t.buyerBroker, { amt: t.amount, vol: t.quantity });
+      }
+    }
+
+    if (t.sellerBroker > 0) {
+      if (INSTITUTIONAL_BROKER_SET.has(t.sellerBroker)) {
+        b.instSellAmt += t.amount;
+      }
+      const prev = b.sellers.get(t.sellerBroker);
+      if (prev) {
+        prev.amt += t.amount;
+        prev.vol += t.quantity;
+      } else {
+        b.sellers.set(t.sellerBroker, { amt: t.amount, vol: t.quantity });
+      }
+    }
+
+    if (t.quantity >= 3000 || t.amount >= 1_500_000) {
+      b.blockCount += 1;
+    }
+  }
+
+  const out = new Map<string, SymbolFloorsheetFlowMetric>();
+
+  buckets.forEach((b, sym) => {
+    const stock = stockMap.get(sym);
+    const denom = b.totalTurnover || 1;
+    const brokersMasked = b.unmaskedTrades === 0;
+
+    const sortedBuyers = Array.from(b.buyers.entries()).sort((x, y) => y[1].amt - x[1].amt);
+    const sortedSellers = Array.from(b.sellers.entries()).sort((x, y) => y[1].amt - x[1].amt);
+
+    const top3BuyAmt = sortedBuyers.slice(0, 3).reduce((acc, x) => acc + x[1].amt, 0);
+    const top3SellAmt = sortedSellers.slice(0, 3).reduce((acc, x) => acc + x[1].amt, 0);
+    const top5BuyAmt = sortedBuyers.slice(0, 5).reduce((acc, x) => acc + x[1].amt, 0);
+    const top5SellAmt = sortedSellers.slice(0, 5).reduce((acc, x) => acc + x[1].amt, 0);
+    const top5BuyVolume = sortedBuyers.slice(0, 5).reduce((acc, x) => acc + x[1].vol, 0);
+    const top5SellVolume = sortedSellers.slice(0, 5).reduce((acc, x) => acc + x[1].vol, 0);
+
+    const top3BuyConcentrationPct = Math.round((top3BuyAmt / denom) * 1000) / 10;
+    const top3SellConcentrationPct = Math.round((top3SellAmt / denom) * 1000) / 10;
+
+    const topBuyer = sortedBuyers[0];
+    const topSeller = sortedSellers[0];
+    const topBuyerBrokerNo = topBuyer ? topBuyer[0] : null;
+    const topSellerBrokerNo = topSeller ? topSeller[0] : null;
+    const topBuyerSharePct = topBuyer ? Math.round((topBuyer[1].amt / denom) * 1000) / 10 : 0;
+    const topSellerSharePct = topSeller ? Math.round((topSeller[1].amt / denom) * 1000) / 10 : 0;
+
+    let hhi = 0;
+    for (const [, val] of sortedBuyers) {
+      const share = (val.amt / denom) * 100;
+      hhi += share * share;
+    }
+
+    const totalInst = b.instBuyAmt + b.instSellAmt;
+    const smartMoneyRatio =
+      totalInst > 0 ? Math.round(((b.instBuyAmt - b.instSellAmt) / totalInst) * 100) / 100 : 0;
+
+    const top5Denom = top5BuyAmt + top5SellAmt;
+    const concentrationFlowRatio =
+      top5Denom > 0 ? Math.round(((top5BuyAmt - top5SellAmt) / top5Denom) * 100) / 100 : 0;
+
+    // Blend Top-5 broker concentration imbalance + Institutional SMR for gauge needle
+    const blendedSignal = brokersMasked
+      ? 0
+      : totalInst > 0
+      ? smartMoneyRatio * 0.55 + concentrationFlowRatio * 0.45
+      : concentrationFlowRatio;
+
+    const clampedSignal = Math.max(-1, Math.min(1, blendedSignal));
+    const pressureScore = Math.round((50 + clampedSignal * 50) * 10) / 10;
+
+    let direction: SymbolFloorsheetFlowMetric['direction'] = 'NEUTRAL';
+    if (!brokersMasked) {
+      if (clampedSignal >= 0.12) direction = 'ACCUMULATION';
+      else if (clampedSignal <= -0.12) direction = 'DISTRIBUTION';
+    }
+
+    let sentimentLabel: StockSmartMoneyProfile['sentiment'] = 'NEUTRAL';
+    if (clampedSignal >= 0.4) sentimentLabel = 'HEAVY ACCUMULATION';
+    else if (clampedSignal >= 0.12) sentimentLabel = 'MILD ACCUMULATION';
+    else if (clampedSignal <= -0.4) sentimentLabel = 'AGGRESSIVE DISTRIBUTION';
+    else if (clampedSignal <= -0.12) sentimentLabel = 'MILD DISTRIBUTION';
+
+    const topBuyerName = topBuyerBrokerNo
+      ? brokers[topBuyerBrokerNo]?.name || `Broker #${topBuyerBrokerNo}`
+      : 'Unassigned';
+    const topSellerName = topSellerBrokerNo
+      ? brokers[topSellerBrokerNo]?.name || `Broker #${topSellerBrokerNo}`
+      : 'Unassigned';
+
+    // Smart money alert trigger conditions
+    const highBuyConc = !brokersMasked && top3BuyConcentrationPct >= 35 && top5BuyAmt > top5SellAmt;
+    const highSellConc = !brokersMasked && top3SellConcentrationPct >= 35 && top5SellAmt > top5BuyAmt;
+    const strongSmr = !brokersMasked && Math.abs(smartMoneyRatio) >= 0.25 && totalInst >= 1_500_000;
+    const blockSurge = b.blockCount >= 2 && b.totalTurnover >= 5_000_000;
+
+    const isSmartMoneyAlert =
+      b.totalTurnover >= 2_500_000 && (highBuyConc || highSellConc || strongSmr || blockSurge);
+
+    let alertHeadline = 'Institutional Flow Detected';
+    let alertReason = '';
+    if (isSmartMoneyAlert) {
+      if (brokersMasked) {
+        alertHeadline = 'Institutional Block Volume Surge';
+        alertReason = `${b.blockCount} block executions totaling रू ${(b.totalTurnover / 10_000_000).toFixed(2)} Cr`;
+      } else if (direction === 'DISTRIBUTION' || (highSellConc && !highBuyConc)) {
+        alertHeadline = 'Institutional Distribution Alert';
+        alertReason = `Top-3 desks control ${top3SellConcentrationPct.toFixed(1)}% sell volume (Lead #${topSellerBrokerNo} at ${topSellerSharePct.toFixed(1)}%${b.blockCount > 0 ? ` · ${b.blockCount} blocks` : ''})`;
+      } else if (direction === 'ACCUMULATION' || highBuyConc) {
+        alertHeadline = 'Smart Money Accumulation Alert';
+        alertReason = `Top-3 desks control ${top3BuyConcentrationPct.toFixed(1)}% buy volume (Lead #${topBuyerBrokerNo} at ${topBuyerSharePct.toFixed(1)}%${b.blockCount > 0 ? ` · ${b.blockCount} blocks` : ''})`;
+      } else {
+        alertHeadline = 'Concentrated Syndicate Activity';
+        alertReason = `SMR ${smartMoneyRatio >= 0 ? '+' : ''}${smartMoneyRatio.toFixed(2)} · ${b.blockCount} block prints across रू ${(b.totalTurnover / 100000).toFixed(1)} L`;
+      }
+    }
+
+    out.set(sym, {
+      symbol: sym,
+      sector: stock?.sector || 'Others',
+      ltp: stock?.ltp || 0,
+      changePercent: stock?.changePercent || 0,
+      totalTrades: b.totalTrades,
+      totalVolume: b.totalVol,
+      totalTurnover: b.totalTurnover,
+      smartMoneyRatio,
+      concentrationFlowRatio,
+      pressureScore,
+      direction,
+      sentimentLabel,
+      institutionalNetTurnover: b.instBuyAmt - b.instSellAmt,
+      top5BuyVolume,
+      top5SellVolume,
+      top5NetAmount: top5BuyAmt - top5SellAmt,
+      topBuyerBrokerNo,
+      topBuyerName,
+      topBuyerSharePct,
+      topSellerBrokerNo,
+      topSellerName,
+      topSellerSharePct,
+      top3BuyConcentrationPct,
+      top3SellConcentrationPct,
+      hhi: Math.round(hhi),
+      blockTradeCount: b.blockCount,
+      brokersMasked,
+      isSmartMoneyAlert,
+      alertHeadline,
+      alertReason
+    });
+  });
+
+  return out;
+}
+
+export function getActiveSmartMoneyAlerts(
+  flowMap: Map<string, SymbolFloorsheetFlowMetric>,
+  limit = 12
+): SymbolFloorsheetFlowMetric[] {
+  return Array.from(flowMap.values())
+    .filter((m) => m.isSmartMoneyAlert)
+    .sort((a, b) => {
+      const scoreA = a.totalTurnover * (1 + Math.abs(a.concentrationFlowRatio)) + a.blockTradeCount * 2_000_000;
+      const scoreB = b.totalTurnover * (1 + Math.abs(b.concentrationFlowRatio)) + b.blockTradeCount * 2_000_000;
+      return scoreB - scoreA;
+    })
+    .slice(0, limit);
+}

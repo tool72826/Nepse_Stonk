@@ -2,16 +2,18 @@ import React, { useState, useMemo } from 'react';
 import {
   Newspaper,
   Building2,
-  ExternalLink,
   Search,
   RefreshCw,
   Clock,
   TrendingUp,
   Download,
-  Tag
+  Tag,
+  BookOpen
 } from 'lucide-react';
 import { NepseStock } from '../../data/nepseData';
 import { useMacroRegulatory, useMarketSnapshot } from '../../services/marketDataService';
+import type { EditorialNewsArticle } from '../../types/researchAndStrategy';
+import { InAppArticleModal } from '../news/InAppArticleReader';
 
 export interface NepseNewsItem {
   id: string;
@@ -22,7 +24,6 @@ export interface NepseNewsItem {
   symbols: string[];
   sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   publishedAt: string;
-  officialNoticeUrl?: string;
 }
 
 interface Props {
@@ -43,6 +44,7 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [filterBySelectedStock, setFilterBySelectedStock] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [activeReaderArticle, setActiveReaderArticle] = useState<EditorialNewsArticle | null>(null);
 
   const newsList = useMemo<NepseNewsItem[]>(() => {
     const items: NepseNewsItem[] = [];
@@ -62,8 +64,7 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
         category,
         symbols: d.symbol ? [d.symbol] : [],
         sentiment: 'NEUTRAL',
-        publishedAt: d.publishedAt || 'Synced',
-        officialNoticeUrl: d.documentUrl
+        publishedAt: d.publishedAt || 'Synced'
       });
     });
 
@@ -76,8 +77,7 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
         category: 'REGULATORY',
         symbols: n.symbol && n.symbol !== 'NEPSE' ? [n.symbol] : [],
         sentiment: 'NEUTRAL',
-        publishedAt: n.publishedAt || 'Synced',
-        officialNoticeUrl: n.documentUrl
+        publishedAt: n.publishedAt || 'Synced'
       });
     });
 
@@ -85,13 +85,12 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
       items.push({
         id: `nrb-${idx}-${doc.title.slice(0, 16)}`,
         title: doc.title,
-        summary: `${doc.category || 'Central Bank Filing'} — ${doc.department || 'Nepal Rastra Bank'} (${doc.fileType || 'PDF'}${doc.fileSize ? `, ${doc.fileSize}` : ''})`,
+        summary: `${doc.category || 'Central Bank Filing'} — ${doc.department || 'Nepal Rastra Bank'} (${doc.fileType || 'Brief'}${doc.fileSize ? `, ${doc.fileSize}` : ''})`,
         source: 'Nepal Rastra Bank (NRB)',
         category: 'MARKET_POLICY',
         symbols: [],
         sentiment: 'NEUTRAL',
-        publishedAt: doc.date || 'Synced',
-        officialNoticeUrl: doc.fileUrl
+        publishedAt: doc.date || 'Synced'
       });
     });
 
@@ -106,8 +105,7 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
         category: 'RIGHTS_IPO',
         symbols: sym ? [sym] : [],
         sentiment: 'BULLISH',
-        publishedAt: ipo.openDate || ipo.closeDate || 'Upcoming',
-        officialNoticeUrl: ipo.url
+        publishedAt: ipo.openDate || ipo.closeDate || 'Upcoming'
       });
     });
 
@@ -141,14 +139,13 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
   }, [newsList, searchQuery, categoryFilter, filterBySelectedStock, selectedStock]);
 
   const handleExportCSV = () => {
-    const headers = ['Title', 'Source', 'Category', 'Symbols', 'Published At', 'URL', 'Summary'];
+    const headers = ['Title', 'Source', 'Category', 'Symbols', 'Published At', 'Summary'];
     const rows = filteredNews.map((n) => [
       `"${n.title.replace(/"/g, '""')}"`,
       `"${n.source}"`,
       n.category,
       `"${n.symbols.join(', ')}"`,
       n.publishedAt,
-      `"${n.officialNoticeUrl || ''}"`,
       `"${n.summary.replace(/"/g, '""')}"`
     ]);
 
@@ -316,27 +313,58 @@ export const NepseFinancialNewsFeed: React.FC<Props> = ({
                   ))}
                 </div>
 
-                {news.officialNoticeUrl ? (
-                  <a
-                    href={news.officialNoticeUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-sky-400 hover:text-white flex items-center gap-1 shrink-0 font-bold"
-                  >
-                    <span>Source</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                ) : (
-                  <span className="text-stone-500 flex items-center gap-1 shrink-0">
-                    <TrendingUp className="w-3 h-3" />
-                    <span>{news.category.replace('_', ' ')}</span>
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveReaderArticle({
+                      id: news.id,
+                      title: news.title,
+                      summary: news.summary,
+                      outletName: news.source,
+                      category:
+                        news.category === 'FINANCIALS'
+                          ? 'CORPORATE_EARNINGS'
+                          : news.category === 'RIGHTS_IPO'
+                          ? 'IPO_RIGHTS'
+                          : news.category,
+                      sentiment: news.sentiment,
+                      publishedAt: news.publishedAt,
+                      symbols: news.symbols,
+                      bodyParagraphs: [
+                        news.summary,
+                        `This filing or regulatory update was cataloged directly from ${news.source} into the in-app ledger so NEPSE investors can review the announcement details, impacted tickers, and compliance date without opening external portals.`
+                      ],
+                      takeaways: [
+                        `Published via ${news.source} (${news.publishedAt})`,
+                        news.symbols.length > 0
+                          ? `Directly relates to listed issuer(s): ${news.symbols.join(', ')}`
+                          : 'Applies to broader NEPSE market participants and trading rules.'
+                      ]
+                    })
+                  }
+                  className="text-sky-400 hover:text-white flex items-center gap-1 shrink-0 font-bold cursor-pointer"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  <span>Read In-App</span>
+                </button>
               </div>
             </div>
           ))
         )}
       </div>
+
+      {activeReaderArticle && (
+        <InAppArticleModal
+          isOpen={Boolean(activeReaderArticle)}
+          onClose={() => setActiveReaderArticle(null)}
+          article={activeReaderArticle}
+          stocks={stocks}
+          onInspectTicker={(sym) => {
+            const matched = stocks.find((s) => s.symbol === sym);
+            if (matched && onSelectStock) onSelectStock(matched);
+          }}
+        />
+      )}
     </div>
   );
 };

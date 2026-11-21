@@ -11,6 +11,22 @@ import { createInteraction as createInteractionPerseus, streamInteraction as str
 import { MarketSnapshotEngine } from "./server/services/marketSnapshotEngine.ts";
 import { DataValidationEngine } from "./server/services/dataValidationEngine.ts";
 import { nepseRealDataService } from "./server/services/nepseRealDataService.ts";
+import { analyzeFloorsheetAndOrderBook } from "./server/services/floorsheetIntelligenceEngine.ts";
+import {
+  computeRegimePayloadServer,
+  computeCorrelationPayloadServer,
+  computeTechnicalSeriesServer,
+  type TechnicalTimeFrame
+} from "./server/services/quantMathEngine.ts";
+import {
+  getCompanyDossierServer,
+  getMarketNewsFeedServer
+} from "./server/services/companyResearchService.ts";
+import {
+  runBacktestServer,
+  runWalkForwardServer
+} from "./server/services/backtestEngine.ts";
+import type { PriceAdjustmentMode } from "./src/utils/priceAdjuster.ts";
 import { marketStreamService } from "./server/marketStream.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
@@ -310,6 +326,19 @@ Return ONLY valid JSON.`;
     }
   });
 
+  app.get("/api/market/histories/regime", async (_req, res) => {
+    try {
+      const histories = await nepseRealDataService.getAllRegimeHistories(75);
+      res.json({
+        asOfDate: nepseRealDataService.getStatus().activeDate,
+        histories
+      });
+    } catch (e: any) {
+      console.error("[Market API] histories/regime error:", e);
+      res.status(500).json({ error: e.message || "Failed to load 75-day regime histories." });
+    }
+  });
+
   app.get("/api/market/stock/:symbol", async (req, res) => {
     try {
       const symbol = String(req.params.symbol || "").trim().toUpperCase();
@@ -355,19 +384,42 @@ Return ONLY valid JSON.`;
       const date = req.query.date ? String(req.query.date) : undefined;
       const symbol = req.query.symbol ? String(req.query.symbol) : undefined;
       const broker = req.query.broker ? Number(req.query.broker) : undefined;
-      const limit = req.query.limit ? Number(req.query.limit) : 2000;
+      const all = req.query.all === "true" || req.query.limit === undefined || Number(req.query.limit) === 0;
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
       const live = req.query.live === "true";
       const payload = await nepseRealDataService.getFloorsheetPayload({
         date,
         symbol,
         broker,
         limit,
+        all,
         live
       });
       res.json(payload);
     } catch (e: any) {
       console.error("[Market API] floorsheet error:", e);
       res.status(500).json({ error: e.message || "Failed to load floorsheet." });
+    }
+  });
+
+  app.get("/api/market/floorsheet/analysis", async (req, res) => {
+    try {
+      const date = req.query.date ? String(req.query.date) : undefined;
+      const symbol = req.query.symbol ? String(req.query.symbol) : undefined;
+      const broker = req.query.broker && req.query.broker !== "ALL" ? Number(req.query.broker) : undefined;
+      const focusSymbol = req.query.focusSymbol ? String(req.query.focusSymbol) : undefined;
+      const lookbackDays = req.query.days ? Number(req.query.days) : undefined;
+      const analysis = await analyzeFloorsheetAndOrderBook({
+        date,
+        symbol,
+        broker,
+        focusSymbol,
+        lookbackDays
+      });
+      res.json(analysis);
+    } catch (e: any) {
+      console.error("[Market API] floorsheet analysis error:", e);
+      res.status(500).json({ error: e.message || "Failed to analyze floorsheet and order books." });
     }
   });
 
@@ -391,6 +443,17 @@ Return ONLY valid JSON.`;
     }
   });
 
+  app.get("/api/market/benchmark/nepse", async (req, res) => {
+    try {
+      const days = req.query.days ? Number(req.query.days) : 400;
+      const payload = await nepseRealDataService.getNepseDailyBenchmark(days);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Market API] benchmark error:", e);
+      res.status(500).json({ error: e.message || "Failed to load NEPSE daily benchmark." });
+    }
+  });
+
   app.get("/api/market/validate", async (_req, res) => {
     try {
       const audit = await MarketSnapshotEngine.runFullValidationAudit();
@@ -402,6 +465,130 @@ Return ONLY valid JSON.`;
     } catch (e: any) {
       console.error("[Market API] validation error:", e);
       res.status(500).json({ error: e.message || "Validation audit failed." });
+    }
+  });
+
+  // Dedicated Backend TypeScript Quantitative Math APIs
+  app.get("/api/math/regime/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const payload = await computeRegimePayloadServer(symbol);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Math API] regime error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute regime mathematical model." });
+    }
+  });
+
+  app.post("/api/math/correlation", async (req, res) => {
+    try {
+      const targetSymbol = String(req.body?.targetSymbol || "").trim().toUpperCase();
+      const peers = Array.isArray(req.body?.peers)
+        ? req.body.peers.map((p: unknown) => String(p || "").trim().toUpperCase()).filter(Boolean)
+        : [];
+      if (!targetSymbol) {
+        return res.status(400).json({ error: "Missing targetSymbol." });
+      }
+      const payload = await computeCorrelationPayloadServer(targetSymbol, peers);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Math API] correlation error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute correlation matrix." });
+    }
+  });
+
+  app.get("/api/math/technical/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const tfRaw = String(req.query.timeframe || "1D");
+      const allowedTf: TechnicalTimeFrame[] = ["5M", "1H", "4H", "1D", "1W", "1M_MONTH"];
+      const timeframe = (allowedTf.includes(tfRaw as TechnicalTimeFrame) ? tfRaw : "1D") as TechnicalTimeFrame;
+
+      const modeRaw = String(req.query.mode || "adjusted");
+      const allowedModes: PriceAdjustmentMode[] = ["adjusted", "total_return", "unadjusted"];
+      const adjustmentMode = (allowedModes.includes(modeRaw as PriceAdjustmentMode)
+        ? modeRaw
+        : "adjusted") as PriceAdjustmentMode;
+
+      const compareSymbol = req.query.compare ? String(req.query.compare).trim().toUpperCase() : null;
+      const includeLive = req.query.live === "true";
+
+      const payload = await computeTechnicalSeriesServer({
+        symbol,
+        timeframe,
+        adjustmentMode,
+        compareSymbol,
+        includeLive
+      });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Math API] technical error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute technical chart series." });
+    }
+  });
+
+  // Backtest & Walk-Forward Strategy Engine APIs
+  app.post("/api/math/backtest", async (req, res) => {
+    try {
+      const blueprint = req.body?.blueprint || req.body;
+      if (!blueprint || !blueprint.symbol) {
+        return res.status(400).json({ error: "Missing strategy blueprint or symbol." });
+      }
+      const payload = await runBacktestServer(blueprint);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Math API] backtest error:", e);
+      res.status(500).json({ error: e?.message || "Backtest simulation failed." });
+    }
+  });
+
+  app.post("/api/math/walk-forward", async (req, res) => {
+    try {
+      const blueprint = req.body?.blueprint;
+      const wfoConfig = req.body?.wfoConfig;
+      if (!blueprint || !blueprint.symbol || !wfoConfig) {
+        return res.status(400).json({ error: "Missing blueprint or walk-forward configuration." });
+      }
+      const payload = await runWalkForwardServer(blueprint, wfoConfig);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Math API] walk-forward error:", e);
+      res.status(500).json({ error: e?.message || "Walk-Forward optimization failed." });
+    }
+  });
+
+  // Web-Grounded Company Dossiers (Future Projects, Current Situation, Outlet News)
+  app.get("/api/research/dossier/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const forceRefresh = req.query.refresh === "true";
+      const dossier = await getCompanyDossierServer(symbol, forceRefresh);
+      res.json(dossier);
+    } catch (e: any) {
+      console.error("[Research API] dossier error:", e);
+      res.status(500).json({ error: e?.message || "Failed to synthesize company dossier." });
+    }
+  });
+
+  // In-App Financial News Stream (Zero Outbound URLs, Outlet Citations Only)
+  app.get("/api/news/feed", async (req, res) => {
+    try {
+      const symbol = req.query.symbol ? String(req.query.symbol).trim().toUpperCase() : undefined;
+      const forceRefresh = req.query.refresh === "true";
+      const payload = await getMarketNewsFeedServer({ symbol, forceRefresh });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[News API] feed error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load NEPSE news stream." });
     }
   });
 

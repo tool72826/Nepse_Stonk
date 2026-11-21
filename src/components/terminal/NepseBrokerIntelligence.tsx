@@ -515,15 +515,9 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
               </div>
               <div className="flex items-center gap-2 text-sky-400">
                 <Globe className="w-3.5 h-3.5 shrink-0" />
-                <a
-                  href={`https://tms${inspectedBroker.meta?.brokerNo || inspectBrokerNo}.nepalstock.com.np`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline hover:text-sky-300 flex items-center gap-1 truncate"
-                >
-                  <span>TMS Portal #{inspectedBroker.meta?.brokerNo || inspectBrokerNo}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                <span className="truncate">
+                  TMS Desk #{inspectedBroker.meta?.brokerNo || inspectBrokerNo}
+                </span>
               </div>
               <div className="flex items-center gap-2 text-stone-300">
                 <Layers className="w-3.5 h-3.5 text-purple-400 shrink-0" />

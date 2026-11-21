@@ -90,6 +90,167 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStrategyBlueprint(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceId', 'name', 'symbol', 'adjustmentMode',
+          'entryCombinator', 'exitCombinator', 'entryRules', 'exitRules',
+          'riskConfig', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workspaceId', 'name', 'symbol', 'adjustmentMode',
+          'entryCombinator', 'exitCombinator', 'entryRules', 'exitRules',
+          'riskConfig', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.workspaceId is string
+        && isValidId(data.workspaceId)
+        && data.workspaceId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.symbol is string
+        && data.symbol.size() >= 1
+        && data.symbol.size() <= 20
+        && data.adjustmentMode in ['adjusted', 'total_return', 'unadjusted']
+        && data.entryCombinator in ['AND', 'OR']
+        && data.exitCombinator in ['AND', 'OR']
+        && data.entryRules is list
+        && data.entryRules.size() <= 12
+        && (data.entryRules.size() == 0 || data.entryRules[0] is map)
+        && data.exitRules is list
+        && data.exitRules.size() <= 12
+        && (data.exitRules.size() == 0 || data.exitRules[0] is map)
+        && data.riskConfig is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBacktestRunSnapshot(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceId', 'strategyName', 'symbol', 'mode',
+          'netReturnPct', 'sharpeRatio', 'maxDrawdownPct', 'winRatePct',
+          'wfePct', 'totalTrades', 'foldsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workspaceId', 'strategyName', 'symbol', 'mode',
+          'netReturnPct', 'sharpeRatio', 'maxDrawdownPct', 'winRatePct',
+          'wfePct', 'totalTrades', 'foldsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.workspaceId is string
+        && isValidId(data.workspaceId)
+        && data.workspaceId == userId
+        && data.strategyName is string
+        && data.strategyName.size() >= 1
+        && data.strategyName.size() <= 80
+        && data.symbol is string
+        && data.symbol.size() >= 1
+        && data.symbol.size() <= 20
+        && data.mode in ['backtest', 'walk_forward']
+        && (data.netReturnPct is int || data.netReturnPct is float)
+        && (data.sharpeRatio is int || data.sharpeRatio is float)
+        && (data.maxDrawdownPct is int || data.maxDrawdownPct is float)
+        && (data.winRatePct is int || data.winRatePct is float)
+        && (data.wfePct is int || data.wfePct is float)
+        && data.totalTrades is int
+        && data.totalTrades >= 0
+        && data.totalTrades <= 10000
+        && data.foldsCount is int
+        && data.foldsCount >= 0
+        && data.foldsCount <= 24
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyDossierCache(data, symbolId) {
+      return data.keys().hasAll([
+          'symbol', 'companyName', 'sector', 'visibility', 'updatedBy',
+          'researchedAt', 'currentSituation', 'futureProjects', 'groundingOutlets',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'symbol', 'companyName', 'sector', 'visibility', 'updatedBy',
+          'researchedAt', 'currentSituation', 'futureProjects', 'groundingOutlets',
+          'createdAt', 'updatedAt'
+        ])
+        && data.symbol is string
+        && isValidId(data.symbol)
+        && data.symbol == symbolId
+        && data.companyName is string
+        && data.companyName.size() >= 1
+        && data.companyName.size() <= 140
+        && data.sector is string
+        && data.sector.size() >= 1
+        && data.sector.size() <= 80
+        && data.visibility == 'public'
+        && data.updatedBy is string
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.researchedAt is string
+        && data.researchedAt.size() >= 4
+        && data.researchedAt.size() <= 64
+        && data.currentSituation is map
+        && data.futureProjects is list
+        && data.futureProjects.size() <= 15
+        && (data.futureProjects.size() == 0 || data.futureProjects[0] is map)
+        && data.groundingOutlets is list
+        && data.groundingOutlets.size() <= 20
+        && (data.groundingOutlets.size() == 0 || (data.groundingOutlets[0] is string && data.groundingOutlets[0].size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketNewsArticle(data, articleIdParam) {
+      return data.keys().hasAll([
+          'articleId', 'title', 'summary', 'outletName', 'category', 'sentiment',
+          'publishedAt', 'visibility', 'updatedBy', 'symbols', 'bodyParagraphs',
+          'takeaways', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'articleId', 'title', 'summary', 'outletName', 'category', 'sentiment',
+          'publishedAt', 'visibility', 'updatedBy', 'symbols', 'bodyParagraphs',
+          'takeaways', 'createdAt', 'updatedAt'
+        ])
+        && data.articleId is string
+        && isValidId(data.articleId)
+        && data.articleId == articleIdParam
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 240
+        && data.summary is string
+        && data.summary.size() >= 2
+        && data.summary.size() <= 1200
+        && data.outletName is string
+        && data.outletName.size() >= 1
+        && data.outletName.size() <= 80
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 40
+        && data.sentiment in ['BULLISH', 'BEARISH', 'NEUTRAL']
+        && data.publishedAt is string
+        && data.publishedAt.size() >= 2
+        && data.publishedAt.size() <= 40
+        && data.visibility == 'public'
+        && data.updatedBy is string
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.symbols is list
+        && data.symbols.size() <= 20
+        && (data.symbols.size() == 0 || (data.symbols[0] is string && data.symbols[0].size() <= 20))
+        && data.bodyParagraphs is list
+        && data.bodyParagraphs.size() <= 20
+        && (data.bodyParagraphs.size() == 0 || (data.bodyParagraphs[0] is string && data.bodyParagraphs[0].size() <= 3000))
+        && data.takeaways is list
+        && data.takeaways.size() <= 10
+        && (data.takeaways.size() == 0 || (data.takeaways[0] is string && data.takeaways[0].size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules: UserWorkspace ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
@@ -175,6 +336,119 @@ service cloud.firestore {
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
       }
+
+      // --- Subcollection: Strategy Lab Blueprints ---
+      match /strategies/{strategyId} {
+        allow get: if isValidId(userId) && isValidId(strategyId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(strategyId)
+          && isValidStrategyBlueprint(incoming(), userId)
+          && request.auth.uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(strategyId)
+          && isValidStrategyBlueprint(incoming(), userId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'symbol', 'adjustmentMode', 'entryCombinator', 'exitCombinator',
+            'entryRules', 'exitRules', 'riskConfig', 'updatedAt'
+          ])
+          && hasWorkspaceMasterGate(userId);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(strategyId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // --- Subcollection: Backtest & Walk-Forward Runs ---
+      match /backtestRuns/{runId} {
+        allow get: if isValidId(userId) && isValidId(runId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(runId)
+          && isValidBacktestRunSnapshot(incoming(), userId)
+          && request.auth.uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(runId)
+          && isValidBacktestRunSnapshot(incoming(), userId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'strategyName', 'netReturnPct', 'sharpeRatio', 'maxDrawdownPct',
+            'winRatePct', 'wfePct', 'totalTrades', 'foldsCount', 'updatedAt'
+          ])
+          && hasWorkspaceMasterGate(userId);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(runId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // --- Collection Rules: Public Non-PII Company Dossier Cache ---
+    match /tickerDossiers/{symbol} {
+      allow get: if isValidId(symbol) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerified()
+        && isValidId(symbol)
+        && isValidCompanyDossierCache(incoming(), symbol)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(symbol)
+        && isValidCompanyDossierCache(incoming(), symbol)
+        && incoming().symbol == existing().symbol
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'sector', 'updatedBy', 'researchedAt',
+          'currentSituation', 'futureProjects', 'groundingOutlets', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Collection Rules: Public Non-PII Market News Cache ---
+    match /marketNews/{articleId} {
+      allow get: if isValidId(articleId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerified()
+        && isValidId(articleId)
+        && isValidMarketNewsArticle(incoming(), articleId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(articleId)
+        && isValidMarketNewsArticle(incoming(), articleId)
+        && incoming().articleId == existing().articleId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'summary', 'outletName', 'category', 'sentiment',
+          'publishedAt', 'updatedBy', 'symbols', 'bodyParagraphs',
+          'takeaways', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

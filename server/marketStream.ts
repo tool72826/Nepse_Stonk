@@ -117,6 +117,7 @@ function mapQuoteToStreamItem(s: NepseStock): StreamQuoteItem {
     symbol: s.symbol,
     name: s.name,
     sector: s.sector,
+    assetClass: s.assetClass,
     ltp: s.ltp,
     change: s.change,
     changePercent: s.changePercent,

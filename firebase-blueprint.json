@@ -2,7 +2,7 @@
   "entities": {
     "UserWorkspace": {
       "title": "UserWorkspace",
-      "description": "Root user workspace document gating watchlists and simulated DEMAT paper trading accounts without storing PII.",
+      "description": "Root user workspace document gating watchlists, paper trading sandbox, strategy blueprints, and backtest runs without storing PII.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -107,12 +107,360 @@
         }
       },
       "required": ["ownerId", "workspaceId", "cashBalance", "holdingsCount", "createdAt", "updatedAt"]
+    },
+    "StrategyBlueprint": {
+      "title": "StrategyBlueprint",
+      "description": "Saved modular strategy rule blueprint for the Strategy Lab backtest and walk-forward engine.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the strategy creator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "User-defined strategy blueprint title.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Primary NEPSE ticker symbol targeted by the blueprint.",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "adjustmentMode": {
+          "type": "string",
+          "enum": ["adjusted", "total_return", "unadjusted"],
+          "description": "Corporate action adjustment basis."
+        },
+        "entryCombinator": {
+          "type": "string",
+          "enum": ["AND", "OR"],
+          "description": "Boolean gate joining entry signal nodes."
+        },
+        "exitCombinator": {
+          "type": "string",
+          "enum": ["AND", "OR"],
+          "description": "Boolean gate joining exit signal nodes."
+        },
+        "entryRules": {
+          "type": "array",
+          "description": "Bounded array of entry signal node definitions (max 12)."
+        },
+        "exitRules": {
+          "type": "array",
+          "description": "Bounded array of exit signal node definitions (max 12)."
+        },
+        "riskConfig": {
+          "type": "object",
+          "description": "Execution physics and risk limits map (capital, stopLossPct, takeProfitPct, trailingStopPct, applyNepseFees)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the strategy blueprint was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the strategy blueprint was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "name",
+        "symbol",
+        "adjustmentMode",
+        "entryCombinator",
+        "exitCombinator",
+        "entryRules",
+        "exitRules",
+        "riskConfig",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BacktestRunSnapshot": {
+      "title": "BacktestRunSnapshot",
+      "description": "Persisted backtest or walk-forward optimization run summary anchored to a user workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the run owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "strategyName": {
+          "type": "string",
+          "description": "Name of the tested strategy blueprint.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Tested NEPSE stock symbol.",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["backtest", "walk_forward"],
+          "description": "Execution mode."
+        },
+        "netReturnPct": {
+          "type": "number",
+          "description": "Total net return percentage after fees and taxes."
+        },
+        "sharpeRatio": {
+          "type": "number",
+          "description": "Annualized Sharpe ratio."
+        },
+        "maxDrawdownPct": {
+          "type": "number",
+          "description": "Peak-to-trough maximum drawdown percentage."
+        },
+        "winRatePct": {
+          "type": "number",
+          "description": "Percentage of profitable closed trades."
+        },
+        "wfePct": {
+          "type": "number",
+          "description": "Walk-forward efficiency ratio (OOS vs IS)."
+        },
+        "totalTrades": {
+          "type": "integer",
+          "description": "Number of executed round-trip trades."
+        },
+        "foldsCount": {
+          "type": "integer",
+          "description": "Number of walk-forward folds evaluated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the run snapshot was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the run snapshot was updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "strategyName",
+        "symbol",
+        "mode",
+        "netReturnPct",
+        "sharpeRatio",
+        "maxDrawdownPct",
+        "winRatePct",
+        "wfePct",
+        "totalTrades",
+        "foldsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyDossierCache": {
+      "title": "CompanyDossierCache",
+      "description": "Non-PII Firestore cache of web-grounded NEPSE company dossiers covering future projects, current operational standing, and outlet citations.",
+      "type": "object",
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "description": "NEPSE ticker symbol.",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "description": "Registered company name.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "sector": {
+          "type": "string",
+          "description": "NEPSE sector label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public non-PII market catalog visibility marker."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID that synced this cache snapshot.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "researchedAt": {
+          "type": "string",
+          "description": "ISO timestamp of grounded research generation.",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "currentSituation": {
+          "type": "object",
+          "description": "Structured current business situation, strengths, risks, and financial highlights map."
+        },
+        "futureProjects": {
+          "type": "array",
+          "description": "Bounded array of upcoming capex/hydro/expansion projects (max 15)."
+        },
+        "groundingOutlets": {
+          "type": "array",
+          "description": "Bounded array of respected outlet citation names (max 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial cache entry creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest cache refresh."
+        }
+      },
+      "required": [
+        "symbol",
+        "companyName",
+        "sector",
+        "visibility",
+        "updatedBy",
+        "researchedAt",
+        "currentSituation",
+        "futureProjects",
+        "groundingOutlets",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MarketNewsArticle": {
+      "title": "MarketNewsArticle",
+      "description": "Non-PII Firestore cache of in-app NEPSE news articles with outlet citations and zero outbound links.",
+      "type": "object",
+      "properties": {
+        "articleId": {
+          "type": "string",
+          "description": "Deterministic article identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Article headline.",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "summary": {
+          "type": "string",
+          "description": "Lead article summary deck.",
+          "minLength": 2,
+          "maxLength": 1200
+        },
+        "outletName": {
+          "type": "string",
+          "description": "Respected publication citation label (e.g., ShareSansar, Bizmandu, NEPSE).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "description": "News category.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "sentiment": {
+          "type": "string",
+          "enum": ["BULLISH", "BEARISH", "NEUTRAL"],
+          "description": "Editorial sentiment classification."
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "Publication date string.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public non-PII market news visibility marker."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID that synced this article.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbols": {
+          "type": "array",
+          "description": "Bounded list of referenced NEPSE ticker symbols (max 20)."
+        },
+        "bodyParagraphs": {
+          "type": "array",
+          "description": "Bounded array of full in-app readable article paragraphs (max 20)."
+        },
+        "takeaways": {
+          "type": "array",
+          "description": "Bounded array of key investor takeaways (max 10)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        }
+      },
+      "required": [
+        "articleId",
+        "title",
+        "summary",
+        "outletName",
+        "category",
+        "sentiment",
+        "publishedAt",
+        "visibility",
+        "updatedBy",
+        "symbols",
+        "bodyParagraphs",
+        "takeaways",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserWorkspace",
-      "description": "Root workspace document per user acting as the Master Gate for watchlists and sandbox state."
+      "description": "Root workspace document per user acting as the Master Gate for watchlists, sandbox state, strategy blueprints, and backtest runs."
     },
     "/users/{userId}/watchlists/{watchlistId}": {
       "schema": "UserWatchlist",
@@ -120,7 +468,23 @@
     },
     "/users/{userId}/sandbox/{accountId}": {
       "schema": "DematPaperState",
-      "description": "Simulated institutional paper-trading DEMAT balance and position metadata."
+      "description": "Simulated paper-trading DEMAT balance and position metadata."
+    },
+    "/users/{userId}/strategies/{strategyId}": {
+      "schema": "StrategyBlueprint",
+      "description": "User-authored visual strategy blueprints for the Strategy Lab backtest and walk-forward engine."
+    },
+    "/users/{userId}/backtestRuns/{runId}": {
+      "schema": "BacktestRunSnapshot",
+      "description": "Saved backtest and walk-forward optimization run results belonging to the verified workspace owner."
+    },
+    "/tickerDossiers/{symbol}": {
+      "schema": "CompanyDossierCache",
+      "description": "Public non-PII cache of web-grounded company dossiers detailing future projects and operational position."
+    },
+    "/marketNews/{articleId}": {
+      "schema": "MarketNewsArticle",
+      "description": "Public non-PII cache of full in-app financial news articles with outlet citations."
     }
   }
 }

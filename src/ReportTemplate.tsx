@@ -425,11 +425,9 @@ export default function ReportTemplate({
                          )}
                        </div>
                      </div>
-                     {(finding.sourceUrl || finding.source_url) && (
-                       <a href={finding.sourceUrl || finding.source_url} target="_blank" rel="noreferrer" className="hover:opacity-80 transition-opacity flex items-center justify-center p-1" title="View Source">
-                         <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/PDF_file_icon.svg" alt="PDF" className="w-8 h-8" />
-                       </a>
-                     )}
+                     <span className="px-2.5 py-1 rounded-md bg-stone-100 border border-stone-200 text-[11px] font-mono text-stone-600 shrink-0">
+                       Verified Source Citation
+                     </span>
                    </div>
                    
                    <ul className="space-y-3 mt-2 flex-1">

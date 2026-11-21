@@ -2,19 +2,25 @@ import React, { useState, useMemo } from 'react';
 import {
   Zap,
   Activity,
-  Sliders,
   Download,
-  Flame,
   ArrowUpRight,
   ArrowDownRight,
   Search,
   Filter,
-  X
+  Calculator
 } from 'lucide-react';
-import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { NepseStock } from '../../data/nepseData';
-import { useFloorsheetData } from '../../services/marketDataService';
+import { useFloorsheetData, useMarketSnapshot } from '../../services/marketDataService';
 import type { NepseFloorSheetTrade } from '../../data/floorsheetData';
+import { buildSymbolFloorsheetFlowMap } from '../../services/institutionalSmartMoney';
+import {
+  computeStockRegimeModel,
+  REGIME_IDS,
+  REGIME_META,
+  RegimeId,
+  RegimeInferenceRecord
+} from '../../utils/regimeMarkovModel';
+import { RegimeProofModal } from './RegimeProofModal';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -23,7 +29,8 @@ import {
   XAxis,
   YAxis,
   Tooltip,
-  CartesianGrid
+  CartesianGrid,
+  Legend
 } from 'recharts';
 
 export interface VolatilitySpike {
@@ -46,9 +53,11 @@ interface Props {
   onSelectVolatileStock?: (stock: NepseStock) => void;
 }
 
+type RegimeFilter = 'ALL' | RegimeId;
+type RegimeSortKey = 'flipRisk' | 'breakout5D' | 'confidence' | 'volatility' | 'delta';
+
 /**
- * Computes real intraday swing & floorsheet velocity strictly from verified NEPSE session quotes
- * and floorsheet trades (preserving field names expected by NepseTerminalView).
+ * Preserved lightweight quote-volatility helper imported by NepseTerminalView and MarketAlertsModal.
  */
 export function computeStockVolatility(
   stock: NepseStock,
@@ -56,18 +65,22 @@ export function computeStockVolatility(
   symTradeCount: number = 0
 ): VolatilitySpike {
   const ref = stock.previousClose > 0 ? stock.previousClose : stock.ltp || 1;
-  const intradaySwingPct = stock.high > stock.low && ref > 0
-    ? ((stock.high - stock.low) / ref) * 100
-    : Math.abs(stock.changePercent);
+  const intradaySwingPct =
+    stock.high > stock.low && ref > 0
+      ? ((stock.high - stock.low) / ref) * 100
+      : Math.abs(stock.changePercent);
 
-  const delta = Number((stock.changePercent || (stock.ltp >= ref ? intradaySwingPct : -intradaySwingPct)).toFixed(2));
+  const delta = Number(
+    (stock.changePercent || (stock.ltp >= ref ? intradaySwingPct : -intradaySwingPct)).toFixed(2)
+  );
   const absMove = Math.max(Math.abs(delta), intradaySwingPct);
 
   let surgeType: 'BULLISH_SURGE' | 'BEARISH_PLUNGE' | 'MODERATE' = 'MODERATE';
   if (delta >= 4.0) surgeType = 'BULLISH_SURGE';
   else if (delta <= -4.0) surgeType = 'BEARISH_PLUNGE';
 
-  const tradeVelocityMin = symTradeCount > 0 ? symTradeCount : Math.max(1, Math.round(stock.volume / 250));
+  const tradeVelocityMin =
+    symTradeCount > 0 ? symTradeCount : Math.max(1, Math.round(stock.volume / 250));
   const turnoverCrores = stock.turnover / 10000000;
   const volumeSpikeRatio = Number(Math.max(0.2, Math.min(12.0, turnoverCrores / 2.5)).toFixed(1));
   const volatilityScore = Math.min(
@@ -95,60 +108,116 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
   onSelectStock,
   onSelectVolatileStock
 }) => {
-  const { trades } = useFloorsheetData();
-  const [threshold, setThreshold] = useState<number>(3.0);
+  const { trades, brokers, brokersMaskedIntraday } = useFloorsheetData();
+  const { regimeHistoryMap, history30dMap } = useMarketSnapshot();
+
+  const [regimeFilter, setRegimeFilter] = useState<RegimeFilter>('ALL');
+  const [sortBy, setSortBy] = useState<RegimeSortKey>('flipRisk');
   const [selectedSector, setSelectedSector] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'leaderboard' | 'analytics'>('leaderboard');
-  const [selectedSpikeStock, setSelectedSpikeStock] = useState<VolatilitySpike | null>(null);
+  const [selectedProofRecord, setSelectedProofRecord] = useState<RegimeInferenceRecord | null>(null);
 
-  useEscapeToClose(selectedSpikeStock !== null, () => setSelectedSpikeStock(null));
+  const flowMap = useMemo(() => {
+    return buildSymbolFloorsheetFlowMap(stocks, trades as NepseFloorSheetTrade[], brokers);
+  }, [stocks, trades, brokers]);
 
-  const tradeCountMap = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const t of trades as NepseFloorSheetTrade[]) {
-      counts.set(t.symbol, (counts.get(t.symbol) || 0) + 1);
+  // Unified 5-State Gaussian-Bayes Hidden Markov inference across all tickers
+  const regimeRecords: RegimeInferenceRecord[] = useMemo(() => {
+    return stocks.map((s) => {
+      const sym = s.symbol.toUpperCase();
+      const series =
+        regimeHistoryMap[sym] && regimeHistoryMap[sym].length > 0
+          ? regimeHistoryMap[sym]
+          : history30dMap[sym] || [];
+      return computeStockRegimeModel(s, series, flowMap.get(sym) || null, brokersMaskedIntraday);
+    });
+  }, [stocks, regimeHistoryMap, history30dMap, flowMap, brokersMaskedIntraday]);
+
+  const regimeCounts = useMemo(() => {
+    const counts: Record<RegimeId, number> = {
+      BREAKOUT: 0,
+      MARKUP: 0,
+      SIDEWAYS: 0,
+      DISTRIBUTION: 0,
+      BREAKDOWN: 0
+    };
+    for (const r of regimeRecords) {
+      counts[r.currentRegime]++;
     }
     return counts;
-  }, [trades]);
+  }, [regimeRecords]);
 
-  const volatilitySpikes: VolatilitySpike[] = useMemo(() => {
-    return stocks.map((s) => computeStockVolatility(s, 0, tradeCountMap.get(s.symbol) || 0));
-  }, [stocks, tradeCountMap]);
-
-  const activeAlertSpikes = useMemo(() => {
-    return volatilitySpikes
-      .filter((v) => Math.abs(v.delta15m) >= threshold)
-      .sort((a, b) => Math.abs(b.delta15m) - Math.abs(a.delta15m));
-  }, [volatilitySpikes, threshold]);
+  const dominantMarketRegime: RegimeId = useMemo(() => {
+    let best: RegimeId = 'SIDEWAYS';
+    let bestC = -1;
+    for (const r of REGIME_IDS) {
+      if (regimeCounts[r] > bestC) {
+        bestC = regimeCounts[r];
+        best = r;
+      }
+    }
+    return best;
+  }, [regimeCounts]);
 
   const voltmeterIndex = useMemo(() => {
-    if (volatilitySpikes.length === 0) return 0;
-    const avgScore = volatilitySpikes.reduce((acc, v) => acc + v.volatilityScore, 0) / volatilitySpikes.length;
+    if (regimeRecords.length === 0) return 0;
+    const avgScore =
+      regimeRecords.reduce((acc, r) => acc + r.volatilityScore, 0) / regimeRecords.length;
     return Number(avgScore.toFixed(1));
-  }, [volatilitySpikes]);
+  }, [regimeRecords]);
 
-  const filteredVolatilities = useMemo(() => {
-    return volatilitySpikes
-      .filter((v) => {
-        const matchesSearch =
-          v.symbol.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          v.name.toLowerCase().includes(searchQuery.toLowerCase());
-        const matchesSector = selectedSector === 'ALL' || v.sector === selectedSector;
-        const matchesThreshold = Math.abs(v.delta15m) >= Math.max(0.5, threshold - 1.5);
-        return matchesSearch && matchesSector && matchesThreshold;
-      })
-      .sort((a, b) => Math.abs(b.delta15m) - Math.abs(a.delta15m));
-  }, [volatilitySpikes, searchQuery, selectedSector, threshold]);
+  const avgWalkForwardHit = useMemo(() => {
+    const valid = regimeRecords.filter((r) => r.validation.evaluatedSessions >= 5);
+    if (valid.length === 0) return 0;
+    const sum = valid.reduce((acc, r) => acc + r.validation.hitRate1DPct, 0);
+    return Number((sum / valid.length).toFixed(1));
+  }, [regimeRecords]);
+
+  // Top true fresh breakout / highest 5D breakout hazard candidates for quick header strip
+  const topBreakoutAlerts = useMemo(() => {
+    return [...regimeRecords]
+      .filter((r) => r.currentRegime === 'BREAKOUT' || r.breakoutHazard5DPct >= 15.0)
+      .sort((a, b) => b.breakoutHazard5DPct - a.breakoutHazard5DPct)
+      .slice(0, 6);
+  }, [regimeRecords]);
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = regimeRecords.filter((r) => {
+      const matchesSearch =
+        !q ||
+        r.symbol.toLowerCase().includes(q) ||
+        r.name.toLowerCase().includes(q) ||
+        r.sector.toLowerCase().includes(q);
+      const matchesSector = selectedSector === 'ALL' || r.sector === selectedSector;
+      const matchesRegime = regimeFilter === 'ALL' || r.currentRegime === regimeFilter;
+      return matchesSearch && matchesSector && matchesRegime;
+    });
+
+    list.sort((a, b) => {
+      if (sortBy === 'flipRisk') return b.flipRiskPct - a.flipRiskPct;
+      if (sortBy === 'breakout5D') return b.breakoutHazard5DPct - a.breakoutHazard5DPct;
+      if (sortBy === 'confidence') return b.confidencePct - a.confidencePct;
+      if (sortBy === 'volatility') return b.volatilityScore - a.volatilityScore;
+      return Math.abs(b.changePercent) - Math.abs(a.changePercent);
+    });
+
+    return list;
+  }, [regimeRecords, searchQuery, selectedSector, regimeFilter, sortBy]);
 
   const chartData = useMemo(() => {
-    return activeAlertSpikes.slice(0, 12).map((v) => ({
-      symbol: v.symbol,
-      delta15m: v.delta15m,
-      velocity: v.tradeVelocityMin,
-      volumeSpike: v.volumeSpikeRatio
-    }));
-  }, [activeAlertSpikes]);
+    return [...filteredRecords]
+      .sort((a, b) => b.breakoutHazard5DPct + b.flipRiskPct - (a.breakoutHazard5DPct + a.flipRiskPct))
+      .slice(0, 14)
+      .map((r) => ({
+        symbol: r.symbol,
+        flipRisk: r.flipRiskPct,
+        breakout5D: r.breakoutHazard5DPct,
+        sideways5D: Number((r.forecast5D.SIDEWAYS * 100).toFixed(1)),
+        hitRate: r.validation.hitRate1DPct
+      }));
+  }, [filteredRecords]);
 
   const handleExportCSV = () => {
     const headers = [
@@ -157,22 +226,38 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
       'Sector',
       'LTP (NPR)',
       'Session Delta %',
-      'Surge Type',
-      'Prints / Activity',
-      'Turnover Intensity',
-      'Volatility Score'
+      'Inferred Regime',
+      'Posterior Confidence %',
+      'Regime Duration (Days)',
+      'Last 20D Breakout Age (Days)',
+      'Hurst Exponent',
+      'VR(5)',
+      'ER(14)',
+      'RVOL',
+      '5D Transition Target',
+      '5D Flip Risk %',
+      'Walk-Forward 1D Hit Rate %',
+      'Brier Score'
     ];
 
-    const rows = filteredVolatilities.map((v) => [
-      v.symbol,
-      `"${v.name.replace(/"/g, '""')}"`,
-      `"${v.sector}"`,
-      v.ltp,
-      v.delta15m,
-      v.surgeType,
-      v.tradeVelocityMin,
-      v.volumeSpikeRatio,
-      v.volatilityScore
+    const rows = filteredRecords.map((r) => [
+      r.symbol,
+      `"${r.name.replace(/"/g, '""')}"`,
+      `"${r.sector}"`,
+      r.ltp,
+      r.changePercent,
+      `"${REGIME_META[r.currentRegime].label}"`,
+      r.confidencePct,
+      r.daysInRegime,
+      r.breakoutAgeSessions ?? 'None',
+      r.hurstExponent,
+      r.varianceRatio5,
+      r.efficiencyRatio14,
+      r.rvol,
+      `"${REGIME_META[r.expectedExitTarget].shortLabel} (${r.expectedExitProb5D}%)"`,
+      r.flipRiskPct,
+      r.validation.hitRate1DPct,
+      r.validation.brierScore1D
     ]);
 
     const csvContent =
@@ -183,7 +268,7 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
     link.setAttribute('href', encodedUri);
     link.setAttribute(
       'download',
-      `nepse_volatility_voltmeter_${new Date().toISOString().slice(0, 10)}.csv`
+      `nepse_markov_regime_predictions_${new Date().toISOString().slice(0, 10)}.csv`
     );
     document.body.appendChild(link);
     link.click();
@@ -194,33 +279,34 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <div className="p-4 bg-stone-950 border border-stone-800 rounded-lg shadow-xl relative overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-4 relative z-10">
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/40">
+      {/* Child 1: Unified Mathematical Regime Header */}
+      <div className="p-4 bg-stone-950 border border-stone-800 rounded-lg shadow-xl">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/40 shrink-0">
                 <Zap className="w-5 h-5" />
               </div>
               <h2 className="text-base font-bold text-white font-sans tracking-wide">
-                NEPSE Session Volatility Voltmeter
+                NEPSE 5-State Bayesian-Markov Regime &amp; Prediction Engine
               </h2>
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                <Activity className="w-3 h-3" />
-                <span>Real Intraday Swing Scanner</span>
-              </span>
             </div>
-            <p className="text-xs text-stone-400 mt-1 max-w-2xl">
-              Scans verified NEPSE daily session swings (&ge; &plusmn;{threshold}% change) and floorsheet print counts across {stocks.length} listed stocks.
+            <p className="text-xs text-stone-400 mt-1.5 max-w-3xl">
+              Single unified Gaussian-Bayes Hidden Markov model over 75-day close/volume paths and breakout-age decay
+              {' '}(<span className="font-mono text-stone-300">t₁/₂ = 2.5d</span>) across {regimeRecords.length} listed securities
+              {' · '}
+              <span className="font-mono text-emerald-400 tabular-nums">
+                Mean 1D Walk-Forward Hit Rate: {avgWalkForwardHit}%
+              </span>
             </p>
           </div>
 
-          <div className="flex items-center gap-4 bg-stone-900/90 border border-stone-800 p-3 rounded-lg">
+          <div className="flex items-center gap-4 bg-stone-900/90 border border-stone-800 p-3 rounded-lg shrink-0 font-mono tabular-nums">
             <div className="text-center border-r border-stone-800 pr-4">
-              <span className="text-[10px] text-stone-400 font-mono uppercase block">Market Voltmeter</span>
-              <div className="flex items-baseline gap-1 mt-0.5">
+              <span className="text-[10px] text-stone-400 block">Market Volatility</span>
+              <div className="flex items-baseline gap-1 mt-0.5 justify-center">
                 <span
-                  className={`text-2xl font-mono font-extrabold tabular-nums ${
+                  className={`text-xl font-extrabold ${
                     voltmeterIndex > 60
                       ? 'text-rose-400'
                       : voltmeterIndex > 40
@@ -230,80 +316,70 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
                 >
                   {voltmeterIndex}
                 </span>
-                <span className="text-xs font-mono text-stone-400">Volts</span>
+                <span className="text-xs text-stone-400">idx</span>
               </div>
             </div>
 
             <div>
-              <span className="text-[10px] text-stone-400 font-mono uppercase block">Regime</span>
+              <span className="text-[10px] text-stone-400 block">Dominant Market Regime</span>
               <span
-                className={`text-xs font-mono font-bold px-2 py-0.5 rounded block mt-1 ${
-                  voltmeterIndex > 60
-                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                    : voltmeterIndex > 40
-                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                    : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                }`}
+                className={`text-xs font-bold px-2 py-0.5 rounded block mt-1 whitespace-nowrap ${REGIME_META[dominantMarketRegime].badgeClass}`}
               >
-                {voltmeterIndex > 60
-                  ? 'HIGH TURBULENCE'
-                  : voltmeterIndex > 40
-                  ? 'MODERATE SWING'
-                  : 'CALM SESSION'}
+                {REGIME_META[dominantMarketRegime].label}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Active Spikes Strip */}
+        {/* 5-Regime Market Composition & Active Breakout Hazard Strip */}
         <div className="mt-4 pt-3 border-t border-stone-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 overflow-x-auto scrollbar-thin flex-1 min-w-0">
-            <span className="font-mono text-amber-400 font-bold shrink-0 flex items-center gap-1">
-              <Flame className="w-3.5 h-3.5 text-rose-500" />
-              <span>ACTIVE MOVERS ({activeAlertSpikes.length}):</span>
-            </span>
-            {activeAlertSpikes.length === 0 ? (
-              <span className="text-stone-500 text-xs font-mono">
-                No stocks exceeding &plusmn;{threshold}% change in this session
+          <div className="flex items-center gap-3 overflow-x-auto scrollbar-thin flex-1 min-w-0 font-mono tabular-nums">
+            <span className="text-stone-400 shrink-0 font-sans">Cross-Section:</span>
+            {REGIME_IDS.map((r) => (
+              <span key={r} className="shrink-0 flex items-center gap-1 text-stone-300">
+                <span className={`font-semibold ${REGIME_META[r].colorClass}`}>
+                  {REGIME_META[r].shortLabel}:
+                </span>
+                <span className="font-bold text-white">{regimeCounts[r]}</span>
               </span>
-            ) : (
-              activeAlertSpikes.slice(0, 6).map((spike) => (
-                <button
-                  key={spike.symbol}
-                  onClick={() => {
-                    setSelectedSpikeStock(spike);
-                    if (onSelectVolatileStock) {
-                      const orig = stocks.find((s) => s.symbol === spike.symbol);
-                      if (orig) onSelectVolatileStock(orig);
-                    }
-                  }}
-                  className={`shrink-0 px-2.5 py-1 rounded font-mono text-xs flex items-center gap-1.5 transition-all tabular-nums ${
-                    spike.delta15m >= 0
-                      ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-500/50'
-                      : 'bg-rose-950/80 text-rose-300 border border-rose-500/50'
-                  }`}
-                >
-                  <span className="font-bold text-white">{spike.symbol}</span>
-                  <span className="font-bold">
-                    {spike.delta15m >= 0 ? '+' : ''}
-                    {spike.delta15m}%
-                  </span>
-                </button>
-              ))
+            ))}
+            {topBreakoutAlerts.length > 0 && (
+              <>
+                <span className="text-stone-700 shrink-0">|</span>
+                <span className="text-amber-400 font-semibold shrink-0 font-sans">
+                  Top 5D Breakout P:
+                </span>
+                {topBreakoutAlerts.slice(0, 4).map((r) => (
+                  <button
+                    key={r.symbol}
+                    onClick={() => {
+                      setSelectedProofRecord(r);
+                      if (onSelectVolatileStock) {
+                        const orig = stocks.find((s) => s.symbol === r.symbol);
+                        if (orig) onSelectVolatileStock(orig);
+                      }
+                    }}
+                    className="shrink-0 px-2 py-0.5 rounded bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <span className="font-bold text-white">{r.symbol}</span>
+                    <span className="text-emerald-400">{r.breakoutHazard5DPct}%</span>
+                  </button>
+                ))}
+              </>
             )}
           </div>
 
           <button
             onClick={handleExportCSV}
-            className="px-3 py-1 rounded bg-stone-900 hover:bg-stone-800 text-stone-300 border border-stone-700 text-xs font-mono flex items-center gap-1.5 transition-colors shrink-0"
+            className="px-3 py-1 rounded bg-stone-900 hover:bg-stone-800 text-stone-300 border border-stone-700 text-xs font-mono flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Export Log</span>
+            <span>Export Proofs CSV</span>
           </button>
         </div>
       </div>
 
-      {/* Controls */}
+      {/* Child 2: Segmented Controls, 5-Regime Filter & Sort */}
       <div className="p-3 bg-stone-950 border border-stone-800 rounded-lg space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 bg-stone-900 border border-stone-800 rounded-lg text-xs font-mono">
@@ -311,49 +387,52 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
               onClick={() => setActiveTab('leaderboard')}
               className={`px-3 py-1.5 rounded transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'leaderboard'
-                  ? 'bg-amber-500 text-black font-bold shadow-sm'
+                  ? 'bg-amber-500 text-black font-bold'
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Volatile Tickers Leaderboard
+              Regime &amp; Markov Leaderboard
             </button>
             <button
               onClick={() => setActiveTab('analytics')}
               className={`px-3 py-1.5 rounded transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'analytics'
-                  ? 'bg-amber-500 text-black font-bold shadow-sm'
+                  ? 'bg-amber-500 text-black font-bold'
                   : 'text-stone-400 hover:text-stone-200'
               }`}
             >
-              Session Movers Chart
+              5-Day Transition Risk Chart
             </button>
           </div>
 
-          <div className="flex items-center gap-3 bg-stone-900 border border-stone-800 px-3 py-1.5 rounded-lg text-xs font-mono">
-            <Sliders className="w-3.5 h-3.5 text-amber-400" />
-            <span className="text-stone-400">Move Threshold:</span>
-            <div className="flex items-center gap-1.5">
-              {[2.0, 3.0, 5.0, 7.5].map((val) => (
-                <button
-                  key={val}
-                  onClick={() => setThreshold(val)}
-                  className={`px-2 py-0.5 rounded text-[11px] transition-colors ${
-                    threshold === val
-                      ? 'bg-amber-500 text-black font-bold'
-                      : 'bg-stone-800 text-stone-400 hover:text-white'
-                  }`}
-                >
-                  &plusmn;{val}%
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span className="text-stone-400">Sort:</span>
+            {[
+              { id: 'flipRisk', label: '5D Flip Risk' },
+              { id: 'breakout5D', label: 'Breakout Prob' },
+              { id: 'confidence', label: 'Posterior Conf' },
+              { id: 'volatility', label: 'Vol Score' },
+              { id: 'delta', label: 'Session Δ%' }
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => setSortBy(opt.id as RegimeSortKey)}
+                className={`px-2.5 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
+                  sortBy === opt.id
+                    ? 'bg-amber-500 text-black font-bold'
+                    : 'bg-stone-900 border border-stone-800 text-stone-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
           <div className="relative w-full sm:w-56">
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
             <input
               type="text"
-              placeholder="Search ticker..."
+              placeholder="Search ticker or sector..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-8 pr-3 py-1.5 text-xs bg-stone-900 border border-stone-700/80 rounded text-white placeholder-stone-400 focus:outline-none focus:border-amber-500 font-mono"
@@ -361,111 +440,207 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
-          <span className="text-xs text-stone-400 shrink-0 mr-1 flex items-center gap-1 font-mono">
-            <Filter className="w-3 h-3 text-amber-400" /> Sector:
-          </span>
-          {sectorList.map((sec) => {
-            const isSelected = selectedSector === sec;
-            return (
+        {/* 5-Regime Filter Buttons */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-stone-900">
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin pb-0.5">
+            <span className="text-xs text-stone-400 shrink-0 mr-1 font-mono">Regime:</span>
+            <button
+              onClick={() => setRegimeFilter('ALL')}
+              className={`whitespace-nowrap shrink-0 px-2.5 py-1 text-xs rounded font-mono transition-colors ${
+                regimeFilter === 'ALL'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 font-semibold'
+                  : 'bg-stone-900 text-stone-400 hover:text-stone-200 border border-stone-800'
+              }`}
+            >
+              All ({regimeRecords.length})
+            </button>
+            {REGIME_IDS.map((rid) => (
               <button
-                key={sec}
-                onClick={() => setSelectedSector(sec)}
-                className={`whitespace-nowrap shrink-0 px-2.5 py-1 text-xs rounded transition-colors ${
-                  isSelected
+                key={rid}
+                onClick={() => setRegimeFilter(rid)}
+                className={`whitespace-nowrap shrink-0 px-2.5 py-1 text-xs rounded font-mono transition-colors ${
+                  regimeFilter === rid
                     ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 font-semibold'
                     : 'bg-stone-900 text-stone-400 hover:text-stone-200 border border-stone-800'
                 }`}
               >
+                {REGIME_META[rid].shortLabel} ({regimeCounts[rid]})
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-thin pb-0.5 max-w-full">
+            <span className="text-xs text-stone-400 shrink-0 mr-1 flex items-center gap-1 font-mono">
+              <Filter className="w-3 h-3 text-amber-400" /> Sector:
+            </span>
+            {sectorList.map((sec) => (
+              <button
+                key={sec}
+                onClick={() => setSelectedSector(sec)}
+                className={`whitespace-nowrap shrink-0 px-2 py-0.5 text-[11px] rounded transition-colors ${
+                  selectedSector === sec
+                    ? 'bg-stone-800 text-white border border-stone-600 font-semibold'
+                    : 'bg-stone-900/70 text-stone-400 hover:text-stone-200 border border-stone-800/80'
+                }`}
+              >
                 {sec}
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Leaderboard */}
+      {/* Child 3: Focused Mathematical Regime Leaderboard Table / Chart */}
       {activeTab === 'leaderboard' && (
-        <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-950/90 shadow-xl">
+        <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-950/95">
+          <div className="px-4 py-2.5 bg-stone-900/60 border-b border-stone-800 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
+            <span>
+              Click any equity row to inspect full Gaussian Log-Likelihoods, substituted equations, and its dynamic 5×5 Markov Transition Matrix.
+            </span>
+            <span className="font-mono tabular-nums text-stone-300">
+              Showing {filteredRecords.length} of {regimeRecords.length} securities
+            </span>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
-              <thead className="bg-stone-900 text-stone-400 uppercase text-[11px] tracking-wider border-b border-stone-800">
+              <thead className="bg-stone-900 text-stone-400 text-[11px] tracking-wider border-b border-stone-800">
                 <tr>
-                  <th className="py-3 px-3 font-sans">Symbol &amp; Company</th>
-                  <th className="py-3 px-3">Sector</th>
-                  <th className="py-3 px-3 text-right">LTP (NPR)</th>
-                  <th className="py-3 px-3 text-right">Session Delta</th>
-                  <th className="py-3 px-3 text-center">Regime</th>
-                  <th className="py-3 px-3 text-right">Activity Prints</th>
-                  <th className="py-3 px-3 text-right">Turnover Mult</th>
-                  <th className="py-3 px-3 text-right">Vol Score</th>
-                  <th className="py-3 px-3 text-center">Action</th>
+                  <th className="py-2.5 px-3 font-sans">Symbol &amp; Sector</th>
+                  <th className="py-2.5 px-3 text-right">LTP / Session Δ</th>
+                  <th className="py-2.5 px-3">Inferred Regime (Pₜ)</th>
+                  <th className="py-2.5 px-3">Breakout Age &amp; Hurst</th>
+                  <th className="py-2.5 px-3">5-Session Markov Forecast</th>
+                  <th className="py-2.5 px-3 text-right">Walk-Fwd Hit</th>
+                  <th className="py-2.5 px-3 text-center">Math Proof</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-900">
-                {filteredVolatilities.length === 0 ? (
+                {filteredRecords.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-stone-400 font-sans">
-                      No movers matching threshold in sector &quot;{selectedSector}&quot;
+                    <td colSpan={7} className="py-12 text-center text-stone-400 font-sans">
+                      No equities matching current regime &amp; sector filters.
                     </td>
                   </tr>
                 ) : (
-                  filteredVolatilities.map((v) => {
-                    const isBullish = v.delta15m >= 0;
-                    const isCritical = Math.abs(v.delta15m) >= threshold;
+                  filteredRecords.map((r) => {
+                    const isBullish = r.changePercent >= 0;
+                    const meta = REGIME_META[r.currentRegime];
+                    const nextMeta = REGIME_META[r.mostLikelyNextRegime];
+                    const exitMeta = REGIME_META[r.expectedExitTarget];
                     return (
                       <tr
-                        key={v.symbol}
-                        onClick={() => setSelectedSpikeStock(v)}
-                        className={`transition-colors cursor-pointer ${
-                          isCritical
-                            ? isBullish
-                              ? 'bg-emerald-950/30 border-l-4 border-emerald-500 hover:bg-emerald-950/50'
-                              : 'bg-rose-950/30 border-l-4 border-rose-500 hover:bg-rose-950/50'
-                            : 'hover:bg-stone-900/60'
-                        }`}
+                        key={r.symbol}
+                        onClick={() => setSelectedProofRecord(r)}
+                        className="hover:bg-stone-900/70 transition-colors cursor-pointer"
                       >
                         <td className="py-2.5 px-3">
-                          <span className="font-mono font-bold text-white text-sm block">{v.symbol}</span>
-                          <span className="text-[11px] text-stone-400 font-sans truncate max-w-[170px] block">{v.name}</span>
+                          <div className="font-mono font-bold text-white text-sm">{r.symbol}</div>
+                          <div className="text-[11px] text-stone-400 font-sans truncate max-w-[190px]">
+                            {r.name} · {r.sector}
+                          </div>
                         </td>
-                        <td className="py-2.5 px-3 text-stone-400 text-[11px] font-sans">{v.sector}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-white text-sm tabular-nums">{v.ltp.toFixed(1)}</td>
-                        <td className={`py-2.5 px-3 text-right font-bold text-sm tabular-nums ${isBullish ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          <span className="flex items-center justify-end gap-1">
-                            {isBullish ? <ArrowUpRight className="w-4 h-4 text-emerald-400" /> : <ArrowDownRight className="w-4 h-4 text-rose-400" />}
-                            <span>{isBullish ? '+' : ''}{v.delta15m}%</span>
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              v.surgeType === 'BULLISH_SURGE'
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : v.surgeType === 'BEARISH_PLUNGE'
-                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                                : 'bg-stone-800 text-stone-400'
+
+                        <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-bold text-white text-sm">
+                            रू {r.ltp.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                          </div>
+                          <div
+                            className={`text-[11px] font-semibold inline-flex items-center justify-end gap-0.5 ${
+                              isBullish ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
-                            {v.surgeType === 'BULLISH_SURGE' ? 'BULLISH BREAKOUT' : v.surgeType === 'BEARISH_PLUNGE' ? 'BEARISH DROP' : 'MODERATE'}
-                          </span>
+                            {isBullish ? (
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            ) : (
+                              <ArrowDownRight className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isBullish ? '+' : ''}
+                              {r.changePercent.toFixed(2)}%
+                            </span>
+                          </div>
                         </td>
-                        <td className="py-2.5 px-3 text-right text-stone-200 font-bold tabular-nums">{v.tradeVelocityMin}</td>
-                        <td className="py-2.5 px-3 text-right text-amber-300 font-bold tabular-nums">{v.volumeSpikeRatio}x</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-white tabular-nums">{v.volatilityScore}</td>
-                        <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            onClick={() => {
-                              setSelectedSpikeStock(v);
-                              if (onSelectStock) {
-                                const orig = stocks.find((s) => s.symbol === v.symbol);
-                                if (orig) onSelectStock(orig);
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded bg-stone-800 hover:bg-amber-500 hover:text-black text-stone-300 text-[11px] transition-colors"
-                          >
-                            Inspect
-                          </button>
+
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${meta.badgeClass}`}>
+                              {meta.label}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-stone-400 mt-1 tabular-nums">
+                            P = <span className="text-stone-200 font-semibold">{r.confidencePct.toFixed(1)}%</span>
+                            {' · '}
+                            In state {r.daysInRegime}d
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
+                          <div className="text-stone-200">
+                            {r.breakoutAgeSessions === null ? (
+                              <span className="text-stone-500">No 20D brk in 35d</span>
+                            ) : r.breakoutAgeSessions <= 2 ? (
+                              <span className="text-emerald-400 font-bold">
+                                Fresh Brk τ = {r.breakoutAgeSessions}d ({r.lastBreakoutDate?.slice(5)})
+                              </span>
+                            ) : (
+                              <span className="text-amber-300">
+                                Last Brk {r.breakoutAgeSessions}d ago ({r.lastBreakoutDate?.slice(5)})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-stone-400 mt-0.5">
+                            H = {r.hurstExponent.toFixed(2)} · ER = {r.efficiencyRatio14.toFixed(2)} · RVOL {r.rvol.toFixed(1)}×
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`font-semibold ${nextMeta.colorClass}`}>
+                              {nextMeta.shortLabel} {r.mostLikelyNextProb5D.toFixed(1)}%
+                            </span>
+                            <span className="text-stone-600">·</span>
+                            <span className="text-stone-300">
+                              Flip {r.flipRiskPct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-stone-400 mt-0.5">
+                            Exit → <span className={exitMeta.colorClass}>{exitMeta.shortLabel}</span> ({r.expectedExitProb5D.toFixed(1)}%)
+                            {' · '}
+                            Brk₅D {r.breakoutHazard5DPct.toFixed(1)}%
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-bold text-emerald-400">
+                            {r.validation.hitRate1DPct.toFixed(1)}%
+                          </div>
+                          <div className="text-[11px] text-stone-500">
+                            BS {r.validation.brierScore1D.toFixed(2)} ({r.validation.evaluatedSessions}d)
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              onClick={() => setSelectedProofRecord(r)}
+                              className="px-2.5 py-1 rounded bg-stone-900 hover:bg-amber-500 hover:text-black text-amber-300 border border-stone-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <Calculator className="w-3 h-3" />
+                              <span>Math Proof</span>
+                            </button>
+                            {onSelectStock && (
+                              <button
+                                onClick={() => {
+                                  const orig = stocks.find((s) => s.symbol === r.symbol);
+                                  if (orig) onSelectStock(orig);
+                                }}
+                                className="px-2 py-1 rounded bg-stone-900 hover:bg-stone-800 text-stone-300 border border-stone-800 text-[11px] transition-colors whitespace-nowrap shrink-0"
+                              >
+                                Chart
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -477,23 +652,25 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Analytics Chart */}
+      {/* Analytics View inside Child 3 */}
       {activeTab === 'analytics' && (
         <div className="p-4 bg-stone-950 border border-stone-800 rounded-lg space-y-3">
-          <div className="flex items-center justify-between border-b border-stone-800 pb-2">
+          <div className="flex flex-wrap items-center justify-between border-b border-stone-800 pb-2 gap-2">
             <h3 className="text-xs font-semibold text-white font-mono flex items-center gap-2">
               <Activity className="w-4 h-4 text-amber-400" />
-              <span>Top High-Delta Session Movers &amp; Floorsheet Activity</span>
+              <span>5-Session Markov Regime Transition Probabilities &amp; Flip Risk (Top Candidates)</span>
             </h3>
+            <span className="text-[11px] font-mono text-stone-400">
+              Computed from Pₜ₊₅ = Pₜ · T(xₜ)⁵
+            </span>
           </div>
 
-          <div className="h-72 w-full pt-2">
+          <div className="h-80 w-full pt-2">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#262626" />
                 <XAxis dataKey="symbol" stroke="#a8a29e" fontSize={11} />
-                <YAxis yAxisId="left" stroke="#10b981" fontSize={11} />
-                <YAxis yAxisId="right" orientation="right" stroke="#f59e0b" fontSize={11} />
+                <YAxis yAxisId="left" stroke="#10b981" fontSize={11} domain={[0, 100]} unit="%" />
                 <Tooltip
                   contentStyle={{
                     backgroundColor: '#090b0e',
@@ -502,78 +679,31 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
                     fontSize: '12px'
                   }}
                 />
-                <Bar yAxisId="left" dataKey="delta15m" name="Session Change %" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                <Line yAxisId="right" type="monotone" dataKey="velocity" name="Prints / Activity" stroke="#f59e0b" strokeWidth={2} isAnimationActive={false} />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+                <Bar yAxisId="left" dataKey="breakout5D" name="5D Breakout Prob %" fill="#10b981" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Bar yAxisId="left" dataKey="sideways5D" name="5D Sideways Prob %" fill="#fbbf24" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Line yAxisId="left" type="monotone" dataKey="flipRisk" name="5D Flip Risk %" stroke="#f43f5e" strokeWidth={2} isAnimationActive={false} />
+                <Line yAxisId="left" type="monotone" dataKey="hitRate" name="Walk-Forward Hit %" stroke="#38bdf8" strokeWidth={2} isAnimationActive={false} />
               </ComposedChart>
             </ResponsiveContainer>
           </div>
         </div>
       )}
 
-      {selectedSpikeStock && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
-          onClick={() => setSelectedSpikeStock(null)}
-        >
-          <div
-            className="bg-stone-950 border border-stone-800 rounded-xl w-full max-w-xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden text-stone-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="shrink-0 sticky top-0 z-10 px-6 py-4 bg-stone-950/95 backdrop-blur-sm flex items-start justify-between border-b border-stone-800">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xl font-mono font-bold text-white">{selectedSpikeStock.symbol}</span>
-                  <span className="px-2 py-0.5 rounded text-xs bg-stone-900 border border-stone-800 text-stone-300 font-mono">
-                    {selectedSpikeStock.sector}
-                  </span>
-                </div>
-                <div className="text-xs text-stone-400 mt-1">{selectedSpikeStock.name}</div>
-              </div>
-              <button
-                onClick={() => setSelectedSpikeStock(null)}
-                aria-label="Close volatility detail"
-                className="p-1.5 rounded-lg bg-stone-900 border border-stone-800 hover:bg-stone-800 text-stone-300 hover:text-white transition-colors shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              <div className="grid grid-cols-2 gap-3 p-3 bg-stone-900/60 rounded-lg border border-stone-800 font-mono tabular-nums">
-                <div>
-                  <span className="text-[10px] text-stone-400 uppercase">Session Change</span>
-                  <div className={`text-xl font-bold ${selectedSpikeStock.delta15m >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {selectedSpikeStock.delta15m >= 0 ? '+' : ''}{selectedSpikeStock.delta15m}%
-                  </div>
-                  <div className="text-[11px] text-stone-500 mt-0.5">
-                    Prev Close: रू {selectedSpikeStock.price15mAgo.toFixed(1)} &rarr; LTP: रू {selectedSpikeStock.ltp.toFixed(1)}
-                  </div>
-                </div>
-                <div>
-                  <span className="text-[10px] text-stone-400 uppercase">Activity &amp; Intensity</span>
-                  <div className="text-xl font-bold text-white">{selectedSpikeStock.tradeVelocityMin} prints</div>
-                  <div className="text-[11px] text-amber-400 mt-0.5 font-bold">{selectedSpikeStock.volumeSpikeRatio}x Turnover Ratio</div>
-                </div>
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                {onSelectStock && (
-                  <button
-                    onClick={() => {
-                      const orig = stocks.find((s) => s.symbol === selectedSpikeStock.symbol);
-                      if (orig) onSelectStock(orig);
-                      setSelectedSpikeStock(null);
-                    }}
-                    className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-black font-semibold text-xs transition-colors"
-                  >
-                    Inspect in Terminal
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Mathematical Proof & Dynamic 5x5 Markov Matrix Inspector */}
+      <RegimeProofModal
+        record={selectedProofRecord}
+        onClose={() => setSelectedProofRecord(null)}
+        onInspectStock={
+          selectedProofRecord && onSelectStock
+            ? () => {
+                const orig = stocks.find((s) => s.symbol === selectedProofRecord.symbol);
+                if (orig) onSelectStock(orig);
+                setSelectedProofRecord(null);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 };

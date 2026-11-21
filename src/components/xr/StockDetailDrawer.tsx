@@ -14,11 +14,9 @@ import {
   Loader2,
   Play,
   Square,
-  Network,
   Share2,
   Gift,
   Coins,
-  Calendar,
   Download,
   Award,
   BarChart3,
@@ -28,14 +26,15 @@ import {
   Scale,
   Users,
   Activity,
-  Cpu,
+  CandlestickChart,
   Zap,
-  ShieldAlert,
-  Bookmark
+  Layers,
+  Bookmark,
+  Briefcase
 } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
-import { getDirectConnections, RELATIONSHIP_TYPES } from '../../data/relationshipData';
+import { classifyNepseSecurity } from '../../utils/securityClassifier';
 import { buildStockFullHistoryFromReal, CorporateAction, StockFullHistory } from '../../data/nepseHistoryData';
 import {
   computeTechnicalIndicators,
@@ -70,21 +69,33 @@ import { spatialAudio } from '../../utils/spatialAudio';
 import { PeerComparisonScatterPlot } from './PeerComparisonScatterPlot';
 import { SectorPerformanceSummary } from './SectorPerformanceSummary';
 import { SentimentAnalysisGauge } from './SentimentAnalysisGauge';
-import { getStockSmartMoneyProfile } from '../../services/institutionalSmartMoney';
+import {
+  buildSymbolFloorsheetFlowMap,
+  getStockSmartMoneyProfile
+} from '../../services/institutionalSmartMoney';
 import { VolatilityAlertBanner } from './VolatilityAlertBanner';
 import { PeerComparisonCard } from './PeerComparisonCard';
+import { FundamentalsExplainerDesk } from './FundamentalsExplainerDesk';
+import { AccumulationDistributionGauge } from './AccumulationDistributionGauge';
+import { StockVsNepseComparisonCard } from './StockVsNepseComparisonCard';
+import { SmartMoneyAlertBanner } from './SmartMoneyAlertBanner';
+import { RegimeAnalysisPanel } from '../terminal/RegimeAnalysisPanel';
+import { RegimeProofModal } from '../terminal/RegimeProofModal';
+import { computeStockRegimeModel, RegimeInferenceRecord } from '../../utils/regimeMarkovModel';
+import {
+  adjustHistoricalSeries,
+  adjustPriceSeries,
+  PriceAdjustmentMode
+} from '../../utils/priceAdjuster';
+import { CompanyDossierTab } from './CompanyDossierTab';
 
 interface Props {
   stock: NepseStock;
   onClose: () => void;
-  onRunAgent: (symbol: string) => void;
-  isAgentRunning: boolean;
-  onExploreRelationships?: (symbol: string) => void;
   onViewReport?: (symbol: string) => void;
   onSelectStock?: (stock: NepseStock) => void;
-  onOpenExecutionSandbox?: (symbol: string) => void;
-  onOpenStressTest?: (symbol: string) => void;
-  onOpenBrokerRadar?: () => void;
+  onOpenBrokerFlow?: (symbol?: string) => void;
+  onOpenTechnicalChart?: (symbol: string) => void;
   isWatched?: boolean;
   onToggleWatchlist?: (symbol: string) => void;
 }
@@ -92,31 +103,30 @@ interface Props {
 export const StockDetailDrawer: React.FC<Props> = ({
   stock,
   onClose,
-  onRunAgent,
-  isAgentRunning,
-  onExploreRelationships,
   onViewReport,
   onSelectStock,
-  onOpenExecutionSandbox,
-  onOpenStressTest,
-  onOpenBrokerRadar,
+  onOpenBrokerFlow,
+  onOpenTechnicalChart,
   isWatched = false,
   onToggleWatchlist,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'dividends' | 'peerscatter'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'dossier' | 'regime' | 'dividends' | 'peerscatter'>('overview');
+  const [regimeProofRecord, setRegimeProofRecord] = useState<RegimeInferenceRecord | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(null);
 
   const [pulseIntervalMs, setPulseIntervalMs] = useState<number>(10_000);
+  const [priceAdjustmentMode, setPriceAdjustmentMode] = useState<PriceAdjustmentMode>('adjusted');
+  const [showAdjustmentLedger, setShowAdjustmentLedger] = useState<boolean>(false);
 
   useEscapeToClose(true, onClose);
 
   // Active Snapshot Service, Floorsheet, Live Pulse & Real Stock Detail Context
-  const { asOfDate, fullDate, stocks: snapshotStocks, history30dMap } = useMarketSnapshot();
+  const { asOfDate, fullDate, stocks: snapshotStocks, history30dMap, regimeHistoryMap } = useMarketSnapshot();
   const { pulsedStocks, lastPulseAt } = useLiveChartPulse(pulseIntervalMs);
   const streamTelemetry = useStreamTelemetry();
-  const { trades: floorsheetTrades, brokers: floorsheetBrokers } = useFloorsheetData();
+  const { trades: floorsheetTrades, brokers: floorsheetBrokers, brokersMaskedIntraday } = useFloorsheetData();
   const { detail: stockDetail, isLoading: isDetailLoading } = useStockDetail(stock.symbol, true);
   const { orderBook } = useOrderBook(stock.symbol, activeTab === 'overview');
 
@@ -125,21 +135,80 @@ export const StockDetailDrawer: React.FC<Props> = ({
   }, [pulsedStocks, stock]);
 
   const effectivePeerUniverse = pulsedStocks.length > 0 ? pulsedStocks : snapshotStocks;
+
+  const combinedRegimeHistoryMap = useMemo(() => {
+    const out: Record<string, Array<{ date: string; price: number; volume?: number }>> = {};
+    for (const [sym, bars] of Object.entries(history30dMap)) {
+      out[sym.toUpperCase()] = bars;
+    }
+    for (const [sym, bars] of Object.entries(regimeHistoryMap)) {
+      if (bars && bars.length > 0) {
+        out[sym.toUpperCase()] = bars;
+      }
+    }
+    return out;
+  }, [history30dMap, regimeHistoryMap]);
   const isPositive = pulsedActiveStock.changePercent >= 0;
   const sectorMeta = NEPSE_SECTORS[pulsedActiveStock.sector];
+  const resolvedAssetClass =
+    pulsedActiveStock.assetClass ||
+    classifyNepseSecurity({
+      symbol: pulsedActiveStock.symbol,
+      name: pulsedActiveStock.name,
+      rawSector: pulsedActiveStock.sector,
+      ltp: pulsedActiveStock.ltp
+    }).assetClass;
 
-  // 30-Day historical daily price series + live session LTP for mini sparkline
+  // Fetch 5-year dividend & corporate actions history from real API payload
+  const stockHistory: StockFullHistory | null = useMemo(() => {
+    if (!stockDetail) return null;
+    return buildStockFullHistoryFromReal(stockDetail);
+  }, [stockDetail]);
+
+  const corporateActions: CorporateAction[] = useMemo(() => {
+    return stockHistory?.corporateActions || [];
+  }, [stockHistory]);
+
+  // Backward-adjusted 1Y and 5Y OHLCV series + cumulative adjustment ledger
+  const adjusted1YResult = useMemo(() => {
+    return adjustHistoricalSeries(stockDetail?.history1Y || [], corporateActions, priceAdjustmentMode);
+  }, [stockDetail?.history1Y, corporateActions, priceAdjustmentMode]);
+
+  const adjusted5YResult = useMemo(() => {
+    return adjustHistoricalSeries(
+      stockDetail?.history5Y || stockDetail?.history1Y || [],
+      corporateActions,
+      priceAdjustmentMode
+    );
+  }, [stockDetail?.history5Y, stockDetail?.history1Y, corporateActions, priceAdjustmentMode]);
+
+  // 30-Day historical daily price series (adjusted or raw per mode) + live session LTP
   const sparklineSummary: SparklineSummary = useMemo(() => {
-    const realSeries =
+    const rawSeries =
       stockDetail?.history30D && stockDetail.history30D.length > 0
         ? stockDetail.history30D.map((d) => ({ date: d.date, price: d.price }))
-        : history30dMap[stock.symbol];
-    return generate30DayPriceHistory(pulsedActiveStock, realSeries);
-  }, [pulsedActiveStock, stock.symbol, stockDetail, history30dMap]);
+        : history30dMap[stock.symbol] || [];
 
-  // Live technical indicators pulse (RSI-14, MACD 12/26/9, SMA-20, EMA-50) from 1Y/30D + live LTP
+    const adjustedCompact = adjustPriceSeries(
+      rawSeries,
+      stockDetail?.history5Y || stockDetail?.history1Y || [],
+      corporateActions,
+      priceAdjustmentMode
+    ).series;
+
+    return generate30DayPriceHistory(pulsedActiveStock, adjustedCompact);
+  }, [
+    pulsedActiveStock,
+    stock.symbol,
+    stockDetail,
+    history30dMap,
+    corporateActions,
+    priceAdjustmentMode
+  ]);
+
+  // Live technical indicators pulse (RSI-14, MACD 12/26/9, SMA-20, EMA-50)
   const technicalPulse = useMemo(() => {
-    const hist1Y = stockDetail?.history1Y || [];
+    const hist1Y = adjusted1YResult.series;
     const baseSeries =
       hist1Y.length > 0
         ? hist1Y.map((pt) => ({ date: pt.date, price: pt.close }))
@@ -154,17 +223,37 @@ export const StockDetailDrawer: React.FC<Props> = ({
       }
     }
     return computeTechnicalIndicators(merged, stock.symbol, lastPulseAt || new Date().toISOString());
-  }, [stockDetail?.history1Y, sparklineSummary.points, pulsedActiveStock.ltp, stock.symbol, lastPulseAt]);
+  }, [adjusted1YResult.series, sparklineSummary.points, pulsedActiveStock.ltp, stock.symbol, lastPulseAt]);
 
-  // Fetch 5-year dividend & corporate actions history from real API payload
-  const stockHistory: StockFullHistory | null = useMemo(() => {
-    if (!stockDetail) return null;
-    return buildStockFullHistoryFromReal(stockDetail);
-  }, [stockDetail]);
-
-  const corporateActions: CorporateAction[] = useMemo(() => {
-    return stockHistory?.corporateActions || [];
-  }, [stockHistory]);
+  // Compute Adjusted vs Unadjusted 52-Week High/Low
+  const range52wStats = useMemo(() => {
+    const rawHigh = stock.high52w || pulsedActiveStock.ltp;
+    const rawLow = stock.low52w || pulsedActiveStock.ltp;
+    const adjSeries = adjusted1YResult.series;
+    if (priceAdjustmentMode === 'unadjusted' || adjSeries.length === 0) {
+      return {
+        high52w: rawHigh,
+        low52w: rawLow,
+        rawHigh,
+        rawLow,
+        isAdjustedDifferent: false
+      };
+    }
+    let adjH = pulsedActiveStock.ltp;
+    let adjL = pulsedActiveStock.ltp > 0 ? pulsedActiveStock.ltp : Number.POSITIVE_INFINITY;
+    for (const pt of adjSeries) {
+      const h = pt.high > 0 ? pt.high : pt.close;
+      const l = pt.low > 0 ? pt.low : pt.close;
+      if (h > adjH) adjH = h;
+      if (l > 0 && l < adjL) adjL = l;
+    }
+    if (!Number.isFinite(adjL)) adjL = rawLow;
+    const high52w = Math.round(adjH * 100) / 100;
+    const low52w = Math.round(adjL * 100) / 100;
+    const isAdjustedDifferent =
+      Math.abs(high52w - rawHigh) > 0.5 || Math.abs(low52w - rawLow) > 0.5;
+    return { high52w, low52w, rawHigh, rawLow, isAdjustedDifferent };
+  }, [stock.high52w, stock.low52w, pulsedActiveStock.ltp, adjusted1YResult.series, priceAdjustmentMode]);
 
   // Summary Metrics
   const total5YrBonus = useMemo(() => {
@@ -209,6 +298,14 @@ export const StockDetailDrawer: React.FC<Props> = ({
       snapshotStocks,
       floorsheetTrades,
       floorsheetBrokers
+    );
+  }, [stock.symbol, snapshotStocks, floorsheetTrades, floorsheetBrokers]);
+
+  const flowMetric = useMemo(() => {
+    return (
+      buildSymbolFloorsheetFlowMap(snapshotStocks, floorsheetTrades, floorsheetBrokers).get(
+        stock.symbol
+      ) || null
     );
   }, [stock.symbol, snapshotStocks, floorsheetTrades, floorsheetBrokers]);
 
@@ -453,14 +550,25 @@ export const StockDetailDrawer: React.FC<Props> = ({
       aria-label={`${stock.symbol} Stock Inspector`}
     >
       <div
-        className="w-full max-w-md h-full bg-stone-950/95 border-l border-stone-800 text-stone-100 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
+        className="w-full md:max-w-xl h-full bg-stone-950/95 border-l border-stone-800 text-stone-100 shadow-2xl backdrop-blur-md flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Top Header */}
         <div className="shrink-0 p-4 border-b border-stone-800/80 bg-stone-900/90 backdrop-blur-sm">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 mb-1 text-[11px] font-mono text-stone-400">
+              <div className="flex items-center gap-1.5 mb-1 text-[11px] font-mono text-stone-400 flex-wrap">
+                <span
+                  className={`px-1.5 py-0.2 rounded border text-[9px] uppercase font-bold ${
+                    resolvedAssetClass === 'Debenture'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : resolvedAssetClass === 'Mutual Fund'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                  }`}
+                >
+                  {resolvedAssetClass}
+                </span>
                 <span className="font-semibold" style={{ color: sectorMeta?.color || '#38bdf8' }}>
                   {stock.sector}
                 </span>
@@ -490,15 +598,17 @@ export const StockDetailDrawer: React.FC<Props> = ({
                   <span>{isWatched ? 'Pinned' : 'Pin'}</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => (onViewReport ? onViewReport(stock.symbol) : onRunAgent(stock.symbol))}
-                className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 text-xs font-mono font-medium flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
-                title="View Synthesized Market Analysis Report"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Report</span>
-              </button>
+              {onViewReport && (
+                <button
+                  type="button"
+                  onClick={() => onViewReport(stock.symbol)}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 text-xs font-mono font-medium flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0 cursor-pointer"
+                  title="View Synthesized Market Analysis Report"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Report</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onClose}
@@ -515,7 +625,7 @@ export const StockDetailDrawer: React.FC<Props> = ({
         <div className="flex items-center gap-1 mt-3 p-1 bg-stone-950 rounded-lg border border-stone-800 text-xs font-mono">
           <button
             onClick={() => setActiveTab('overview')}
-            className={`flex-1 py-1.5 rounded transition-colors text-center ${
+            className={`flex-1 py-1.5 rounded transition-colors text-center whitespace-nowrap shrink-0 ${
               activeTab === 'overview'
                 ? 'bg-stone-800 text-white font-bold shadow-sm'
                 : 'text-stone-400 hover:text-stone-200'
@@ -524,8 +634,30 @@ export const StockDetailDrawer: React.FC<Props> = ({
             Overview
           </button>
           <button
+            onClick={() => setActiveTab('dossier')}
+            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              activeTab === 'dossier'
+                ? 'bg-purple-500 text-black font-bold shadow-sm'
+                : 'text-purple-300 hover:text-purple-200'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            <span>Dossier</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('regime')}
+            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              activeTab === 'regime'
+                ? 'bg-amber-500 text-black font-bold shadow-sm'
+                : 'text-amber-400 hover:text-amber-300'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Regime</span>
+          </button>
+          <button
             onClick={() => setActiveTab('dividends')}
-            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
               activeTab === 'dividends'
                 ? 'bg-emerald-500 text-black font-bold shadow-sm'
                 : 'text-emerald-400 hover:text-emerald-300'
@@ -536,14 +668,14 @@ export const StockDetailDrawer: React.FC<Props> = ({
           </button>
           <button
             onClick={() => setActiveTab('peerscatter')}
-            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-1.5 rounded transition-colors text-center flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
               activeTab === 'peerscatter'
                 ? 'bg-sky-500 text-black font-bold shadow-sm'
                 : 'text-sky-400 hover:text-sky-300'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Peer Scatter</span>
+            <span>Peers</span>
           </button>
         </div>
       </div>
@@ -552,6 +684,14 @@ export const StockDetailDrawer: React.FC<Props> = ({
       <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
         {/* Live Intraday Price Volatility Notification Banner (uses useMarketSnapshot) */}
         <VolatilityAlertBanner stock={stock} />
+
+        {/* Real-Time Smart Money Institutional Concentration Notification Banner */}
+        <SmartMoneyAlertBanner
+          symbol={stock.symbol}
+          smartMoneyProfile={smartMoneyProfile}
+          flowMetric={flowMetric}
+          onOpenBrokerFlow={onOpenBrokerFlow}
+        />
 
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
@@ -587,32 +727,129 @@ export const StockDetailDrawer: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Institutional Suite Quick Launch Bar */}
-            <div className="grid grid-cols-3 gap-1.5 text-xs font-mono">
-              <button
-                onClick={() => onOpenExecutionSandbox && onOpenExecutionSandbox(stock.symbol)}
-                className="py-1.5 px-2 rounded-lg bg-cyan-950/40 hover:bg-cyan-900/60 border border-cyan-500/40 text-cyan-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                title="Stage Algo Order (TWAP / VWAP / Iceberg)"
-              >
-                <Cpu className="w-3.5 h-3.5" />
-                <span className="truncate">Stage Algo</span>
-              </button>
-              <button
-                onClick={() => onOpenStressTest && onOpenStressTest(stock.symbol)}
-                className="py-1.5 px-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                title="Stress-Test in Portfolio (VaR / Hydrology / NRB)"
-              >
-                <ShieldAlert className="w-3.5 h-3.5" />
-                <span className="truncate">Stress Test</span>
-              </button>
-              <button
-                onClick={() => onOpenBrokerRadar && onOpenBrokerRadar()}
-                className="py-1.5 px-2 rounded-lg bg-amber-950/40 hover:bg-amber-900/60 border border-amber-500/40 text-amber-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                title="Floor-Sheet Broker Syndicate Accumulation"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span className="truncate">Broker Flow</span>
-              </button>
+            {/* Quick Workspace Jumps */}
+            {(onOpenTechnicalChart || onOpenBrokerFlow) && (
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                {onOpenTechnicalChart && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTechnicalChart(pulsedActiveStock.symbol)}
+                    className="py-2 px-2.5 rounded-lg bg-sky-950/40 hover:bg-sky-900/60 border border-sky-500/40 text-sky-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    title={`Open full TradingView Technical Chart for ${pulsedActiveStock.symbol}`}
+                  >
+                    <CandlestickChart className="w-3.5 h-3.5" />
+                    <span className="truncate">Full Technical Chart</span>
+                  </button>
+                )}
+                {onOpenBrokerFlow && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenBrokerFlow(pulsedActiveStock.symbol)}
+                    className="py-2 px-2.5 rounded-lg bg-amber-950/40 hover:bg-amber-900/60 border border-amber-500/40 text-amber-300 hover:text-white flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    title={`Open Live Floor Sheet & Broker Flow for ${pulsedActiveStock.symbol}`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="truncate">Broker Flow</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Corporate-Action Price Basis Selector & Adjustment Ledger */}
+            <div className="bg-stone-900/60 border border-stone-800 rounded-xl p-3 space-y-2.5 text-xs font-mono">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-stone-200 font-sans font-bold">
+                  <Scale className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Historical Price Basis</span>
+                </div>
+                <div className="flex items-center gap-1 p-0.5 bg-stone-950 border border-stone-800 rounded-lg text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setPriceAdjustmentMode('adjusted')}
+                    className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      priceAdjustmentMode === 'adjusted'
+                        ? 'bg-sky-500 text-black font-bold'
+                        : 'text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    Adj (Bonus+Rights)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPriceAdjustmentMode('total_return')}
+                    className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      priceAdjustmentMode === 'total_return'
+                        ? 'bg-emerald-500 text-black font-bold'
+                        : 'text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    + Cash Return
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPriceAdjustmentMode('unadjusted')}
+                    className={`px-2 py-1 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      priceAdjustmentMode === 'unadjusted'
+                        ? 'bg-stone-700 text-white font-bold'
+                        : 'text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    Unadjusted (Raw)
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-400 tabular-nums">
+                <span>
+                  {corporateActions.length === 0
+                    ? 'No book-closure corporate actions recorded · Raw & Adjusted prices match.'
+                    : priceAdjustmentMode === 'unadjusted'
+                    ? `Raw NEPSE historical prints shown (${corporateActions.length} book-closure events unadjusted)`
+                    : `Cumulative ${priceAdjustmentMode === 'total_return' ? 'Bonus+Rights+Cash' : 'Bonus+Rights'} historical multiplier: ${adjusted5YResult.adjustment.cumulativeFactorEarliest.toFixed(4)}x`}
+                </span>
+                {adjusted5YResult.adjustment.ledger.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdjustmentLedger((v) => !v)}
+                    className="text-sky-400 hover:text-sky-300 underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {showAdjustmentLedger
+                      ? 'Hide Factor Ledger'
+                      : `Factor Ledger (${adjusted5YResult.adjustment.ledger.length})`}
+                  </button>
+                )}
+              </div>
+
+              {showAdjustmentLedger && adjusted5YResult.adjustment.ledger.length > 0 && (
+                <div className="border-t border-stone-800 pt-2 overflow-x-auto">
+                  <table className="w-full text-left text-[10px] font-mono tabular-nums">
+                    <thead className="text-stone-500 border-b border-stone-800/80">
+                      <tr>
+                        <th className="py-1 pr-2">FY</th>
+                        <th className="py-1 px-2">Ex-Date</th>
+                        <th className="py-1 px-1.5 text-right">Bonus</th>
+                        <th className="py-1 px-1.5 text-right">Cash</th>
+                        <th className="py-1 px-1.5 text-right">Step Factor</th>
+                        <th className="py-1 pl-1.5 text-right">Cum. Mult</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-800/50 text-stone-300">
+                      {adjusted5YResult.adjustment.ledger.slice(0, 8).map((row) => (
+                        <tr key={`${row.fiscalYear}_${row.bookClosureDate}`}>
+                          <td className="py-1 pr-2 text-stone-200 font-semibold">{row.fiscalYear}</td>
+                          <td className="py-1 px-2 text-stone-400">{row.bookClosureDate}</td>
+                          <td className="py-1 px-1.5 text-right text-emerald-400">{row.bonusSharePercent}%</td>
+                          <td className="py-1 px-1.5 text-right text-sky-300">{row.cashDividendPercent}%</td>
+                          <td className="py-1 px-1.5 text-right">{row.stepFactor.toFixed(4)}x</td>
+                          <td className="py-1 pl-1.5 text-right font-bold text-amber-300">
+                            {row.cumulativeMultiplierBeforeEx.toFixed(4)}x
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             {/* 30-Day Historical Price Movement Mini Sparkline + Technical Indicators Pulse */}
@@ -799,33 +1036,13 @@ export const StockDetailDrawer: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Action Buttons */}
-            <div className="grid grid-cols-2 gap-2.5">
+            {/* Audio Briefing Action */}
+            <div className="grid grid-cols-1 gap-2">
               <button
-                onClick={() => onRunAgent(stock.symbol)}
-                disabled={isAgentRunning}
-                className="col-span-2 py-3 px-4 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-semibold text-sm shadow-lg shadow-sky-500/20 flex items-center justify-center gap-2 transition-all active:scale-98 disabled:opacity-50"
-              >
-                {isAgentRunning ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Sparkles className="w-4 h-4" />
-                )}
-                <span>Analyze {stock.symbol} with AI Agent</span>
-              </button>
-
-              <button
-                onClick={() => onExploreRelationships && onExploreRelationships(stock.symbol)}
-                className="col-span-2 py-2.5 px-3 rounded-xl bg-purple-950/40 hover:bg-purple-900/50 border border-purple-500/40 text-purple-200 hover:text-white text-xs font-semibold flex items-center justify-center gap-2 transition-all shadow-sm"
-              >
-                <Network className="w-3.5 h-3.5 text-purple-400" />
-                <span>Central Brain: View Interconnected Relationships</span>
-              </button>
-
-              <button
+                type="button"
                 onClick={handlePlayVoiceBriefing}
                 disabled={loadingAudio}
-                className="col-span-2 py-2 px-3 rounded-lg bg-stone-900 hover:bg-stone-850 border border-stone-800 text-stone-200 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                className="py-2 px-3 rounded-lg bg-stone-900 hover:bg-stone-850 border border-stone-800 text-stone-200 text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 {loadingAudio ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
@@ -834,16 +1051,22 @@ export const StockDetailDrawer: React.FC<Props> = ({
                 ) : (
                   <Volume2 className="w-3.5 h-3.5 text-sky-400" />
                 )}
-                <span>{isPlayingAudio ? 'Stop Voice Briefing' : 'Play AI Audio Briefing'}</span>
+                <span>{isPlayingAudio ? 'Stop Voice Briefing' : 'Play Audio Briefing'}</span>
               </button>
             </div>
 
-            {/* TradingView Interactive Candlestick Chart */}
+            {/* TradingView Interactive Candlestick Chart (Zoom-Locked, Respects Adjusted vs Unadjusted Basis) */}
             <div className="w-full">
               <TradingViewCandlestickChart
                 stock={stock}
-                height={320}
+                allStocks={effectivePeerUniverse}
+                onSelectSymbol={(sym) => {
+                  const found = effectivePeerUniverse.find((x) => x.symbol === sym);
+                  if (found && onSelectStock) onSelectStock(found);
+                }}
+                height={380}
                 initialTimeFrame="1D"
+                adjustmentMode={priceAdjustmentMode}
               />
             </div>
 
@@ -851,37 +1074,56 @@ export const StockDetailDrawer: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="bg-stone-900/50 p-2.5 rounded-lg border border-stone-800/80">
                 <div className="text-[10px] text-stone-400 uppercase font-mono">Market Cap</div>
-                <div className="font-mono font-bold text-stone-200 mt-0.5">
-                  रू {(stock.marketCapCrores / 100).toFixed(2)} Arba
+                <div className="font-mono font-bold text-stone-200 mt-0.5 tabular-nums">
+                  {pulsedActiveStock.marketCapCrores > 0
+                    ? `रू ${(pulsedActiveStock.marketCapCrores / 100).toFixed(2)} Arba`
+                    : 'N/A'}
                 </div>
-                <div className="text-[10px] text-stone-400">({stock.marketCapCrores} Crores)</div>
+                <div className="text-[10px] text-stone-400 tabular-nums">
+                  {pulsedActiveStock.marketCapCrores > 0
+                    ? `${pulsedActiveStock.marketCapCrores.toLocaleString()} Crores`
+                    : `${resolvedAssetClass} Security`}
+                </div>
               </div>
 
               <div className="bg-stone-900/50 p-2.5 rounded-lg border border-stone-800/80">
                 <div className="text-[10px] text-stone-400 uppercase font-mono">Turnover Today</div>
-                <div className="font-mono font-bold text-stone-200 mt-0.5">
-                  रू {(stock.turnover / 10000000).toFixed(2)} Cr
+                <div className="font-mono font-bold text-stone-200 mt-0.5 tabular-nums">
+                  रू {(pulsedActiveStock.turnover / 10000000).toFixed(2)} Cr
                 </div>
-                <div className="text-[10px] text-stone-400">{stock.volume.toLocaleString()} shares</div>
+                <div className="text-[10px] text-stone-400 tabular-nums">
+                  {pulsedActiveStock.volume.toLocaleString()} shares
+                </div>
               </div>
 
               <div className="bg-stone-900/50 p-2.5 rounded-lg border border-stone-800/80">
                 <div className="text-[10px] text-stone-400 uppercase font-mono">P/E &amp; EPS</div>
-                <div className="font-mono font-bold text-stone-200 mt-0.5">
+                <div className="font-mono font-bold text-stone-200 mt-0.5 tabular-nums">
                   {(() => {
-                    const effectivePe = stock.peRatio > 0 ? stock.peRatio : stock.eps > 0 ? stock.ltp / stock.eps : 0;
+                    const effectivePe =
+                      pulsedActiveStock.peRatio > 0
+                        ? pulsedActiveStock.peRatio
+                        : pulsedActiveStock.eps > 0
+                        ? pulsedActiveStock.ltp / pulsedActiveStock.eps
+                        : 0;
                     return effectivePe > 0 ? `${effectivePe.toFixed(1)}x` : 'N/A';
                   })()}
                 </div>
-                <div className="text-[10px] text-stone-400">EPS: रू {stock.eps.toFixed(1)}</div>
+                <div className="text-[10px] text-stone-400 tabular-nums">
+                  EPS: {pulsedActiveStock.eps !== 0 ? `रू ${pulsedActiveStock.eps.toFixed(1)}` : 'N/A'}
+                </div>
               </div>
 
               <div className="bg-stone-900/50 p-2.5 rounded-lg border border-stone-800/80">
                 <div className="text-[10px] text-stone-400 uppercase font-mono">P/B &amp; Book Value</div>
-                <div className="font-mono font-bold text-stone-200 mt-0.5">
-                  {stock.bookValue > 0 ? `${(stock.ltp / stock.bookValue).toFixed(2)}x` : 'N/A'} · रू {stock.bookValue.toFixed(1)}
+                <div className="font-mono font-bold text-stone-200 mt-0.5 tabular-nums">
+                  {pulsedActiveStock.bookValue > 0
+                    ? `${(pulsedActiveStock.ltp / pulsedActiveStock.bookValue).toFixed(2)}x · रू ${pulsedActiveStock.bookValue.toFixed(1)}`
+                    : 'N/A'}
                 </div>
-                <div className="text-[10px] text-stone-400">Div Yield: {stock.dividendYield}%</div>
+                <div className="text-[10px] text-stone-400 tabular-nums">
+                  Div Yield: {pulsedActiveStock.dividendYield.toFixed(2)}%
+                </div>
               </div>
             </div>
 
@@ -919,12 +1161,14 @@ export const StockDetailDrawer: React.FC<Props> = ({
               </div>
             )}
 
-            {/* 52-Week Range Bar */}
-            <div className="bg-stone-900/40 border border-stone-800/80 rounded-xl p-3 text-xs">
-              <div className="flex justify-between text-stone-400 font-mono mb-1.5">
-                <span>52W L: रू {stock.low52w}</span>
-                <span className="text-white font-medium">52-Week Range</span>
-                <span>52W H: रू {stock.high52w}</span>
+            {/* 52-Week Range Bar (Adjusted vs Unadjusted) */}
+            <div className="bg-stone-900/40 border border-stone-800/80 rounded-xl p-3 text-xs space-y-1.5">
+              <div className="flex justify-between text-stone-400 font-mono tabular-nums">
+                <span>52W L: रू {range52wStats.low52w.toFixed(1)}</span>
+                <span className="text-white font-medium">
+                  {priceAdjustmentMode === 'unadjusted' ? 'Raw 52-Week Range' : 'Adjusted 52-Week Range'}
+                </span>
+                <span>52W H: रू {range52wStats.high52w.toFixed(1)}</span>
               </div>
               <div className="w-full h-2 bg-stone-800 rounded-full overflow-hidden relative">
                 <div
@@ -934,13 +1178,30 @@ export const StockDetailDrawer: React.FC<Props> = ({
                       5,
                       Math.min(
                         95,
-                        ((stock.ltp - stock.low52w) / (stock.high52w - stock.low52w || 1)) * 100
+                        ((pulsedActiveStock.ltp - range52wStats.low52w) /
+                          (range52wStats.high52w - range52wStats.low52w || 1)) *
+                          100
                       )
                     )}%`,
                   }}
                 />
               </div>
+              {range52wStats.isAdjustedDifferent && (
+                <div className="flex justify-between text-[10px] font-mono text-stone-500 tabular-nums">
+                  <span>Unadjusted Raw 52W: रू {range52wStats.rawLow.toFixed(1)} – रू {range52wStats.rawHigh.toFixed(1)}</span>
+                  <span className="text-sky-400">Book-closure adjusted</span>
+                </div>
+              )}
             </div>
+
+            {/* Stock vs NEPSE Index Historical Performance Comparison Sparkline */}
+            <StockVsNepseComparisonCard
+              stock={pulsedActiveStock}
+              stockHistory={adjusted1YResult.series}
+              adjustmentMode={priceAdjustmentMode}
+              stockHigh52w={range52wStats.high52w}
+              stockLow52w={range52wStats.low52w}
+            />
 
             {/* Forward Dividend Outlook Summary Banner (Overview Teaser) */}
             <div className="bg-stone-900/50 border border-stone-800 rounded-xl p-3 text-xs font-mono space-y-2">
@@ -1007,6 +1268,14 @@ export const StockDetailDrawer: React.FC<Props> = ({
               onOpenPeerScatter={() => setActiveTab('peerscatter')}
             />
 
+            {/* Institutional Floorsheet Accumulation / Distribution Pressure Gauge */}
+            <AccumulationDistributionGauge
+              stock={pulsedActiveStock}
+              smartMoneyProfile={smartMoneyProfile}
+              flowMetric={flowMetric}
+              onOpenBrokerFlow={onOpenBrokerFlow}
+            />
+
             {/* Sentiment Analysis Gauge Component */}
             <SentimentAnalysisGauge stock={stock} />
 
@@ -1016,60 +1285,27 @@ export const StockDetailDrawer: React.FC<Props> = ({
                 <h4 className="text-xs font-mono uppercase tracking-wider text-stone-400">
                   Company Overview
                 </h4>
-                {stockDetail?.profile?.irPortalUrl && (
-                  <a
-                    href={stockDetail.profile.irPortalUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[11px] font-mono text-sky-400 hover:text-sky-300 flex items-center gap-1"
-                  >
-                    <span>Official IR Portal</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('dossier')}
+                  className="text-[11px] font-mono text-purple-300 hover:text-purple-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Projects &amp; Situation Dossier</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
               </div>
               <p className="text-xs text-stone-300 leading-relaxed bg-stone-900/30 p-3 rounded-lg border border-stone-800/60">
                 {stock.description}
               </p>
             </div>
 
-            {/* Quarterly Filings & PDF Reports */}
-            {stockDetail?.filingDocuments && stockDetail.filingDocuments.length > 0 && (
-              <div className="space-y-2">
-                <h4 className="text-xs font-mono uppercase tracking-wider text-stone-400">
-                  Official Quarterly Financial Filings
-                </h4>
-                <div className="space-y-1.5">
-                  {stockDetail.filingDocuments.slice(0, 4).map((doc, idx) => (
-                    <div
-                      key={`${doc.fiscalYear}-${doc.quarter}-${idx}`}
-                      className="flex items-center justify-between text-xs bg-stone-900/30 p-2 rounded border border-stone-800/60 font-mono"
-                    >
-                      <div>
-                        <span className="font-bold text-white">{doc.fiscalYear} · {doc.quarter}</span>
-                        <span className="text-[10px] text-stone-400 block">
-                          {doc.eps !== null ? `EPS: रू ${doc.eps.toFixed(1)}` : 'Filed Report'}
-                          {doc.pe !== null ? ` · P/E: ${doc.pe.toFixed(1)}x` : ''}
-                        </span>
-                      </div>
-                      {doc.documentUrl ? (
-                        <a
-                          href={doc.documentUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-2 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[10px] flex items-center gap-1 shrink-0"
-                        >
-                          <span>Filing PDF</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : (
-                        <span className="text-[10px] text-stone-500">{doc.submittedDate}</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* In-App Financial Reports & Everyday Investor Fundamentals Guide */}
+            <FundamentalsExplainerDesk
+              stock={pulsedActiveStock}
+              allStocks={effectivePeerUniverse}
+              stockDetail={stockDetail}
+              isLoading={isDetailLoading}
+            />
 
             {/* Key Insights */}
             <div className="space-y-2">
@@ -1659,18 +1895,74 @@ export const StockDetailDrawer: React.FC<Props> = ({
           </div>
         )}
 
+        {/* TAB 1.5: WEB-GROUNDED COMPANY DOSSIER, FUTURE PROJECTS & OUTLET NEWS */}
+        {activeTab === 'dossier' && (
+          <CompanyDossierTab
+            stock={pulsedActiveStock}
+            allStocks={effectivePeerUniverse}
+            onInspectTicker={(sym) => {
+              const found = effectivePeerUniverse.find((s) => s.symbol === sym);
+              if (found && onSelectStock) onSelectStock(found);
+            }}
+            onOpenChart={onOpenTechnicalChart}
+          />
+        )}
+
+        {/* TAB 2: REGIME ANALYSIS PANEL (30D LINE, 10D BAR, D3 5x5 MARKOV HEATMAP & MULTI-TICKER CORRELATION) */}
+        {activeTab === 'regime' && (() => {
+          const sym = pulsedActiveStock.symbol.toUpperCase();
+          const adjustedSeries =
+            adjusted1YResult.series.length > 0
+              ? adjusted1YResult.series.slice(-75).map((pt) => ({
+                  date: pt.date,
+                  price: pt.close,
+                  volume: pt.volume
+                }))
+              : combinedRegimeHistoryMap[sym] || [];
+          return (
+            <div className="space-y-4">
+              <RegimeAnalysisPanel
+                stock={pulsedActiveStock}
+                historyBars={adjustedSeries}
+                flowMetric={flowMetric}
+                brokersMasked={brokersMaskedIntraday}
+                allStocks={effectivePeerUniverse}
+                historyMap={combinedRegimeHistoryMap}
+                onSelectPeerStock={(peer) => {
+                  if (onSelectStock) onSelectStock(peer);
+                }}
+                onInspectFullProof={() =>
+                  setRegimeProofRecord(
+                    computeStockRegimeModel(
+                      pulsedActiveStock,
+                      adjustedSeries,
+                      flowMetric,
+                      brokersMaskedIntraday
+                    )
+                  )
+                }
+              />
+            </div>
+          );
+        })()}
+
         {/* TAB 3: INTERACTIVE MULTI-METRIC PEER COMPARISON SCATTER PLOT */}
         {activeTab === 'peerscatter' && (
           <div className="space-y-4">
             <PeerComparisonScatterPlot
-              stock={stock}
-              allStocks={snapshotStocks}
+              stock={pulsedActiveStock}
+              allStocks={effectivePeerUniverse}
               onSelectStock={onSelectStock}
             />
           </div>
         )}
       </div>
       </div>
+
+      <RegimeProofModal
+        record={regimeProofRecord}
+        onClose={() => setRegimeProofRecord(null)}
+      />
     </div>
   );
 };

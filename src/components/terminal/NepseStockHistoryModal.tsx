@@ -331,7 +331,7 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
 
             {detail?.filingDocuments && detail.filingDocuments.length > 0 && (
               <div className="p-3 bg-stone-900/50 border border-stone-800 rounded-lg space-y-2">
-                <div className="text-[11px] font-bold text-stone-300 uppercase">Official Quarterly Filings &amp; PDFs</div>
+                <div className="text-[11px] font-bold text-stone-300 uppercase">Synchronized Quarterly &amp; Annual Filings</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {detail.filingDocuments.slice(0, 6).map((doc, idx) => (
                     <div key={`${doc.fiscalYear}-${doc.quarter}-${idx}`} className="p-2 rounded bg-stone-950 border border-stone-800 flex items-center justify-between gap-2">
@@ -341,17 +341,9 @@ export const NepseStockHistoryModal: React.FC<Props> = ({ stock, onClose }) => {
                           {doc.type} {doc.eps !== null ? `• EPS रू ${doc.eps}` : ''} {doc.pe !== null ? `• P/E ${doc.pe}x` : ''}
                         </div>
                       </div>
-                      {doc.documentUrl && (
-                        <a
-                          href={doc.documentUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-2 py-1 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:text-white flex items-center gap-1 text-[10px] shrink-0"
-                        >
-                          <span>PDF</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
+                      <span className="px-2 py-1 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] shrink-0">
+                        In-App
+                      </span>
                     </div>
                   ))}
                 </div>

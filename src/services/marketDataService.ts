@@ -19,6 +19,7 @@ import type {
   StreamQuoteItem,
   TransportMode
 } from '../../types/marketStream';
+import { normalizeAndClassifyStock } from '../utils/securityClassifier';
 
 export interface SnapshotMetadata {
   id: string;
@@ -140,6 +141,132 @@ export interface FloorsheetPayload {
   isLiveSession?: boolean;
 }
 
+export interface BrokerStreakItem {
+  brokerNo: number;
+  brokerName: string;
+  symbol: string;
+  side: 'ACCUMULATING' | 'DISTRIBUTING';
+  streakDays: number;
+  calendarSpanDays: number;
+  streakStartDate: string;
+  latestDate: string;
+  todayBuyShares: number;
+  todaySellShares: number;
+  todayNetShares: number;
+  todayNetAmount: number;
+  todaySharePct: number;
+  streakNetShares: number;
+  streakNetAmount: number;
+  avgExecutionPrice: number;
+  dailyHistory: Array<{
+    date: string;
+    buyAmt: number;
+    sellAmt: number;
+    netAmt: number;
+    netShares: number;
+  }>;
+}
+
+export interface OrderBookAnalysis {
+  symbol: string;
+  marketStatus: 'OPEN' | 'CLOSED';
+  isLiveDepth: boolean;
+  ltp: number;
+  prevClose: number;
+  totalBuyQty: number;
+  totalSellQty: number;
+  imbalancePct: number;
+  bestBid: number;
+  bestAsk: number;
+  spread: number;
+  spreadPct: number;
+  topBidWall: { price: number; quantity: number; orders: number } | null;
+  topAskWall: { price: number; quantity: number; orders: number } | null;
+  buys: Array<{ price: number; quantity: number; orders: number }>;
+  sells: Array<{ price: number; quantity: number; orders: number }>;
+  pressureLabel:
+    | 'STRONG_BID_SUPPORT'
+    | 'MODERATE_BID_LEAN'
+    | 'BALANCED_BOOK'
+    | 'MODERATE_ASK_PRESSURE'
+    | 'HEAVY_ASK_WALL'
+    | 'POST_CLOSE_CLEARED';
+  explanation: string;
+}
+
+export interface FloorsheetMicrostructure {
+  totalTrades: number;
+  totalShares: number;
+  totalTurnover: number;
+  vwap: number;
+  avgTicketAmount: number;
+  top5BuyersConcentrationPct: number;
+  top5SellersConcentrationPct: number;
+  concentrationSpreadPct: number;
+  blockTradesCount: number;
+  blockTurnoverPct: number;
+  retailTradesCount: number;
+  retailTurnoverPct: number;
+  crossTradesCount: number;
+  crossTurnoverPct: number;
+  firstHalfTurnover: number;
+  secondHalfTurnover: number;
+  firstHalfVwap: number;
+  secondHalfVwap: number;
+  absorptionRegime:
+    | 'INSTITUTIONAL_ABSORPTION'
+    | 'SYNDICATE_DISTRIBUTION'
+    | 'BALANCED_AUCTION'
+    | 'INTRADAY_MASKED';
+}
+
+export interface DailyFlowPoint {
+  date: string;
+  totalTurnover: number;
+  totalVolume: number;
+  netInstitutionalAmount: number;
+  topBuyerBrokerNo: number | null;
+  topBuyerNetAmount: number;
+  topSellerBrokerNo: number | null;
+  topSellerNetAmount: number;
+  vwap: number;
+  stance: 'ACCUMULATION' | 'DISTRIBUTION' | 'BALANCED';
+}
+
+export interface FloorsheetAnalysisPayload {
+  asOfDate: string;
+  analyzedDates: string[];
+  lookbackSessionsCount: number;
+  scope: {
+    mode: 'MARKET' | 'SYMBOL' | 'BROKER' | 'SYMBOL_AND_BROKER';
+    symbol: string | null;
+    brokerNo: number | null;
+    brokerName: string | null;
+    focusOrderBookSymbol: string;
+  };
+  brokersMaskedIntraday: boolean;
+  verdictBadge:
+    | 'STRONG_ACCUMULATION'
+    | 'STEADY_ACCUMULATION'
+    | 'NEUTRAL_ROTATION'
+    | 'STEADY_DISTRIBUTION'
+    | 'HEAVY_DISTRIBUTION'
+    | 'INTRADAY_MASKED';
+  headline: string;
+  narrativeBullets: string[];
+  microstructure: FloorsheetMicrostructure;
+  topAccumulators: BrokerStreakItem[];
+  topDistributors: BrokerStreakItem[];
+  dailyTimeline: DailyFlowPoint[];
+  orderBookAnalysis: OrderBookAnalysis;
+  topActiveSymbolsInSession: Array<{
+    symbol: string;
+    turnover: number;
+    volume: number;
+    trades: number;
+  }>;
+}
+
 export interface SyncStatus {
   initialized: boolean;
   isSyncing: boolean;
@@ -187,6 +314,7 @@ class CentralMarketDataService {
 
   private availableSnapshots: SnapshotMetadata[] = [];
   private history30dMap: Record<string, Array<{ date: string; price: number }>> = {};
+  private regimeHistoryMap: Record<string, Array<{ date: string; price: number; volume: number }>> = {};
   private macroRegulatory: MacroRegulatoryPayload | null = null;
   private subIndices: SubIndexItem[] = [];
   private floorsheetPayload: FloorsheetPayload = {
@@ -236,8 +364,12 @@ class CentralMarketDataService {
   private streamUnsubscribe: (() => void) | null = null;
 
   constructor() {
-    void this.bootstrapAll();
-    this.initLiveStream();
+    if (typeof window !== 'undefined') {
+      void this.bootstrapAll();
+      this.initLiveStream();
+    } else {
+      this.isBootstrapping = false;
+    }
   }
 
   public async bootstrapAll(): Promise<void> {
@@ -246,11 +378,12 @@ class CentralMarketDataService {
     this.notify();
 
     try {
-      const [currentRes, snapsRes, histRes, fsRes, macroRes, statusRes, subIdxRes] = await Promise.all([
+      const [currentRes, snapsRes, histRes, regimeHistRes, fsRes, macroRes, statusRes, subIdxRes] = await Promise.all([
         fetch('/api/market/snapshot/current'),
         fetch('/api/market/snapshots'),
         fetch('/api/market/histories/30d'),
-        fetch('/api/market/floorsheet?limit=2500'),
+        fetch('/api/market/histories/regime'),
+        fetch('/api/market/floorsheet?all=true'),
         fetch('/api/market/macro-regulatory'),
         fetch('/api/market/status'),
         fetch('/api/market/subindices')
@@ -259,7 +392,10 @@ class CentralMarketDataService {
       if (currentRes.ok) {
         const snap = (await currentRes.json()) as MarketSnapshotPayload;
         if (snap && Array.isArray(snap.stocks)) {
-          this.activeSnapshot = snap;
+          this.activeSnapshot = {
+            ...snap,
+            stocks: snap.stocks.map((s) => normalizeAndClassifyStock(s))
+          };
           if (Array.isArray(snap.subIndices) && snap.subIndices.length > 0) {
             this.subIndices = snap.subIndices;
           }
@@ -279,6 +415,13 @@ class CentralMarketDataService {
         const data = await histRes.json();
         if (data?.histories) {
           this.history30dMap = data.histories;
+        }
+      }
+
+      if (regimeHistRes.ok) {
+        const data = await regimeHistRes.json();
+        if (data?.histories) {
+          this.regimeHistoryMap = data.histories;
         }
       }
 
@@ -318,51 +461,60 @@ class CentralMarketDataService {
     for (const q of incoming) {
       const prev = bySymbol.get(q.symbol);
       if (prev) {
-        bySymbol.set(q.symbol, {
-          ...prev,
-          ltp: q.ltp,
-          change: q.change,
-          changePercent: q.changePercent,
-          high: q.high,
-          low: q.low,
-          open: q.open,
-          previousClose: q.previousClose,
-          volume: q.volume,
-          turnover: q.turnover,
-          marketCapCrores: q.marketCapCrores,
-          peRatio: q.peRatio,
-          eps: q.eps,
-          bookValue: q.bookValue,
-          dividendYield: q.dividendYield,
-          high52w: q.high52w,
-          low52w: q.low52w
-        });
+        bySymbol.set(
+          q.symbol,
+          normalizeAndClassifyStock({
+            ...prev,
+            sector: q.sector || prev.sector,
+            assetClass: q.assetClass || prev.assetClass,
+            ltp: q.ltp,
+            change: q.change,
+            changePercent: q.changePercent,
+            high: q.high,
+            low: q.low,
+            open: q.open,
+            previousClose: q.previousClose,
+            volume: q.volume,
+            turnover: q.turnover,
+            marketCapCrores: q.marketCapCrores,
+            peRatio: q.peRatio,
+            eps: q.eps,
+            bookValue: q.bookValue,
+            dividendYield: q.dividendYield,
+            high52w: q.high52w,
+            low52w: q.low52w
+          })
+        );
       } else {
-        bySymbol.set(q.symbol, {
-          symbol: q.symbol,
-          name: q.name,
-          sector: q.sector,
-          ltp: q.ltp,
-          change: q.change,
-          changePercent: q.changePercent,
-          high: q.high,
-          low: q.low,
-          open: q.open,
-          previousClose: q.previousClose,
-          volume: q.volume,
-          turnover: q.turnover,
-          marketCapCrores: q.marketCapCrores,
-          peRatio: q.peRatio,
-          eps: q.eps,
-          bookValue: q.bookValue,
-          dividendYield: q.dividendYield,
-          high52w: q.high52w,
-          low52w: q.low52w,
-          historicalPrices: [{ date: 'Live', price: q.ltp }],
-          quarterlyFinancials: [],
-          description: `${q.name} (${q.symbol}) — Listed on Nepal Stock Exchange (${q.sector} Sector).`,
-          keyInsights: [`Live NEPSE quote: NPR ${q.ltp.toFixed(2)}`]
-        });
+        bySymbol.set(
+          q.symbol,
+          normalizeAndClassifyStock({
+            symbol: q.symbol,
+            name: q.name,
+            sector: q.sector,
+            assetClass: q.assetClass,
+            ltp: q.ltp,
+            change: q.change,
+            changePercent: q.changePercent,
+            high: q.high,
+            low: q.low,
+            open: q.open,
+            previousClose: q.previousClose,
+            volume: q.volume,
+            turnover: q.turnover,
+            marketCapCrores: q.marketCapCrores,
+            peRatio: q.peRatio,
+            eps: q.eps,
+            bookValue: q.bookValue,
+            dividendYield: q.dividendYield,
+            high52w: q.high52w,
+            low52w: q.low52w,
+            historicalPrices: [{ date: 'Live', price: q.ltp }],
+            quarterlyFinancials: [],
+            description: `${q.name} (${q.symbol}) — Listed on Nepal Stock Exchange (${q.sector} Sector).`,
+            keyInsights: [`Live NEPSE quote: NPR ${q.ltp.toFixed(2)}`]
+          })
+        );
       }
     }
     return Array.from(bySymbol.values()).sort((a, b) => b.turnover - a.turnover);
@@ -436,7 +588,7 @@ class CentralMarketDataService {
         const preserved = this.floorsheetPayload.trades.filter((t) => !incomingIds.has(t.tradeId));
         const merged = [...incomingTrades, ...preserved]
           .sort((a, b) => b.tradeId - a.tradeId)
-          .slice(0, 3000);
+          .slice(0, 250000);
 
         this.floorsheetPayload = {
           ...this.floorsheetPayload,
@@ -474,7 +626,10 @@ class CentralMarketDataService {
       const res = await fetch(`/api/market/snapshot?date=${encodeURIComponent(dateOrId)}`);
       if (res.ok) {
         const payload = (await res.json()) as MarketSnapshotPayload;
-        this.activeSnapshot = payload;
+        this.activeSnapshot = {
+          ...payload,
+          stocks: Array.isArray(payload.stocks) ? payload.stocks.map((s) => normalizeAndClassifyStock(s)) : []
+        };
         this.notify();
         return true;
       }
@@ -489,25 +644,60 @@ class CentralMarketDataService {
     symbol?: string;
     broker?: number;
     limit?: number;
+    all?: boolean;
     live?: boolean;
   }): Promise<FloorsheetPayload> {
     const qs = new URLSearchParams();
     if (params?.date) qs.set('date', params.date);
     if (params?.symbol) qs.set('symbol', params.symbol);
     if (params?.broker) qs.set('broker', String(params.broker));
-    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.all || params?.limit === undefined || params?.limit === 0) {
+      qs.set('all', 'true');
+    } else if (params?.limit) {
+      qs.set('limit', String(params.limit));
+    }
     if (params?.live) qs.set('live', 'true');
 
     const res = await fetch(`/api/market/floorsheet?${qs.toString()}`);
     if (res.ok) {
       const data = (await res.json()) as FloorsheetPayload;
-      if (!params?.date && !params?.symbol && !params?.broker) {
+      if (!params?.symbol && !params?.broker) {
         this.floorsheetPayload = data;
+        this.notify();
+      } else if (data.brokers && Object.keys(data.brokers).length > Object.keys(this.floorsheetPayload.brokers || {}).length) {
+        this.floorsheetPayload = {
+          ...this.floorsheetPayload,
+          brokers: data.brokers
+        };
         this.notify();
       }
       return data;
     }
     return this.floorsheetPayload;
+  }
+
+  public async fetchFloorsheetAnalysis(params?: {
+    date?: string;
+    symbol?: string;
+    broker?: string | number;
+    focusSymbol?: string;
+    days?: number;
+  }): Promise<FloorsheetAnalysisPayload | null> {
+    try {
+      const qs = new URLSearchParams();
+      if (params?.date) qs.set('date', params.date);
+      if (params?.symbol?.trim()) qs.set('symbol', params.symbol.trim().toUpperCase());
+      if (params?.broker && params.broker !== 'ALL') qs.set('broker', String(params.broker));
+      if (params?.focusSymbol?.trim()) qs.set('focusSymbol', params.focusSymbol.trim().toUpperCase());
+      if (params?.days) qs.set('days', String(params.days));
+      const res = await fetch(`/api/market/floorsheet/analysis?${qs.toString()}`);
+      if (res.ok) {
+        return (await res.json()) as FloorsheetAnalysisPayload;
+      }
+    } catch (e) {
+      console.warn('[MarketDataService] Floorsheet analysis fetch failed:', e);
+    }
+    return null;
   }
 
   public async fetchOrderBook(symbol: string): Promise<OrderBookPayload | null> {
@@ -576,6 +766,10 @@ class CentralMarketDataService {
     return this.history30dMap;
   }
 
+  public getRegimeHistoryMap(): Record<string, Array<{ date: string; price: number; volume: number }>> {
+    return this.regimeHistoryMap;
+  }
+
   public getMacroRegulatory(): MacroRegulatoryPayload | null {
     return this.macroRegulatory;
   }
@@ -606,6 +800,38 @@ class CentralMarketDataService {
 
   public getIndexHistorySnapshot() {
     return this.indexHistory;
+  }
+
+  private dailyBenchmarkCache: {
+    asOfDate: string;
+    currentIndex: number;
+    high52w: number;
+    low52w: number;
+    series: Array<{ date: string; close: number; high: number; low: number; changePercent: number }>;
+  } = {
+    asOfDate: '',
+    currentIndex: 0,
+    high52w: 0,
+    low52w: 0,
+    series: []
+  };
+
+  public async loadNepseDailyBenchmark(days = 400) {
+    if (this.dailyBenchmarkCache.series.length > 0) return this.dailyBenchmarkCache;
+    try {
+      const res = await fetch(`/api/market/benchmark/nepse?days=${encodeURIComponent(String(days))}`);
+      if (res.ok) {
+        this.dailyBenchmarkCache = await res.json();
+        this.notify();
+      }
+    } catch (e) {
+      console.warn('[MarketDataService] Daily NEPSE benchmark fetch failed:', e);
+    }
+    return this.dailyBenchmarkCache;
+  }
+
+  public getNepseDailyBenchmarkSnapshot() {
+    return this.dailyBenchmarkCache;
   }
 
   public subscribe(listener: Listener): () => void {
@@ -662,6 +888,7 @@ export function useMarketSnapshot() {
     isCurrentSession: snapshot.category === 'CURRENT_SESSION',
     snapshotsCatalog: marketDataService.getAvailableSnapshots(),
     history30dMap: marketDataService.getHistory30dMap(),
+    regimeHistoryMap: marketDataService.getRegimeHistoryMap(),
     macroRegulatory: marketDataService.getMacroRegulatory(),
     floorsheet: marketDataService.getFloorsheetPayload(),
     subIndices: marketDataService.getSubIndices(),
@@ -858,6 +1085,26 @@ export function useNepseIndexHistory() {
 
   return {
     ...marketDataService.getIndexHistorySnapshot(),
+    isLoading
+  };
+}
+
+export function useNepseDailyBenchmark(days = 400) {
+  const [, setTick] = useState(0);
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    const unsub = marketDataService.subscribe(() => setTick((t) => t + 1));
+    const current = marketDataService.getNepseDailyBenchmarkSnapshot();
+    if (current.series.length === 0) {
+      setIsLoading(true);
+      marketDataService.loadNepseDailyBenchmark(days).finally(() => setIsLoading(false));
+    }
+    return unsub;
+  }, [days]);
+
+  return {
+    ...marketDataService.getNepseDailyBenchmarkSnapshot(),
     isLoading
   };
 }
