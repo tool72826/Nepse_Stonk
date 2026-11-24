@@ -21,20 +21,29 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AgmVideoSummary,
+  CommunityUploadVideo,
+  CommunityUploadVetResponse,
   CompanyDossier,
   CorporatePersonProfile,
   CorporatePublication,
   EditorialNewsArticle,
+  PodcastAudioBrief,
   StrategyBlueprint,
   VettedVideoBriefing,
   WalkForwardResultPayload,
   BacktestResultPayload
 } from '../types/researchAndStrategy';
+import type {
+  IntelligencePortfolioInput,
+  RiskMandatePolicy,
+  RiskMonteCarloSnapshot
+} from '../types/intelligenceCore';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -388,6 +397,7 @@ export async function syncNewsToFirestoreCache(articles: EditorialNewsArticle[])
 export async function readVettedMediaFromFirestoreCache(): Promise<{
   agmBriefings: AgmVideoSummary[];
   vettedVideos: VettedVideoBriefing[];
+  podcasts: PodcastAudioBrief[];
   publications: CorporatePublication[];
 }> {
   const pathStr = 'vettedMedia';
@@ -395,11 +405,12 @@ export async function readVettedMediaFromFirestoreCache(): Promise<{
     const q = query(
       collection(db, pathStr),
       where('visibility', '==', 'public'),
-      limit(30)
+      limit(36)
     );
     const snap = await getDocs(q);
     const agmBriefings: AgmVideoSummary[] = [];
     const vettedVideos: VettedVideoBriefing[] = [];
+    const podcasts: PodcastAudioBrief[] = [];
     const publications: CorporatePublication[] = [];
 
     for (const d of snap.docs) {
@@ -444,6 +455,25 @@ export async function readVettedMediaFromFirestoreCache(): Promise<{
           claimChecks: Array.isArray(payload.claimChecks) ? payload.claimChecks : [],
           corroboratingNotices: Array.isArray(payload.corroboratingNotices) ? payload.corroboratingNotices : []
         });
+      } else if (data.mediaType === 'PODCAST') {
+        podcasts.push({
+          id: data.mediaId || d.id,
+          title: data.title,
+          showName: String(payload.showName || data.channelOrIssuer),
+          hostOrOutlet: data.channelOrIssuer,
+          publishedAt: data.publishedAt,
+          durationLabel: String(payload.durationLabel || 'Audio Brief'),
+          videoId: data.videoId ? String(data.videoId) : null,
+          isEmbedVerified: Boolean(payload.isEmbedVerified && data.videoId),
+          embedCheckNote: String(payload.embedCheckNote || ''),
+          symbols: Array.isArray(data.symbols) ? data.symbols : [],
+          verdict: data.verdict,
+          trustScore: Number(data.trustScore || 0),
+          vettingRationale: String(payload.vettingRationale || ''),
+          summaryText: String(payload.summaryText || ''),
+          keyTopics: Array.isArray(data.summaryBullets) ? data.summaryBullets : [],
+          audioScript: String(payload.audioScript || payload.summaryText || data.title)
+        });
       } else if (data.mediaType === 'PUBLICATION') {
         publications.push({
           id: data.mediaId || d.id,
@@ -459,16 +489,17 @@ export async function readVettedMediaFromFirestoreCache(): Promise<{
         });
       }
     }
-    return { agmBriefings, vettedVideos, publications };
+    return { agmBriefings, vettedVideos, podcasts, publications };
   } catch (error) {
     console.debug('[FirestoreCache] Vetted media read skipped:', error);
-    return { agmBriefings: [], vettedVideos: [], publications: [] };
+    return { agmBriefings: [], vettedVideos: [], podcasts: [], publications: [] };
   }
 }
 
 export async function syncVettedMediaToFirestoreCache(params: {
   agmBriefings?: AgmVideoSummary[];
   vettedVideos?: VettedVideoBriefing[];
+  podcasts?: PodcastAudioBrief[];
   publications?: CorporatePublication[];
 }): Promise<void> {
   const user = auth.currentUser;
@@ -476,7 +507,7 @@ export async function syncVettedMediaToFirestoreCache(params: {
 
   type SyncRecord = {
     mediaId: string;
-    mediaType: 'AGM_VIDEO' | 'VETTED_YOUTUBE' | 'PUBLICATION';
+    mediaType: 'AGM_VIDEO' | 'VETTED_YOUTUBE' | 'PODCAST' | 'PUBLICATION';
     title: string;
     channelOrIssuer: string;
     publishedAt: string;
@@ -566,7 +597,31 @@ export async function syncVettedMediaToFirestoreCache(params: {
     });
   }
 
-  for (const rec of queue.slice(0, 10)) {
+  for (const pod of (params.podcasts || []).slice(0, 4)) {
+    queue.push({
+      mediaId: sanitizeDocId(pod.id, `pod_${Date.now()}`),
+      mediaType: 'PODCAST',
+      title: String(pod.title).slice(0, 240),
+      channelOrIssuer: String(pod.hostOrOutlet || pod.showName || 'NEPSE Audio').slice(0, 100),
+      publishedAt: String(pod.publishedAt || 'Recent').slice(0, 48),
+      videoId: pod.videoId ? String(pod.videoId).slice(0, 16) : '',
+      trustScore: Math.max(0, Math.min(100, Math.round(pod.trustScore || 0))),
+      verdict: pod.verdict,
+      symbols: (pod.symbols || []).map((s) => String(s).slice(0, 20)).slice(0, 20),
+      summaryBullets: (pod.keyTopics || []).map((s) => String(s).slice(0, 600)).slice(0, 16),
+      payload: {
+        showName: pod.showName,
+        durationLabel: pod.durationLabel,
+        isEmbedVerified: pod.isEmbedVerified,
+        embedCheckNote: pod.embedCheckNote,
+        vettingRationale: String(pod.vettingRationale || '').slice(0, 1000),
+        summaryText: String(pod.summaryText || '').slice(0, 2000),
+        audioScript: String(pod.audioScript || '').slice(0, 2500)
+      }
+    });
+  }
+
+  for (const rec of queue.slice(0, 14)) {
     const docPath = `vettedMedia/${rec.mediaId}`;
     const ref = doc(db, 'vettedMedia', rec.mediaId);
     try {
@@ -751,3 +806,551 @@ export async function saveBacktestRunToCloud(params: {
     handleFirestoreError(error, OperationType.WRITE, pathStr);
   }
 }
+
+// --- Non-Anonymous Verified Community YouTube Uploads & Audit Ledger ---
+
+function maskEmailForPublicAttribution(email: string | null | undefined, uid: string): string {
+  const clean = String(email || '').trim();
+  const atIdx = clean.indexOf('@');
+  if (atIdx > 0) {
+    const local = clean.slice(0, atIdx);
+    const domain = clean.slice(atIdx + 1);
+    const prefix = local.slice(0, Math.min(2, local.length));
+    return `${prefix}***@${domain}`.slice(0, 120);
+  }
+  return `uid_${uid.slice(0, 6)}***`;
+}
+
+export async function readCommunityVideosFromCloud(): Promise<CommunityUploadVideo[]> {
+  const pathStr = 'communityVideos';
+  try {
+    const q = query(
+      collection(db, pathStr),
+      where('visibility', '==', 'public'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    const rows: CommunityUploadVideo[] = snap.docs.map((d) => {
+      const data = d.data();
+      const createdAtVal = data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : (data.disclaimerAcceptedAt || new Date().toISOString());
+      return {
+        uploadId: data.uploadId || d.id,
+        videoId: String(data.videoId || ''),
+        title: String(data.title || 'Community NEPSE Video'),
+        channelName: String(data.channelName || 'YouTube Channel'),
+        durationLabel: String(data.durationLabel || 'Verified YouTube Embed'),
+        symbols: Array.isArray(data.symbols) ? data.symbols : [],
+        isFinanceNepseVerified: Boolean(data.isFinanceNepseVerified),
+        relevanceScore: Number(data.relevanceScore || 60),
+        relevanceCategory: String(data.relevanceCategory || 'NEPSE & Finance'),
+        trustScore: Number(data.trustScore || 0),
+        verdict: data.verdict || 'PARTIALLY_CORROBORATED',
+        vettingRationale: String(data.vettingRationale || ''),
+        summaryBullets: Array.isArray(data.summaryBullets) ? data.summaryBullets : [],
+        claimChecks: Array.isArray(data.claimChecks) ? data.claimChecks : [],
+        uploaderUid: String(data.uploaderUid || ''),
+        uploaderName: String(data.uploaderName || 'Verified User'),
+        uploaderMaskedHandle: String(data.uploaderMaskedHandle || 'verified-account'),
+        disclaimerVersion: String(data.disclaimerVersion || 'v1_nepse_non_advisory'),
+        disclaimerAcceptedAt: String(data.disclaimerAcceptedAt || createdAtVal),
+        auditRecordId: String(data.auditRecordId || d.id),
+        flagCount: Number(data.flagCount || 0),
+        status: data.status === 'FLAGGED_REVIEW' ? 'FLAGGED_REVIEW' : 'ACTIVE',
+        createdAtIso: createdAtVal
+      };
+    });
+    return rows.sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+  } catch (error) {
+    console.debug('[CommunityVideos] Read skipped:', error);
+    return [];
+  }
+}
+
+export async function publishCommunityVideoToCloud(params: {
+  youtubeUrl: string;
+  vetResult: CommunityUploadVetResponse;
+}): Promise<CommunityUploadVideo> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !user.email) {
+    throw new Error('Verified Google Sign-In is required before publishing community videos.');
+  }
+
+  const vet = params.vetResult;
+  if (!vet.accepted || !vet.videoId || vet.relevanceScore < 60) {
+    throw new Error(vet.rejectionReason || 'Video did not pass NEPSE & finance compliance screening.');
+  }
+
+  const uploadId = sanitizeDocId(`cu_${vet.videoId}_${user.uid.slice(0, 6)}_${Date.now()}`);
+  const disclaimerAcceptedAt = new Date().toISOString();
+  const disclaimerVersion = 'v1_nepse_non_advisory';
+  const uploaderName = String(
+    user.displayName?.trim() || user.email.split('@')[0] || 'Verified Contributor'
+  ).slice(0, 120);
+  const uploaderMaskedHandle = maskEmailForPublicAttribution(user.email, user.uid);
+  const relevanceScore = Math.max(60, Math.min(100, Math.round(vet.relevanceScore)));
+  const trustScore = Math.max(0, Math.min(100, Math.round(vet.trustScore || 0)));
+
+  const cleanSymbols = (vet.symbols || [])
+    .map((s) => String(s || '').trim().toUpperCase().slice(0, 20))
+    .filter(Boolean)
+    .slice(0, 20);
+  const cleanBullets = (vet.summaryBullets || [])
+    .map((b) => String(b || '').trim().slice(0, 400))
+    .filter(Boolean)
+    .slice(0, 10);
+  const cleanClaims = (vet.claimChecks || []).slice(0, 8);
+
+  const publicDocPath = `communityVideos/${uploadId}`;
+  const publicRef = doc(db, 'communityVideos', uploadId);
+  const auditRef = doc(db, 'communityVideoAudit', uploadId);
+
+  const publicPayload = {
+    uploadId,
+    videoId: vet.videoId,
+    title: String(vet.title || 'Verified NEPSE Video').slice(0, 240),
+    channelName: String(vet.channelName || 'YouTube Channel').slice(0, 120),
+    durationLabel: String(vet.durationLabel || 'Verified YouTube Embed').slice(0, 64),
+    symbols: cleanSymbols,
+    isFinanceNepseVerified: true,
+    relevanceScore,
+    relevanceCategory: String(vet.relevanceCategory || 'NEPSE & Finance').slice(0, 80),
+    trustScore,
+    verdict: vet.verdict,
+    vettingRationale: String(vet.vettingRationale || 'Verified against NEPSE compliance check.').slice(0, 1000),
+    summaryBullets: cleanBullets,
+    claimChecks: cleanClaims,
+    uploaderUid: user.uid,
+    uploaderName,
+    uploaderMaskedHandle,
+    disclaimerVersion,
+    disclaimerAcceptedAt,
+    auditRecordId: uploadId,
+    visibility: 'public',
+    flagCount: 0,
+    status: 'ACTIVE',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+
+  const auditPayload = {
+    auditId: uploadId,
+    uploadId,
+    uploaderUid: user.uid,
+    uploaderEmail: user.email.slice(0, 200),
+    uploaderName,
+    videoId: vet.videoId,
+    youtubeUrl: params.youtubeUrl.trim().slice(0, 300),
+    disclaimerVersion,
+    disclaimerAcceptedAt,
+    relevanceScore,
+    createdAt: serverTimestamp()
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(publicRef, publicPayload);
+    batch.set(auditRef, auditPayload);
+    await batch.commit();
+
+    return {
+      uploadId,
+      videoId: vet.videoId,
+      title: publicPayload.title,
+      channelName: publicPayload.channelName,
+      durationLabel: publicPayload.durationLabel,
+      symbols: cleanSymbols,
+      isFinanceNepseVerified: true,
+      relevanceScore,
+      relevanceCategory: publicPayload.relevanceCategory,
+      trustScore,
+      verdict: vet.verdict,
+      vettingRationale: publicPayload.vettingRationale,
+      summaryBullets: cleanBullets,
+      claimChecks: cleanClaims,
+      uploaderUid: user.uid,
+      uploaderName,
+      uploaderMaskedHandle,
+      disclaimerVersion,
+      disclaimerAcceptedAt,
+      auditRecordId: uploadId,
+      flagCount: 0,
+      status: 'ACTIVE',
+      createdAtIso: disclaimerAcceptedAt
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, publicDocPath);
+  }
+}
+
+export async function deleteCommunityVideoFromCloud(uploadId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified sign-in required to remove an upload.');
+  }
+  const cleanId = sanitizeDocId(uploadId);
+  const docPath = `communityVideos/${cleanId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'communityVideos', cleanId));
+    batch.delete(doc(db, 'communityVideoAudit', cleanId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function reportCommunityVideoToCloud(params: {
+  uploadId: string;
+  reason: string;
+}): Promise<{ flagCount: number; status: 'ACTIVE' | 'FLAGGED_REVIEW' }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google Sign-In is required to submit a moderation report.');
+  }
+  const cleanUploadId = sanitizeDocId(params.uploadId);
+  const cleanReason = String(params.reason || '').trim().slice(0, 400);
+  if (cleanReason.length < 4) {
+    throw new Error('Please provide a clear moderation reason (at least 4 characters).');
+  }
+
+  const videoRef = doc(db, 'communityVideos', cleanUploadId);
+  const reportId = sanitizeDocId(`rep_${cleanUploadId.slice(0, 40)}_${user.uid.slice(0, 8)}_${Date.now()}`);
+  const reportRef = doc(db, 'communityVideoReports', reportId);
+
+  try {
+    const existingSnap = await getDoc(videoRef);
+    if (!existingSnap.exists()) {
+      throw new Error('Video upload record was not found.');
+    }
+    const curFlagCount = Number(existingSnap.data()?.flagCount || 0);
+    const nextFlagCount = curFlagCount + 1;
+    const nextStatus: 'ACTIVE' | 'FLAGGED_REVIEW' = nextFlagCount >= 3 ? 'FLAGGED_REVIEW' : 'ACTIVE';
+
+    const batch = writeBatch(db);
+    batch.set(reportRef, {
+      reportId,
+      uploadId: cleanUploadId,
+      reporterUid: user.uid,
+      reason: cleanReason,
+      createdAt: serverTimestamp()
+    });
+    batch.update(videoRef, {
+      flagCount: nextFlagCount,
+      status: nextStatus,
+      updatedAt: serverTimestamp()
+    });
+    await batch.commit();
+
+    return { flagCount: nextFlagCount, status: nextStatus };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `communityVideoReports/${reportId}`);
+  }
+}
+
+// --- Intelligence Core Custom Portfolios & Risk Mandates ---
+
+export async function saveIntelligencePortfolioToCloud(
+  portfolio: IntelligencePortfolioInput
+): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const uid = user.uid;
+  await ensureUserWorkspaceDoc(uid);
+
+  const portfolioId = sanitizeDocId(portfolio.id || 'primary_portfolio');
+  const docPath = `users/${uid}/portfolios/${portfolioId}`;
+  const ref = doc(db, 'users', uid, 'portfolios', portfolioId);
+
+  const safePositions = (portfolio.positions || [])
+    .filter((p) => p && typeof p.symbol === 'string' && p.shares > 0)
+    .slice(0, 60)
+    .map((p) => ({
+      symbol: String(p.symbol).trim().toUpperCase().slice(0, 20),
+      shares: Math.max(1, Math.round(Number(p.shares))),
+      avgCostNpr: Math.max(1, Math.round(Number(p.avgCostNpr || 100) * 100) / 100)
+    }));
+
+  const payload = {
+    ownerId: uid,
+    workspaceId: uid,
+    name: String(portfolio.name || 'NEPSE Core Portfolio').trim().slice(0, 80) || 'NEPSE Core Portfolio',
+    source: portfolio.source === 'DEMAT' || portfolio.source === 'WATCHLIST' ? portfolio.source : 'CUSTOM',
+    cashNpr: Math.max(0, Math.min(10_000_000_000, Math.round(Number(portfolio.cashNpr || 0) * 100) / 100)),
+    positions: safePositions,
+  };
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        name: payload.name,
+        source: payload.source,
+        cashNpr: payload.cashNpr,
+        positions: payload.positions,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return portfolioId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadIntelligencePortfoliosFromCloud(): Promise<IntelligencePortfolioInput[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
+
+  const pathStr = `users/${user.uid}/portfolios`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'portfolios'),
+      where('ownerId', '==', user.uid),
+      limit(15)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || 'Saved Portfolio'),
+        source: data.source === 'DEMAT' || data.source === 'WATCHLIST' ? data.source : 'CUSTOM',
+        cashNpr: Number(data.cashNpr || 0),
+        positions: Array.isArray(data.positions)
+          ? data.positions.map((p: any) => ({
+              symbol: String(p.symbol || '').toUpperCase(),
+              shares: Number(p.shares || 0),
+              avgCostNpr: Number(p.avgCostNpr || 0),
+            }))
+          : [],
+      } as IntelligencePortfolioInput;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, pathStr);
+  }
+}
+
+export async function deleteIntelligencePortfolioFromCloud(portfolioId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const cleanId = sanitizeDocId(portfolioId);
+  const docPath = `users/${user.uid}/portfolios/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'portfolios', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function saveRiskMandateToCloud(mandate: RiskMandatePolicy): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const uid = user.uid;
+  await ensureUserWorkspaceDoc(uid);
+
+  const docPath = `users/${uid}/riskMandates/primary`;
+  const ref = doc(db, 'users', uid, 'riskMandates', 'primary');
+
+  const payload = {
+    ownerId: uid,
+    workspaceId: uid,
+    maxSingleStockPct: Math.max(1, Math.min(100, Number(mandate.maxSingleStockPct || 25))),
+    maxSectorPct: Math.max(5, Math.min(100, Number(mandate.maxSectorPct || 45))),
+    minLiquidityAdtvMultiple: Math.max(0.5, Math.min(60, Number(mandate.minLiquidityAdtvMultiple || 5))),
+    maxPortfolioVaR95Pct: Math.max(0.5, Math.min(25, Number(mandate.maxPortfolioVaR95Pct || 3.5))),
+    circuitLockAlertThreshold: Math.max(1, Math.min(100, Number(mandate.circuitLockAlertThreshold || 20))),
+  };
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        maxSingleStockPct: payload.maxSingleStockPct,
+        maxSectorPct: payload.maxSectorPct,
+        minLiquidityAdtvMultiple: payload.minLiquidityAdtvMultiple,
+        maxPortfolioVaR95Pct: payload.maxPortfolioVaR95Pct,
+        circuitLockAlertThreshold: payload.circuitLockAlertThreshold,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadRiskMandateFromCloud(): Promise<RiskMandatePolicy | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const docPath = `users/${user.uid}/riskMandates/primary`;
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'riskMandates', 'primary'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      maxSingleStockPct: Number(d.maxSingleStockPct || 25),
+      maxSectorPct: Number(d.maxSectorPct || 45),
+      minLiquidityAdtvMultiple: Number(d.minLiquidityAdtvMultiple || 5),
+      maxPortfolioVaR95Pct: Number(d.maxPortfolioVaR95Pct || 3.5),
+      circuitLockAlertThreshold: Number(d.circuitLockAlertThreshold || 20),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+// --- Risk OS Monte Carlo Simulation Snapshots ---
+
+export async function saveRiskSimulationToCloud(
+  snapshot: Omit<RiskMonteCarloSnapshot, 'id' | 'savedAtIso'> & { id?: string }
+): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const uid = user.uid;
+  await ensureUserWorkspaceDoc(uid);
+
+  const simId = sanitizeDocId(snapshot.id || `sim_${Date.now()}`);
+  const docPath = `users/${uid}/riskSimulations/${simId}`;
+  const ref = doc(db, 'users', uid, 'riskSimulations', simId);
+
+  const validPresets = new Set([
+    'NRB_RATE_HIKE_150BPS',
+    'CD_RATIO_CRUNCH_90',
+    'HYDRO_MONSOON_DEFICIT',
+    'NEPSE_2021_UNWIND_REPLAY',
+    'BROKER_SYNDICATE_FREEZE',
+    'CUSTOM'
+  ]);
+  const safePreset = validPresets.has(snapshot.presetId) ? snapshot.presetId : 'CUSTOM';
+  const safePaths = (snapshot.percentilePaths || []).slice(0, 60).map((pt, idx) => ({
+    day: Math.max(1, Math.round(Number(pt.day || idx + 1))),
+    p5ReturnPct: Number(pt.p5ReturnPct || 0),
+    p25ReturnPct: Number(pt.p25ReturnPct || 0),
+    p50ReturnPct: Number(pt.p50ReturnPct || 0),
+    p75ReturnPct: Number(pt.p75ReturnPct || 0),
+    p95ReturnPct: Number(pt.p95ReturnPct || 0),
+  }));
+  if (safePaths.length === 0) {
+    throw new Error('Cannot save Monte Carlo snapshot without simulation paths.');
+  }
+
+  const payload = {
+    ownerId: uid,
+    workspaceId: uid,
+    label: String(snapshot.label || 'Risk OS Monte Carlo Run').trim().slice(0, 80) || 'Risk OS Monte Carlo Run',
+    portfolioName: String(snapshot.portfolioName || 'Active NEPSE Book').trim().slice(0, 80) || 'Active NEPSE Book',
+    projectionMode: snapshot.projectionMode === 'BASELINE' ? 'BASELINE' : 'STRESS',
+    presetId: safePreset,
+    lookbackDays: Math.max(20, Math.min(150, Math.round(Number(snapshot.lookbackDays || 130)))),
+    studentTDof: Math.max(3, Math.min(30, Math.round(Number(snapshot.studentTDof || 5)))),
+    horizonDays: Math.max(5, Math.min(60, Math.round(Number(snapshot.horizonDays || 20)))),
+    pathsCount: Math.max(500, Math.min(5000, Math.round(Number(snapshot.pathsCount || 1200)))),
+    marketShockPct: Math.max(-45, Math.min(30, Number(snapshot.marketShockPct || 0))),
+    rateShockBps: Math.max(-300, Math.min(500, Number(snapshot.rateShockBps || 0))),
+    liquidityFreezePct: Math.max(0, Math.min(85, Number(snapshot.liquidityFreezePct || 0))),
+    startingNavNpr: Math.max(0, Math.round(Number(snapshot.startingNavNpr || 0))),
+    medianNavNpr: Math.max(0, Math.round(Number(snapshot.medianNavNpr || 0))),
+    var95HorizonPct: Number(snapshot.var95HorizonPct || 0),
+    cvar99HorizonPct: Number(snapshot.cvar99HorizonPct || 0),
+    expectedReturnPct: Number(snapshot.expectedReturnPct || 0),
+    circuitLockFreqPct: Number(snapshot.circuitLockFreqPct || 0),
+    percentilePaths: safePaths,
+  };
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        label: payload.label,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return simId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadRiskSimulationsFromCloud(): Promise<RiskMonteCarloSnapshot[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
+
+  const pathStr = `users/${user.uid}/riskSimulations`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'riskSimulations'),
+      where('ownerId', '==', user.uid),
+      limit(25)
+    );
+    const snap = await getDocs(q);
+    const rows = snap.docs.map((d) => {
+      const data = d.data();
+      const updatedIso = data.updatedAt?.toDate
+        ? data.updatedAt.toDate().toISOString()
+        : data.createdAt?.toDate
+        ? data.createdAt.toDate().toISOString()
+        : new Date().toISOString();
+      return {
+        id: d.id,
+        label: String(data.label || 'Saved Simulation'),
+        portfolioName: String(data.portfolioName || 'Portfolio'),
+        projectionMode: data.projectionMode === 'BASELINE' ? 'BASELINE' : 'STRESS',
+        presetId: data.presetId || 'CUSTOM',
+        lookbackDays: Number(data.lookbackDays || 130),
+        studentTDof: Number(data.studentTDof || 5),
+        horizonDays: Number(data.horizonDays || 20),
+        pathsCount: Number(data.pathsCount || 1200),
+        marketShockPct: Number(data.marketShockPct || 0),
+        rateShockBps: Number(data.rateShockBps || 0),
+        liquidityFreezePct: Number(data.liquidityFreezePct || 0),
+        startingNavNpr: Number(data.startingNavNpr || 0),
+        medianNavNpr: Number(data.medianNavNpr || 0),
+        var95HorizonPct: Number(data.var95HorizonPct || 0),
+        cvar99HorizonPct: Number(data.cvar99HorizonPct || 0),
+        expectedReturnPct: Number(data.expectedReturnPct || 0),
+        circuitLockFreqPct: Number(data.circuitLockFreqPct || 0),
+        percentilePaths: Array.isArray(data.percentilePaths) ? data.percentilePaths : [],
+        savedAtIso: updatedIso,
+      } as RiskMonteCarloSnapshot;
+    });
+    return rows.sort((a, b) => b.savedAtIso.localeCompare(a.savedAtIso));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, pathStr);
+  }
+}
+
+export async function deleteRiskSimulationFromCloud(simulationId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const cleanId = sanitizeDocId(simulationId);
+  const docPath = `users/${user.uid}/riskSimulations/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'riskSimulations', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+

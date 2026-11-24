@@ -153,9 +153,9 @@ export const RegimeCorrelationHeatmap: React.FC<RegimeCorrelationHeatmapProps> =
       top: 34,
       right: 12,
       bottom: 12,
-      left: 74
+      left: 78
     };
-    const svgWidth = 480;
+    const svgWidth = 540;
     const innerWidth = svgWidth - margin.left - margin.right;
     const innerHeight = Math.max(96, rowKeys.length * cellHeight);
     const svgHeight = innerHeight + margin.top + margin.bottom;
@@ -314,7 +314,7 @@ export const RegimeCorrelationHeatmap: React.FC<RegimeCorrelationHeatmapProps> =
                 : 'text-stone-400 hover:text-white'
             }`}
           >
-            Peers × 5 Regimes
+            Peers × 6 Regimes
           </button>
           <button
             type="button"
@@ -464,7 +464,7 @@ export const RegimeCorrelationHeatmap: React.FC<RegimeCorrelationHeatmapProps> =
           How to Read Cross-Ticker Return Correlations
         </div>
         <p className="text-stone-400">
-          <strong className="text-stone-200">Peers × 5 Regimes</strong> reveals whether peer stocks gain or retreat while {targetSym} occupies Breakout, Markup, or Sideways phases. Switch to{' '}
+          <strong className="text-stone-200">Peers × 6 Regimes</strong> reveals whether peer stocks gain or retreat while {targetSym} occupies Accumulation, Breakout, Markup, or Sideways phases. Switch to{' '}
           <strong className="text-stone-200">Peer × Peer Returns</strong> to spot tickers that rally in lockstep (+0.65 to +1.00) versus independent diversifiers (near 0.00 or negative).
         </p>
       </div>

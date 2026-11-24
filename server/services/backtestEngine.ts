@@ -199,26 +199,33 @@ function computeCausalRegimeSeries(bars: BacktestCandleBar[]): {
   );
 
   for (let i = 10; i < n; i++) {
-    const c = bars[i].close;
+    const c = Number.isFinite(bars[i].close) && bars[i].close > 0 ? bars[i].close : 1;
     const c5 = bars[Math.max(0, i - 5)].close;
     const c20 = bars[Math.max(0, i - 20)].close;
-    const ret5 = c5 > 0 ? ((c - c5) / c5) * 100 : 0;
-    const ret20 = c20 > 0 ? ((c - c20) / c20) * 100 : 0;
-    const ma20 = Number.isFinite(sma20[i]) ? sma20[i] : c;
+    const ret5 = c5 > 0 && Number.isFinite(c5) ? ((c - c5) / c5) * 100 : 0;
+    const ret20 = c20 > 0 && Number.isFinite(c20) ? ((c - c20) / c20) * 100 : 0;
+    const ma20 = Number.isFinite(sma20[i]) && sma20[i] > 0 ? sma20[i] : c;
     const distMa = ma20 > 0 ? ((c - ma20) / ma20) * 100 : 0;
 
     // Causal 20-day realized annualized volatility
     let sqSum = 0;
     let cnt = 0;
     for (let j = Math.max(1, i - 19); j <= i; j++) {
-      const r = bars[j - 1].close > 0 ? (bars[j].close - bars[j - 1].close) / bars[j - 1].close : 0;
-      sqSum += r * r;
-      cnt++;
+      const prevClose = bars[j - 1].close;
+      const currClose = bars[j].close;
+      const r = prevClose > 0 && Number.isFinite(prevClose) && Number.isFinite(currClose)
+        ? (currClose - prevClose) / prevClose
+        : 0;
+      if (Number.isFinite(r)) {
+        sqSum += r * r;
+        cnt++;
+      }
     }
     const vol = cnt > 1 ? Math.sqrt(sqSum / cnt) * Math.sqrt(252) * 100 : 25;
 
     // Score states using structural return + trend + volatility alignment
-    const composite = ret20 * 0.45 + ret5 * 0.35 + distMa * 0.45;
+    const compositeRaw = ret20 * 0.45 + ret5 * 0.35 + distMa * 0.45;
+    const composite = Number.isFinite(compositeRaw) ? compositeRaw : 0;
     let state = 2;
     if (composite <= -10 || (ret5 <= -6 && vol > 40)) state = 0;
     else if (composite <= -3) state = 1;
@@ -226,9 +233,12 @@ function computeCausalRegimeSeries(bars: BacktestCandleBar[]): {
     else if (composite >= 3.5) state = 3;
     else state = 2;
 
-    const bullProb = Math.max(5, Math.min(95, Math.round(50 + composite * 2.8 - Math.max(0, vol - 40) * 0.4)));
+    const bullProb = Math.max(
+      5,
+      Math.min(95, Math.round(50 + composite * 2.8 - Math.max(0, vol - 40) * 0.4))
+    );
     codes[i] = state;
-    bullProbs[i] = bullProb;
+    bullProbs[i] = Number.isFinite(bullProb) ? bullProb : 50;
     labels[i] = names[state];
   }
 

@@ -28,6 +28,7 @@ import { fetchCompanyDossier, vetTickerMedia } from '../../services/researchClie
 import { InAppArticleModal } from '../news/InAppArticleReader';
 import {
   AgmVideoSummaryReader,
+  PodcastAudioReader,
   PublicationInAppReader,
   VettedYouTubeReader
 } from '../news/MediaIntelligenceReader';
@@ -87,6 +88,7 @@ export const CompanyDossierTab: React.FC<Props> = ({
               ...prev,
               agmBriefings: intel.agmBriefings,
               vettedVideos: intel.vettedVideos,
+              podcasts: intel.podcasts,
               publications: intel.publications,
               keyPeople: intel.keyPeople
             }
@@ -101,6 +103,7 @@ export const CompanyDossierTab: React.FC<Props> = ({
 
   const agmBriefings = dossier?.agmBriefings || [];
   const vettedVideos = dossier?.vettedVideos || [];
+  const podcasts = dossier?.podcasts || [];
   const publications = dossier?.publications || [];
   const keyPeople = dossier?.keyPeople || [];
 
@@ -199,7 +202,7 @@ export const CompanyDossierTab: React.FC<Props> = ({
             }`}
           >
             <Video className="w-3.5 h-3.5" />
-            <span>AGM &amp; Videos ({agmBriefings.length + vettedVideos.length})</span>
+            <span>AGM, Videos &amp; Audio ({agmBriefings.length + vettedVideos.length + podcasts.length})</span>
           </button>
           <button
             type="button"
@@ -363,9 +366,9 @@ export const CompanyDossierTab: React.FC<Props> = ({
             </button>
           </div>
 
-          {agmBriefings.length === 0 && vettedVideos.length === 0 ? (
+          {agmBriefings.length === 0 && vettedVideos.length === 0 && podcasts.length === 0 ? (
             <div className="p-6 rounded-xl border border-stone-800 bg-stone-900/40 text-center space-y-2 text-xs font-mono text-stone-400">
-              <p>No AGM videos or YouTube commentary vetted yet for {stock.symbol}.</p>
+              <p>No AGM videos, market broadcasts, or podcasts vetted yet for {stock.symbol}.</p>
             </div>
           ) : (
             <div className="space-y-4">
@@ -390,6 +393,20 @@ export const CompanyDossierTab: React.FC<Props> = ({
                 >
                   <VettedYouTubeReader
                     video={vid}
+                    stocks={allStocks}
+                    onInspectTicker={onInspectTicker}
+                    onOpenChart={onOpenChart}
+                  />
+                </div>
+              ))}
+
+              {podcasts.map((pod) => (
+                <div
+                  key={pod.id}
+                  className="p-4 rounded-xl bg-stone-900/50 border border-stone-800"
+                >
+                  <PodcastAudioReader
+                    podcast={pod}
                     stocks={allStocks}
                     onInspectTicker={onInspectTicker}
                     onOpenChart={onOpenChart}

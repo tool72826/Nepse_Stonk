@@ -12,7 +12,9 @@ import {
   Layers,
   History,
   Newspaper,
-  GitBranch
+  GitBranch,
+  Cpu,
+  ShieldAlert
 } from 'lucide-react';
 import { MarketSummary, NepseStock, getNepseScheduleNpt } from '../../data/nepseData';
 import { MacroRegulatoryPayload, SyncStatus } from '../../services/marketDataService';
@@ -25,6 +27,8 @@ export type AppNavSection =
   | 'analytics'
   | 'news'
   | 'strategy_lab'
+  | 'intelligence'
+  | 'risk_os'
   | 'history'
   | 'report';
 
@@ -125,6 +129,20 @@ export const TopMarketBar: React.FC<Props> = ({
       title: 'Blueprint Strategy Compiler, Backtest & Walk-Forward Engine'
     },
     {
+      id: 'intelligence',
+      label: 'Intelligence',
+      shortLabel: 'Core',
+      icon: Cpu,
+      title: 'NEPSE Market Intelligence Core: Continuous Learning, Factor Risk, Stress Lab & Contagion'
+    },
+    {
+      id: 'risk_os',
+      label: 'Risk OS',
+      shortLabel: 'Risk OS',
+      icon: ShieldAlert,
+      title: 'Multi-Factor Portfolio Risk Summary & NEPSE-Calibrated Monte Carlo Stress Testing'
+    },
+    {
       id: 'history',
       label: 'History',
       icon: History,
@@ -199,7 +217,7 @@ export const TopMarketBar: React.FC<Props> = ({
       </div>
 
       {/* Center Zone: Global Stock Search */}
-      <div ref={searchRef} className="relative w-36 sm:w-48 xl:w-64 shrink-0">
+      <div ref={searchRef} className="relative w-32 sm:w-44 xl:w-48 2xl:w-60 shrink-0">
         <div className="relative flex items-center">
           <Search className="w-3.5 h-3.5 absolute left-2.5 text-stone-400 pointer-events-none" />
           <input
@@ -282,7 +300,7 @@ export const TopMarketBar: React.FC<Props> = ({
       {/* Right Zone: Primary Section Navigation */}
       <nav
         aria-label="Main Navigation"
-        className="flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0"
+        className="flex items-center justify-end gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -297,7 +315,7 @@ export const TopMarketBar: React.FC<Props> = ({
               }}
               title={item.title}
               aria-current={isActive ? 'page' : undefined}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+              className={`px-2 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
                 isActive
                   ? 'bg-sky-500/15 text-sky-300 border-sky-500/50 font-semibold'
                   : 'bg-transparent text-stone-400 hover:text-stone-100 hover:bg-stone-900 border-transparent'
@@ -306,8 +324,8 @@ export const TopMarketBar: React.FC<Props> = ({
               <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-sky-400' : 'text-stone-400'}`} />
               {item.shortLabel ? (
                 <>
-                  <span className="hidden xl:inline">{item.label}</span>
-                  <span className="xl:hidden">{item.shortLabel}</span>
+                  <span className="hidden 2xl:inline">{item.label}</span>
+                  <span className="2xl:hidden">{item.shortLabel}</span>
                 </>
               ) : (
                 <span className="hidden sm:inline">{item.label}</span>

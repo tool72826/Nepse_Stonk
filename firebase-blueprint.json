@@ -486,7 +486,7 @@
         },
         "mediaType": {
           "type": "string",
-          "enum": ["AGM_VIDEO", "VETTED_YOUTUBE", "PUBLICATION"],
+          "enum": ["AGM_VIDEO", "VETTED_YOUTUBE", "PODCAST", "PUBLICATION"],
           "description": "Media classification."
         },
         "title": {
@@ -572,6 +572,547 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CommunityUploadVideo": {
+      "title": "CommunityUploadVideo",
+      "description": "Publicly listed user-submitted YouTube video strictly vetted for NEPSE/finance relevance and bound atomically to an immutable non-anonymous uploader audit record.",
+      "type": "object",
+      "properties": {
+        "uploadId": {
+          "type": "string",
+          "description": "Deterministic upload ID matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Validated 11-character YouTube video ID.",
+          "minLength": 11,
+          "maxLength": 11
+        },
+        "title": {
+          "type": "string",
+          "description": "Verified YouTube video title.",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "channelName": {
+          "type": "string",
+          "description": "Verified YouTube channel name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "durationLabel": {
+          "type": "string",
+          "description": "Playback label.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "symbols": {
+          "type": "array",
+          "description": "Bounded array of tagged NEPSE ticker symbols (max 20)."
+        },
+        "isFinanceNepseVerified": {
+          "type": "boolean",
+          "description": "Must be true after passing NEPSE & finance compliance screening."
+        },
+        "relevanceScore": {
+          "type": "integer",
+          "description": "NEPSE/finance relevance score (60-100)."
+        },
+        "relevanceCategory": {
+          "type": "string",
+          "description": "Verified relevance classification.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "trustScore": {
+          "type": "integer",
+          "description": "Automated vetting trust score (0-100)."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["VERIFIED", "PARTIALLY_CORROBORATED", "NEEDS_CAUTION", "UNVERIFIED_RUMOR"],
+          "description": "Cross-check verdict."
+        },
+        "vettingRationale": {
+          "type": "string",
+          "description": "Explanation of relevance and NEPSE notice cross-check.",
+          "minLength": 2,
+          "maxLength": 1000
+        },
+        "summaryBullets": {
+          "type": "array",
+          "description": "Bounded bullet takeaways (max 10)."
+        },
+        "claimChecks": {
+          "type": "array",
+          "description": "Bounded factual claim checks (max 8)."
+        },
+        "uploaderUid": {
+          "type": "string",
+          "description": "Verified Google/Firebase Auth UID of the uploader (non-anonymous accountability).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploaderName": {
+          "type": "string",
+          "description": "Verified display name of the uploader.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "uploaderMaskedHandle": {
+          "type": "string",
+          "description": "Masked non-PII attribution handle derived from verified account.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "disclaimerVersion": {
+          "type": "string",
+          "description": "Version tag of accepted compliance & non-advisory disclaimer.",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "disclaimerAcceptedAt": {
+          "type": "string",
+          "description": "ISO timestamp when uploader accepted the disclaimer.",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "auditRecordId": {
+          "type": "string",
+          "description": "Matching audit ledger document ID in /communityVideoAudit.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public visibility for the Community Uploads section."
+        },
+        "flagCount": {
+          "type": "integer",
+          "description": "Community moderation report counter."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "FLAGGED_REVIEW"],
+          "description": "Moderation status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of publication."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "uploadId",
+        "videoId",
+        "title",
+        "channelName",
+        "durationLabel",
+        "symbols",
+        "isFinanceNepseVerified",
+        "relevanceScore",
+        "relevanceCategory",
+        "trustScore",
+        "verdict",
+        "vettingRationale",
+        "summaryBullets",
+        "claimChecks",
+        "uploaderUid",
+        "uploaderName",
+        "uploaderMaskedHandle",
+        "disclaimerVersion",
+        "disclaimerAcceptedAt",
+        "auditRecordId",
+        "visibility",
+        "flagCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityUploadAudit": {
+      "title": "CommunityUploadAudit",
+      "description": "Private, immutable non-anonymous compliance ledger recording verified uploader identity, email, YouTube URL, and legal disclaimer consent per upload.",
+      "type": "object",
+      "properties": {
+        "auditId": {
+          "type": "string",
+          "description": "Matching uploadId.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploadId": {
+          "type": "string",
+          "description": "Linked /communityVideos document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploaderUid": {
+          "type": "string",
+          "description": "Verified Firebase Auth UID matching request.auth.uid.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploaderEmail": {
+          "type": "string",
+          "description": "Verified token email for legal & regulatory accountability (never exposed publicly).",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "uploaderName": {
+          "type": "string",
+          "description": "Verified uploader display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "videoId": {
+          "type": "string",
+          "description": "11-character YouTube video ID.",
+          "minLength": 11,
+          "maxLength": 11
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "description": "Canonical submitted YouTube URL recorded in private audit trail.",
+          "minLength": 10,
+          "maxLength": 300
+        },
+        "disclaimerVersion": {
+          "type": "string",
+          "description": "Accepted legal disclaimer version.",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "disclaimerAcceptedAt": {
+          "type": "string",
+          "description": "ISO timestamp of disclaimer acceptance.",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "relevanceScore": {
+          "type": "integer",
+          "description": "Automated NEPSE/finance relevance score at publish time."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        }
+      },
+      "required": [
+        "auditId",
+        "uploadId",
+        "uploaderUid",
+        "uploaderEmail",
+        "uploaderName",
+        "videoId",
+        "youtubeUrl",
+        "disclaimerVersion",
+        "disclaimerAcceptedAt",
+        "relevanceScore",
+        "createdAt"
+      ]
+    },
+    "CommunityVideoReport": {
+      "title": "CommunityVideoReport",
+      "description": "Verified user report flagging a community-uploaded YouTube video for SEBON compliance, spam, or market manipulation review.",
+      "type": "object",
+      "properties": {
+        "reportId": {
+          "type": "string",
+          "description": "Unique report identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploadId": {
+          "type": "string",
+          "description": "Target /communityVideos document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterUid": {
+          "type": "string",
+          "description": "Verified Firebase Auth UID of the reporting user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Concise compliance/moderation reason.",
+          "minLength": 4,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the report."
+        }
+      },
+      "required": ["reportId", "uploadId", "reporterUid", "reason", "createdAt"]
+    },
+    "IntelligencePortfolio": {
+      "title": "IntelligencePortfolio",
+      "description": "User-authored multi-holding NEPSE portfolio synced to the Intelligence Core risk and simulation workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the portfolio owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Portfolio label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "source": {
+          "type": "string",
+          "enum": ["DEMAT", "WATCHLIST", "CUSTOM"],
+          "description": "Originating source mode."
+        },
+        "cashNpr": {
+          "type": "number",
+          "description": "Available NPR cash reserve."
+        },
+        "positions": {
+          "type": "array",
+          "description": "Bounded array of held equity positions (max 60)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["ownerId", "workspaceId", "name", "source", "cashNpr", "positions", "createdAt", "updatedAt"]
+    },
+    "RiskMandatePolicy": {
+      "title": "RiskMandatePolicy",
+      "description": "Pre-trade compliance limits and institutional risk thresholds configured by the workspace owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the mandate owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "maxSingleStockPct": {
+          "type": "number",
+          "description": "Maximum allowed single-issuer allocation percentage."
+        },
+        "maxSectorPct": {
+          "type": "number",
+          "description": "Maximum allowed sector allocation percentage."
+        },
+        "minLiquidityAdtvMultiple": {
+          "type": "number",
+          "description": "Maximum permitted days-to-liquidate threshold."
+        },
+        "maxPortfolioVaR95Pct": {
+          "type": "number",
+          "description": "Maximum permitted daily 95% Value-at-Risk percentage."
+        },
+        "circuitLockAlertThreshold": {
+          "type": "number",
+          "description": "Maximum permitted negative-circuit probability threshold."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "maxSingleStockPct",
+        "maxSectorPct",
+        "minLiquidityAdtvMultiple",
+        "maxPortfolioVaR95Pct",
+        "circuitLockAlertThreshold",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RiskMonteCarloSnapshot": {
+      "title": "RiskMonteCarloSnapshot",
+      "description": "Persisted NEPSE-calibrated Student-t Monte Carlo projection or macro stress-test snapshot belonging to a verified user workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the snapshot owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "description": "User-assigned label for the Monte Carlo run.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "portfolioName": {
+          "type": "string",
+          "description": "Analyzed portfolio book name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "projectionMode": {
+          "type": "string",
+          "enum": ["BASELINE", "STRESS"],
+          "description": "Empirical historical drift baseline vs macro shock stress test."
+        },
+        "presetId": {
+          "type": "string",
+          "enum": [
+            "NRB_RATE_HIKE_150BPS",
+            "CD_RATIO_CRUNCH_90",
+            "HYDRO_MONSOON_DEFICIT",
+            "NEPSE_2021_UNWIND_REPLAY",
+            "BROKER_SYNDICATE_FREEZE",
+            "CUSTOM"
+          ],
+          "description": "Stress scenario preset identifier."
+        },
+        "lookbackDays": {
+          "type": "integer",
+          "description": "Historical volatility lookback window in trading sessions (20-150)."
+        },
+        "studentTDof": {
+          "type": "integer",
+          "description": "Student-t degrees of freedom controlling fat-tail kurtosis (3-30)."
+        },
+        "horizonDays": {
+          "type": "integer",
+          "description": "Forward projection horizon in NEPSE trading sessions (5-60)."
+        },
+        "pathsCount": {
+          "type": "integer",
+          "description": "Number of Monte Carlo sample paths simulated (500-5000)."
+        },
+        "marketShockPct": {
+          "type": "number",
+          "description": "NEPSE benchmark shock percentage."
+        },
+        "rateShockBps": {
+          "type": "number",
+          "description": "NRB policy rate shock in basis points."
+        },
+        "liquidityFreezePct": {
+          "type": "number",
+          "description": "Market ADTV depth contraction percentage."
+        },
+        "startingNavNpr": {
+          "type": "number",
+          "description": "Starting portfolio NAV in NPR."
+        },
+        "medianNavNpr": {
+          "type": "number",
+          "description": "Projected median terminal NAV in NPR."
+        },
+        "var95HorizonPct": {
+          "type": "number",
+          "description": "Projected horizon 95% Value-at-Risk percentage."
+        },
+        "cvar99HorizonPct": {
+          "type": "number",
+          "description": "Projected horizon 99% Expected Shortfall percentage."
+        },
+        "expectedReturnPct": {
+          "type": "number",
+          "description": "Projected median terminal percentage return."
+        },
+        "circuitLockFreqPct": {
+          "type": "number",
+          "description": "Percentage of simulated paths hitting NEPSE -10% circuit floor."
+        },
+        "percentilePaths": {
+          "type": "array",
+          "description": "Bounded array of daily percentile trajectory points (max 60)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when snapshot was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when snapshot was updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "label",
+        "portfolioName",
+        "projectionMode",
+        "presetId",
+        "lookbackDays",
+        "studentTDof",
+        "horizonDays",
+        "pathsCount",
+        "marketShockPct",
+        "rateShockBps",
+        "liquidityFreezePct",
+        "startingNavNpr",
+        "medianNavNpr",
+        "var95HorizonPct",
+        "cvar99HorizonPct",
+        "expectedReturnPct",
+        "circuitLockFreqPct",
+        "percentilePaths",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -595,6 +1136,18 @@
       "schema": "BacktestRunSnapshot",
       "description": "Saved backtest and walk-forward optimization run results belonging to the verified workspace owner."
     },
+    "/users/{userId}/portfolios/{portfolioId}": {
+      "schema": "IntelligencePortfolio",
+      "description": "Synced NEPSE custom portfolios for Intelligence Core risk matrix and stress testing."
+    },
+    "/users/{userId}/riskMandates/{mandateId}": {
+      "schema": "RiskMandatePolicy",
+      "description": "Pre-trade compliance policy limits belonging to the verified workspace owner."
+    },
+    "/users/{userId}/riskSimulations/{simulationId}": {
+      "schema": "RiskMonteCarloSnapshot",
+      "description": "Saved Risk OS Student-t Monte Carlo projections and macro shock snapshots belonging to the verified workspace owner."
+    },
     "/tickerDossiers/{symbol}": {
       "schema": "CompanyDossierCache",
       "description": "Public non-PII cache of web-grounded company dossiers detailing future projects, AGM briefings, vetted videos, notices, and corporate governance profiles."
@@ -605,7 +1158,19 @@
     },
     "/vettedMedia/{mediaId}": {
       "schema": "VettedMediaCache",
-      "description": "Public non-PII cache of verified AGM video summaries, vetted YouTube commentary, and corporate newsletters/notices."
+      "description": "Public non-PII cache of verified AGM video summaries, vetted market videos, podcasts, and corporate newsletters/notices."
+    },
+    "/communityVideos/{uploadId}": {
+      "schema": "CommunityUploadVideo",
+      "description": "Public feed of non-anonymous user-linked YouTube videos verified for NEPSE/finance relevance and bound atomically to compliance audit logs."
+    },
+    "/communityVideoAudit/{uploadId}": {
+      "schema": "CommunityUploadAudit",
+      "description": "Private, immutable compliance audit trail mapping each community upload to verified user identity, email, and disclaimer consent."
+    },
+    "/communityVideoReports/{reportId}": {
+      "schema": "CommunityVideoReport",
+      "description": "Verified user moderation reports against community-uploaded YouTube videos."
     }
   }
 }

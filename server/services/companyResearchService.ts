@@ -4,16 +4,27 @@ import { GoogleGenAI } from '@google/genai';
 import { MarketSnapshotEngine } from './marketSnapshotEngine.ts';
 import { nepseRealDataService } from './nepseRealDataService.ts';
 import type {
+  AgmVideoSummary,
   CompanyDossier,
   CompanyFutureProject,
+  CorporatePublication,
   EditorialNewsArticle,
   MarketNewsFeedPayload,
   NewsCategory,
-  ProjectStage
+  PodcastAudioBrief,
+  ProjectStage,
+  TickerSentimentPoint,
+  TickerSentimentTrend,
+  TrendingTopicItem,
+  VettedVideoBriefing
 } from '../../src/types/researchAndStrategy.ts';
 import {
+  classifyChannelTier,
+  computeVettingOutcome,
   discoverMarketMediaFeed,
-  discoverTickerIntelligence
+  discoverTickerIntelligence,
+  normalizeNepseTickerMatches,
+  validateFinanceMediaRelevance
 } from './corporateIntelligenceEngine.ts';
 
 const CACHE_DIR = path.join(process.cwd(), 'server', 'cache');
@@ -21,7 +32,7 @@ const DOSSIER_CACHE_PATH = path.join(CACHE_DIR, 'company_dossiers_v1.json');
 const NEWS_CACHE_PATH = path.join(CACHE_DIR, 'market_news_v1.json');
 
 const DOSSIER_TTL_MS = 24 * 60 * 60 * 1000;
-const NEWS_TTL_MS = 2 * 60 * 60 * 1000;
+const NEWS_TTL_MS = 30 * 60 * 1000;
 
 interface DossierCacheStore {
   dossiers: Record<string, CompanyDossier>;
@@ -69,6 +80,22 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
 function writeJsonFile(filePath: string, payload: unknown): void {
   ensureCacheDir();
   fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -203,6 +230,29 @@ function sanitizeArticle(
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 120);
 
+  let trustScore = typeof raw?.trustScore === 'number' && Number.isFinite(raw.trustScore)
+    ? Math.max(12, Math.min(98, Math.round(raw.trustScore)))
+    : undefined;
+  let verdict = raw?.verdict;
+  if (trustScore === undefined || !verdict) {
+    const tier = classifyChannelTier(outletName);
+    const outcome = computeVettingOutcome({
+      channelTier: tier,
+      isEmbedVerified: false,
+      isGroundedMatch: true,
+      claimChecks: [
+        {
+          claim: summary,
+          status: tier === 'Official / Exchange' || tier === 'Established Financial Media' ? 'CORROBORATED' : 'UNVERIFIED',
+          matchedNoticeOrFiling: outletName || 'Open-Web Financial Desk'
+        }
+      ],
+      corroboratingNotices: tier === 'Official / Exchange' ? [outletName] : symbols.map((s) => `${s} Snapshot`)
+    });
+    trustScore = outcome.trustScore;
+    verdict = outcome.verdict;
+  }
+
   return {
     id: cleanId || fallbackId,
     title: scrubOutboundUrls(String(raw?.title || 'NEPSE Market Update')).slice(0, 220),
@@ -214,7 +264,9 @@ function sanitizeArticle(
     symbols,
     bodyParagraphs: bodyArr.slice(0, 12),
     takeaways,
-    sourceLabel: raw?.sourceLabel ? scrubOutboundUrls(String(raw.sourceLabel)) : undefined
+    sourceLabel: raw?.sourceLabel ? scrubOutboundUrls(String(raw.sourceLabel)) : undefined,
+    trustScore,
+    verdict
   };
 }
 
@@ -410,6 +462,7 @@ export async function getCompanyDossierServer(
       if (
         Array.isArray(cached.agmBriefings) &&
         Array.isArray(cached.publications) &&
+        Array.isArray(cached.podcasts) &&
         Array.isArray(cached.keyPeople) &&
         cached.keyPeople.length > 0
       ) {
@@ -420,6 +473,7 @@ export async function getCompanyDossierServer(
         ...cached,
         agmBriefings: intel.agmBriefings,
         vettedVideos: intel.vettedVideos,
+        podcasts: intel.podcasts,
         publications: intel.publications,
         keyPeople: intel.keyPeople
       };
@@ -458,6 +512,7 @@ export async function getCompanyDossierServer(
     ...buildFallbackDossier(symbol, stock, detail, macro),
     agmBriefings: intel.agmBriefings,
     vettedVideos: intel.vettedVideos,
+    podcasts: intel.podcasts,
     publications: intel.publications,
     keyPeople: intel.keyPeople
   };
@@ -629,6 +684,7 @@ STRICT COMPLIANCE RULES:
       companyNews: mergedNews,
       agmBriefings: intel.agmBriefings,
       vettedVideos: intel.vettedVideos,
+      podcasts: intel.podcasts,
       publications: intel.publications,
       keyPeople: intel.keyPeople
     };
@@ -642,6 +698,462 @@ STRICT COMPLIANCE RULES:
     writeJsonFile(DOSSIER_CACHE_PATH, store);
     return fallbackDossier;
   }
+}
+
+interface ThemeDefinition {
+  id: string;
+  label: string;
+  category: string;
+  keywords: string[];
+  filterQuery: string;
+  categories?: NewsCategory[];
+}
+
+const NEPSE_MARKET_THEMES: ThemeDefinition[] = [
+  {
+    id: 'nrb_policy',
+    label: 'NRB Policy & Liquidity',
+    category: 'Policy & Macro',
+    keywords: ['nrb', 'rastra bank', 'monetary', 'cd ratio', 'base rate', 'interest rate', 'liquidity', 'policy rate', 'working capital'],
+    filterQuery: 'NRB',
+    categories: ['MARKET_POLICY']
+  },
+  {
+    id: 'agm_dividends',
+    label: 'AGM & Bonus Dividends',
+    category: 'Corporate Actions',
+    keywords: ['agm', 'annual general', 'dividend', 'bonus share', 'cash dividend', 'book closure', 'distribution'],
+    filterQuery: 'Dividend',
+    categories: ['DIVIDEND_AGM']
+  },
+  {
+    id: 'ipo_pipeline',
+    label: 'IPO & Rights Pipeline',
+    category: 'Primary Market',
+    keywords: ['ipo', 'fpo', 'right share', 'primary issue', 'allotment', 'debenture', 'mutual fund'],
+    filterQuery: 'IPO',
+    categories: ['IPO_RIGHTS']
+  },
+  {
+    id: 'hydro_energy',
+    label: 'Hydropower & PPA Grid',
+    category: 'Sector Focus',
+    keywords: ['hydro', 'hydropower', 'mw', 'megawatt', 'ppa', 'nea', 'transmission', 'power', 'generation'],
+    filterQuery: 'Hydro',
+    categories: ['PROJECTS_CAPEX']
+  },
+  {
+    id: 'banking_credit',
+    label: 'Commercial Banking & NPL',
+    category: 'Banking & BFIs',
+    keywords: ['bank', 'banking', 'bfi', 'npl', 'car ', 'credit', 'deposit', 'microfinance', 'lending'],
+    filterQuery: 'Bank'
+  },
+  {
+    id: 'quarterly_earnings',
+    label: 'Q-Results & EPS',
+    category: 'Earnings',
+    keywords: ['earnings', 'net profit', 'eps', 'quarter', 'q1', 'q2', 'q3', 'q4', 'balance sheet', 'book value'],
+    filterQuery: 'Profit',
+    categories: ['CORPORATE_EARNINGS']
+  },
+  {
+    id: 'regulatory_filings',
+    label: 'NEPSE & SEBON Notices',
+    category: 'Regulatory',
+    keywords: ['sebon', 'nepse', 'cdsc', 'meroshare', 'notice', 'circular', 'disclosure', 'listing', 'compliance'],
+    filterQuery: 'NEPSE',
+    categories: ['REGULATORY']
+  },
+  {
+    id: 'industrial_insurance',
+    label: 'Cement, Tourism & Insurance',
+    category: 'Industrial & Insurance',
+    keywords: ['cement', 'clinker', 'manufacturing', 'hotel', 'tourism', 'insurance', 'reinsurance', 'capex', 'plant'],
+    filterQuery: 'Insurance'
+  }
+];
+
+function buildTrendingTopicsFromFeed(params: {
+  articles: EditorialNewsArticle[];
+  agmBriefings: AgmVideoSummary[];
+  vettedVideos: VettedVideoBriefing[];
+  podcasts: PodcastAudioBrief[];
+  publications: CorporatePublication[];
+  snapshot: any;
+  macro: any;
+}): TrendingTopicItem[] {
+  const stockBySym = new Map<string, any>();
+  for (const s of params.snapshot?.stocks || []) {
+    stockBySym.set(String(s.symbol || '').toUpperCase(), s);
+  }
+
+  type NormalizedEntry = {
+    text: string;
+    category?: NewsCategory;
+    sentimentScore: number;
+    symbols: string[];
+    headline: string;
+    weight: number;
+  };
+
+  const entries: NormalizedEntry[] = [];
+
+  for (const a of params.articles) {
+    entries.push({
+      text: `${a.title} ${a.summary} ${a.outletName}`.toLowerCase(),
+      category: a.category,
+      sentimentScore: a.sentiment === 'BULLISH' ? 1 : a.sentiment === 'BEARISH' ? -1 : 0,
+      symbols: a.symbols || [],
+      headline: a.title,
+      weight: a.sourceLabel ? 1.2 : 1.0
+    });
+  }
+  for (const agm of params.agmBriefings) {
+    entries.push({
+      text: `${agm.title} ${agm.summaryText} agm dividend`.toLowerCase(),
+      category: 'DIVIDEND_AGM',
+      sentimentScore: 0.4,
+      symbols: Array.from(new Set([agm.symbol, ...(agm.symbols || [])].filter((x) => x && x !== 'NEPSE'))),
+      headline: agm.title,
+      weight: 1.25
+    });
+  }
+  for (const v of params.vettedVideos) {
+    const netClaims = (v.claimChecks || []).reduce(
+      (acc, c) => acc + (c.status === 'CORROBORATED' ? 1 : c.status === 'CONTRADICTED' ? -1 : 0),
+      0
+    );
+    entries.push({
+      text: `${v.title} ${v.vettingRationale} ${(v.summaryBullets || []).join(' ')}`.toLowerCase(),
+      sentimentScore: netClaims > 0 ? 0.5 : netClaims < 0 ? -0.5 : 0,
+      symbols: v.symbols || [],
+      headline: v.title,
+      weight: 1.3
+    });
+  }
+  for (const p of params.podcasts) {
+    entries.push({
+      text: `${p.title} ${p.summaryText} ${(p.keyTopics || []).join(' ')}`.toLowerCase(),
+      sentimentScore: 0.15,
+      symbols: p.symbols || [],
+      headline: p.title,
+      weight: 1.15
+    });
+  }
+  for (const pub of params.publications) {
+    entries.push({
+      text: `${pub.title} ${pub.summary} ${pub.kind}`.toLowerCase(),
+      category: pub.kind === 'REGULATORY_CIRCULAR' ? 'MARKET_POLICY' : pub.kind === 'AGM_CALL' ? 'DIVIDEND_AGM' : 'REGULATORY',
+      sentimentScore: 0.1,
+      symbols: pub.symbols || [],
+      headline: pub.title,
+      weight: 1.1
+    });
+  }
+
+  const topics: TrendingTopicItem[] = [];
+
+  for (const theme of NEPSE_MARKET_THEMES) {
+    let mentions = 0;
+    let weightedScore = 0;
+    let sentSum = 0;
+    const symCounts = new Map<string, number>();
+    let sampleHeadline = '';
+
+    for (const entry of entries) {
+      const catMatch = theme.categories && entry.category && theme.categories.includes(entry.category);
+      const kwMatches = theme.keywords.reduce((cnt, kw) => (entry.text.includes(kw) ? cnt + 1 : cnt), 0);
+      if (!catMatch && kwMatches === 0) continue;
+
+      mentions += 1;
+      weightedScore += entry.weight * (1 + Math.min(3, kwMatches) * 0.35 + (catMatch ? 0.45 : 0));
+      sentSum += entry.sentimentScore;
+      if (!sampleHeadline) sampleHeadline = entry.headline;
+      for (const sym of entry.symbols) {
+        if (!sym || sym === 'NEPSE' || !stockBySym.has(sym)) continue;
+        symCounts.set(sym, (symCounts.get(sym) || 0) + 1);
+      }
+    }
+
+    // Factor in macro IPO / disclosure backlog when direct feed hits are sparse
+    if (theme.id === 'ipo_pipeline' && Array.isArray(params.macro?.upcomingIpos)) {
+      const ipoBonus = Math.min(4, params.macro.upcomingIpos.length);
+      mentions += ipoBonus;
+      weightedScore += ipoBonus * 1.1;
+    }
+
+    if (mentions === 0) continue;
+
+    const relatedSymbols = Array.from(symCounts.entries())
+      .sort((a, b) => {
+        if (b[1] !== a[1]) return b[1] - a[1];
+        const tA = Number(stockBySym.get(a[0])?.turnover || 0);
+        const tB = Number(stockBySym.get(b[0])?.turnover || 0);
+        return tB - tA;
+      })
+      .map(([sym]) => sym)
+      .slice(0, 5);
+
+    // Blend media sentiment with average price move of related symbols
+    let priceBias = 0;
+    if (relatedSymbols.length > 0) {
+      const avgChg =
+        relatedSymbols.reduce((acc, s) => acc + Number(stockBySym.get(s)?.changePercent || 0), 0) /
+        relatedSymbols.length;
+      priceBias = avgChg >= 0.75 ? 0.5 : avgChg <= -0.75 ? -0.5 : 0;
+    }
+    const netSent = sentSum / Math.max(1, mentions) + priceBias * 0.45;
+    const dominantSentiment: TrendingTopicItem['dominantSentiment'] =
+      netSent >= 0.22 ? 'BULLISH' : netSent <= -0.22 ? 'BEARISH' : 'NEUTRAL';
+
+    topics.push({
+      id: `topic_${theme.id}`,
+      label: theme.label,
+      category: theme.category,
+      mentionCount: mentions,
+      momentumScore: Math.min(100, Math.round(weightedScore * 12)),
+      dominantSentiment,
+      relatedSymbols,
+      sampleHeadline: sampleHeadline || `${theme.label} activity across NEPSE filings`,
+      filterQuery: theme.filterQuery
+    });
+  }
+
+  // Dynamic Turnover Leaders & Sector Pulse theme anchored to live snapshot leaders
+  const topLeaders = [...(params.snapshot?.stocks || [])]
+    .filter((s: any) => Number(s.turnover || 0) > 0)
+    .sort((a: any, b: any) => Number(b.turnover || 0) - Number(a.turnover || 0))
+    .slice(0, 5);
+
+  if (topLeaders.length > 0) {
+    const leaderSyms = topLeaders.map((s: any) => String(s.symbol).toUpperCase());
+    const avgLeaderMove =
+      topLeaders.reduce((acc: number, s: any) => acc + Number(s.changePercent || 0), 0) /
+      topLeaders.length;
+    topics.push({
+      id: 'topic_turnover_leaders',
+      label: 'High-Turnover Leaders',
+      category: 'Market Breadth',
+      mentionCount: Math.max(2, leaderSyms.length),
+      momentumScore: Math.min(100, Math.round(52 + Math.abs(avgLeaderMove) * 14)),
+      dominantSentiment: avgLeaderMove >= 0.4 ? 'BULLISH' : avgLeaderMove <= -0.4 ? 'BEARISH' : 'NEUTRAL',
+      relatedSymbols: leaderSyms,
+      sampleHeadline: `${leaderSyms[0]} leads session turnover at रू ${Number(topLeaders[0].ltp || 0).toFixed(1)}`,
+      filterQuery: leaderSyms[0]
+    });
+  }
+
+  topics.sort((a, b) => b.momentumScore - a.momentumScore || b.mentionCount - a.mentionCount);
+  const maxMom = topics[0]?.momentumScore || 1;
+  return topics.slice(0, 9).map((t) => ({
+    ...t,
+    momentumScore: Math.max(28, Math.min(100, Math.round((t.momentumScore / maxMom) * 96)))
+  }));
+}
+
+async function buildDualSignalSentimentTrends(params: {
+  articles: EditorialNewsArticle[];
+  agmBriefings: AgmVideoSummary[];
+  vettedVideos: VettedVideoBriefing[];
+  podcasts: PodcastAudioBrief[];
+  publications: CorporatePublication[];
+  snapshot: any;
+}): Promise<Record<string, TickerSentimentTrend>> {
+  const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+  // Collect all mentioned tickers + top 12 turnover leaders + 'NEPSE' benchmark
+  const targetSymbols = new Set<string>(['NEPSE']);
+  const addSyms = (arr?: string[]) => {
+    for (const s of arr || []) {
+      const clean = String(s || '').trim().toUpperCase();
+      if (clean && clean.length >= 2) targetSymbols.add(clean);
+    }
+  };
+  params.articles.forEach((a) => addSyms(a.symbols));
+  params.agmBriefings.forEach((a) => {
+    if (a.symbol) addSyms([a.symbol]);
+    addSyms(a.symbols);
+  });
+  params.vettedVideos.forEach((v) => addSyms(v.symbols));
+  params.podcasts.forEach((p) => addSyms(p.symbols));
+  params.publications.forEach((p) => addSyms(p.symbols));
+
+  [...(params.snapshot?.stocks || [])]
+    .sort((a: any, b: any) => Number(b.turnover || 0) - Number(a.turnover || 0))
+    .slice(0, 12)
+    .forEach((s: any) => addSyms([s.symbol]));
+
+  // Aggregate media sentiment pulse & mention count per ticker
+  const mediaPulseMap = new Map<string, { scoreSum: number; weightSum: number; mentions: number }>();
+  const recordMediaPulse = (syms: string[], rawBias: number, trustScore: number) => {
+    const w = Math.max(0.35, Math.min(1.0, (trustScore || 75) / 100));
+    const unique = Array.from(new Set(syms.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)));
+    const targetList = unique.length > 0 ? unique : ['NEPSE'];
+    for (const sym of targetList) {
+      const cur = mediaPulseMap.get(sym) || { scoreSum: 0, weightSum: 0, mentions: 0 };
+      cur.scoreSum += rawBias * w;
+      cur.weightSum += w;
+      cur.mentions += 1;
+      mediaPulseMap.set(sym, cur);
+    }
+  };
+
+  for (const a of params.articles) {
+    const raw = a.sentiment === 'BULLISH' ? 68 : a.sentiment === 'BEARISH' ? -68 : 8;
+    recordMediaPulse(a.symbols || [], raw, a.trustScore ?? 82);
+  }
+  for (const v of params.vettedVideos) {
+    const net = (v.claimChecks || []).reduce(
+      (acc, c) => acc + (c.status === 'CORROBORATED' ? 1 : c.status === 'CONTRADICTED' ? -1.4 : 0),
+      0
+    );
+    const raw = net > 0 ? 48 : net < 0 ? -55 : v.verdict === 'NEEDS_CAUTION' ? -30 : 12;
+    recordMediaPulse(v.symbols || [], raw, v.trustScore);
+  }
+  for (const p of params.podcasts) {
+    const raw = p.verdict === 'VERIFIED' ? 28 : p.verdict === 'NEEDS_CAUTION' ? -24 : 10;
+    recordMediaPulse(p.symbols || [], raw, p.trustScore);
+  }
+  for (const agm of params.agmBriefings) {
+    recordMediaPulse(
+      Array.from(new Set([agm.symbol, ...(agm.symbols || [])])),
+      36,
+      agm.trustScore ?? 90
+    );
+  }
+  for (const pub of params.publications) {
+    recordMediaPulse(pub.symbols || [], 14, pub.trustScore ?? 92);
+  }
+
+  const [histories, bench] = await Promise.all([
+    nepseRealDataService.getAllRegimeHistories(18).catch(() => ({} as Record<string, Array<{ date: string; price: number; volume: number }>>)),
+    nepseRealDataService.getNepseDailyBenchmark(22).catch(() => ({ series: [] as Array<{ date: string; close: number; changePercent?: number }> }))
+  ]);
+
+  const stockBySym = new Map<string, any>();
+  for (const s of params.snapshot?.stocks || []) {
+    stockBySym.set(String(s.symbol || '').toUpperCase(), s);
+  }
+
+  const out: Record<string, TickerSentimentTrend> = {};
+
+  for (const sym of targetSymbols) {
+    let bars: Array<{ date: string; price: number; volume: number }> = [];
+    if (sym === 'NEPSE') {
+      bars = (bench.series || []).slice(-14).map((b: any) => ({
+        date: String(b.date || ''),
+        price: Number(b.close || 0),
+        volume: 100
+      }));
+    } else {
+      const rawBars = histories[sym] || [];
+      bars = rawBars.slice(-14);
+      const liveStock = stockBySym.get(sym);
+      if (liveStock && Number(liveStock.ltp || 0) > 0) {
+        const snapDate = String(params.snapshot?.date || new Date().toISOString().slice(0, 10));
+        if (bars.length === 0) {
+          const prev = Number(liveStock.previousClose || liveStock.ltp);
+          bars = [
+            { date: 'Prev', price: prev, volume: Math.max(1, Number(liveStock.volume || 0)) },
+            { date: snapDate, price: Number(liveStock.ltp), volume: Math.max(1, Number(liveStock.volume || 0)) }
+          ];
+        } else if (bars[bars.length - 1].date < snapDate) {
+          bars = [
+            ...bars,
+            {
+              date: snapDate,
+              price: Number(liveStock.ltp),
+              volume: Math.max(1, Number(liveStock.volume || 0))
+            }
+          ].slice(-14);
+        }
+      }
+    }
+
+    if (bars.length < 2) continue;
+
+    const pulse = mediaPulseMap.get(sym);
+    const currentMediaBias =
+      pulse && pulse.weightSum > 0 ? clamp(pulse.scoreSum / pulse.weightSum, -100, 100) : 0;
+    const nepsePulse = mediaPulseMap.get('NEPSE');
+    const marketMacroMediaBias =
+      nepsePulse && nepsePulse.weightSum > 0
+        ? clamp(nepsePulse.scoreSum / nepsePulse.weightSum, -100, 100)
+        : 0;
+    const effectiveMediaAnchor =
+      pulse && pulse.mentions > 0 ? currentMediaBias : marketMacroMediaBias * 0.5;
+
+    const validVols = bars.map((b) => b.volume).filter((v) => v > 0).sort((a, b) => a - b);
+    const medVol = validVols.length > 0 ? validVols[Math.floor(validVols.length / 2)] : 1;
+
+    const points: TickerSentimentPoint[] = [];
+    let emaDrift = 0;
+    const tailSlice = bars.slice(-12);
+
+    for (let i = 0; i < tailSlice.length; i++) {
+      const curr = tailSlice[i];
+      const prevPrice = i > 0 ? tailSlice[i - 1].price : curr.price;
+      const ret1d = prevPrice > 0 && curr.price > 0 ? Math.log(curr.price / prevPrice) : 0;
+      const winStart = tailSlice[Math.max(0, i - 3)].price;
+      const ret3d = winStart > 0 && curr.price > 0 ? Math.log(curr.price / winStart) : 0;
+
+      emaDrift = emaDrift * 0.55 + ret1d * 0.45;
+      const rvol = medVol > 0 ? clamp(curr.volume / medVol, 0.5, 2.2) : 1.0;
+      const volWeight = 0.8 + Math.min(0.45, Math.max(0, rvol - 0.85) * 0.35);
+
+      const priceMomentum = clamp(
+        Math.round((ret1d * 950 + ret3d * 480 + emaDrift * 620) * volWeight),
+        -100,
+        100
+      );
+
+      // Decay-weighted news/media sentiment anchored cleanly to current filings & editorial tone
+      const stepsBack = tailSlice.length - 1 - i;
+      const decay = Math.exp(-0.22 * stepsBack);
+      const localPriceCarry = priceMomentum * (1 - decay) * 0.45;
+      const mediaBias = clamp(
+        Math.round(effectiveMediaAnchor * decay + localPriceCarry),
+        -100,
+        100
+      );
+
+      const compositeScore = clamp(
+        Math.round(priceMomentum * 0.62 + mediaBias * 0.38),
+        -100,
+        100
+      );
+
+      points.push({
+        dateLabel: curr.date,
+        compositeScore,
+        marketScore: priceMomentum,
+        mediaScore: mediaBias
+      });
+    }
+
+    const recentPoints = points.slice(-10);
+    if (recentPoints.length === 0) continue;
+    const latest = recentPoints[recentPoints.length - 1];
+    const prevPt = recentPoints.length >= 2 ? recentPoints[recentPoints.length - 2] : latest;
+    const deltaScore = latest.compositeScore - prevPt.compositeScore;
+    const avgScore = Math.round(
+      recentPoints.reduce((acc, pt) => acc + pt.compositeScore, 0) / recentPoints.length
+    );
+    const direction: TickerSentimentTrend['direction'] =
+      deltaScore >= 4 ? 'RISING' : deltaScore <= -4 ? 'FALLING' : 'STEADY';
+
+    out[sym] = {
+      symbol: sym,
+      latestScore: latest.compositeScore,
+      avgScore,
+      deltaScore,
+      direction,
+      points: recentPoints
+    };
+  }
+
+  return out;
 }
 
 export async function getMarketNewsFeedServer(options?: {
@@ -790,6 +1302,9 @@ export async function getMarketNewsFeedServer(options?: {
 
   let isWebGrounded = webArticles.length > 0;
 
+  let nonFinanceArticleRejected = 0;
+  let financeArticleAccepted = 0;
+
   if (needsWebFetch) {
     const ai = getAiClient();
     if (ai) {
@@ -800,7 +1315,7 @@ export async function getMarketNewsFeedServer(options?: {
           .map((s) => `${s.symbol} (रू ${s.ltp}, ${s.changePercent >= 0 ? '+' : ''}${s.changePercent}%)`)
           .join(', ');
 
-        const prompt = `You are the Managing Financial Editor for Nepse Stonk. Use Google Search grounding across respected Nepali financial and business news outlets (ShareSansar, Merolagani, NepseAlpha, Bizmandu, Clickmandu, The Kathmandu Post, MyRepublica, Fiscal Nepal) to gather 8 to 10 high-signal, factual, current Nepal Stock Exchange (NEPSE), Nepal Rastra Bank (NRB), banking, hydropower, and listed-company news stories.
+        const prompt = `You are the Autonomous Financial Discovery & Verification Editor for Nepse Stonk. Use Google Search grounding across the WHOLE INTERNET (Nepali business portals such as ShareSansar, Merolagani, NepseAlpha, Bizmandu, Clickmandu, Kathmandu Post, MyRepublica, Fiscal Nepal, plus global macro/South Asia finance coverage) to gather 8 to 12 high-signal, factual, current Nepal Stock Exchange (NEPSE), Nepal Rastra Bank (NRB), banking, hydropower, insurance, and listed-company finance stories.
 
 CURRENT MARKET CONTEXT (${snapshot.date}):
 - NEPSE Index: ${snapshot.marketSummary.nepseIndex.toFixed(2)} (${snapshot.marketSummary.nepseChangePercent >= 0 ? '+' : ''}${snapshot.marketSummary.nepseChangePercent.toFixed(2)}%)
@@ -808,10 +1323,11 @@ CURRENT MARKET CONTEXT (${snapshot.date}):
 - Active Leaders: ${topMoversText}
 
 STRICT RULES:
-1. Write complete, readable multi-paragraph in-app articles (at least 3 crisp paragraphs + 3 takeaways per article) so readers get full journalistic context without ever leaving the app.
-2. NEVER include any URLs, hyperlinks, http/https strings, or .pdf links. Cite only the publication name in "outletName" (e.g., "ShareSansar", "Bizmandu", "Clickmandu", "Merolagani", "NepseAlpha", "The Kathmandu Post", "MyRepublica").
-3. Tag all relevant NEPSE ticker symbols in "symbols" when applicable.
-4. Return ONLY valid JSON matching:
+1. Include ONLY finance, equity market, banking, hydropower, economic policy, or corporate filing stories (no entertainment, sports, or off-topic news).
+2. Write complete, readable multi-paragraph in-app articles (at least 3 crisp paragraphs + 3 takeaways per article) so readers get full journalistic context without leaving the app.
+3. NEVER include any URLs, hyperlinks, http/https strings, or .pdf links. Cite only the publication name in "outletName".
+4. Tag all relevant NEPSE ticker symbols in "symbols" when applicable.
+5. Return ONLY valid JSON matching:
 {
   "articles": [
     {
@@ -828,24 +1344,52 @@ STRICT RULES:
   ]
 }`;
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }]
-          }
-        });
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              tools: [{ googleSearch: {} }]
+            }
+          }),
+          28_000,
+          'Gemini market news feed refresh'
+        );
 
         const parsed = parseJsonFromGeminiText(response.text || '');
         if (parsed && Array.isArray(parsed.articles) && parsed.articles.length > 0) {
-          webArticles = parsed.articles
-            .slice(0, 14)
-            .map((a: any, idx: number) => sanitizeArticle(a, `web_news_${idx}_${Date.now()}`));
-          writeJsonFile(NEWS_CACHE_PATH, {
-            researchedAt: new Date().toISOString(),
-            articles: webArticles
+          const validatedArticles: EditorialNewsArticle[] = [];
+          parsed.articles.slice(0, 14).forEach((a: any, idx: number) => {
+            const title = scrubOutboundUrls(String(a?.title || ''));
+            const summary = scrubOutboundUrls(String(a?.summary || ''));
+            const relevance = validateFinanceMediaRelevance(
+              title,
+              `${a?.outletName || ''} ${summary}`,
+              snapshot.stocks,
+              a?.symbols
+            );
+            if (!relevance.isFinanceRelated) {
+              nonFinanceArticleRejected += 1;
+              return;
+            }
+            financeArticleAccepted += 1;
+            const enriched = {
+              ...a,
+              symbols: relevance.matchedSymbols.length > 0
+                ? relevance.matchedSymbols
+                : normalizeNepseTickerMatches(a?.symbols, `${title} ${summary}`, snapshot.stocks)
+            };
+            validatedArticles.push(sanitizeArticle(enriched, `web_news_${idx}_${Date.now()}`));
           });
-          isWebGrounded = true;
+
+          if (validatedArticles.length > 0) {
+            webArticles = validatedArticles;
+            writeJsonFile(NEWS_CACHE_PATH, {
+              researchedAt: new Date().toISOString(),
+              articles: webArticles
+            });
+            isWebGrounded = true;
+          }
         }
       } catch (err: any) {
         console.warn('[MarketNews] Grounded refresh skipped:', err?.message || err);
@@ -863,10 +1407,25 @@ STRICT RULES:
     }
   }
 
-  // Combine & deduplicate by normalized title
+  // Combine, auto-tag any untagged NEPSE tickers, score trust, & deduplicate by normalized title
   const seenTitles = new Set<string>();
   const combined: EditorialNewsArticle[] = [];
-  for (const item of [...webArticles, ...dossierArticles, ...officialArticles]) {
+  for (const rawItem of [...webArticles, ...dossierArticles, ...officialArticles]) {
+    const item =
+      rawItem.symbols && rawItem.symbols.length > 0 && rawItem.trustScore !== undefined
+        ? rawItem
+        : sanitizeArticle(
+            {
+              ...rawItem,
+              symbols: normalizeNepseTickerMatches(
+                rawItem.symbols,
+                `${rawItem.title} ${rawItem.summary}`,
+                snapshot.stocks
+              )
+            },
+            rawItem.id,
+            rawItem.symbols
+          );
     const normTitle = item.title.toLowerCase().trim();
     if (!normTitle || seenTitles.has(normTitle)) continue;
     if (symbolFilter && !item.symbols.includes(symbolFilter)) continue;
@@ -881,6 +1440,25 @@ STRICT RULES:
     forceRefresh
   });
 
+  const trendingTopics = buildTrendingTopicsFromFeed({
+    articles: combined,
+    agmBriefings: mediaFeed.agmBriefings,
+    vettedVideos: mediaFeed.vettedVideos,
+    podcasts: mediaFeed.podcasts || [],
+    publications: mediaFeed.publications,
+    snapshot,
+    macro
+  });
+
+  const tickerSentimentTrends = await buildDualSignalSentimentTrends({
+    articles: combined,
+    agmBriefings: mediaFeed.agmBriefings,
+    vettedVideos: mediaFeed.vettedVideos,
+    podcasts: mediaFeed.podcasts || [],
+    publications: mediaFeed.publications,
+    snapshot
+  });
+
   return {
     researchedAt: newsCache.researchedAt || mediaFeed.researchedAt || new Date().toISOString(),
     isWebGrounded: isWebGrounded || mediaFeed.isWebGrounded,
@@ -888,6 +1466,33 @@ STRICT RULES:
     articles: combined,
     agmBriefings: mediaFeed.agmBriefings,
     vettedVideos: mediaFeed.vettedVideos,
-    publications: mediaFeed.publications
+    podcasts: mediaFeed.podcasts || [],
+    publications: mediaFeed.publications,
+    trendingTopics,
+    tickerSentimentTrends
+  };
+}
+
+export async function runFullDiscoverySweepWithStats(): Promise<{
+  payload: MarketNewsFeedPayload;
+  stats: {
+    financeItemsAccepted: number;
+    nonFinanceRejected: number;
+  };
+}> {
+  const payload = await getMarketNewsFeedServer({ forceRefresh: true });
+  const mediaFeed = await discoverMarketMediaFeed({ forceRefresh: false });
+  const totalAccepted =
+    payload.articles.length +
+    payload.agmBriefings.length +
+    payload.vettedVideos.length +
+    payload.podcasts.length +
+    payload.publications.length;
+  return {
+    payload,
+    stats: {
+      financeItemsAccepted: totalAccepted,
+      nonFinanceRejected: mediaFeed.discoveryStats?.nonFinanceRejected || 0
+    }
   };
 }

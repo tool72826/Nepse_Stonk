@@ -57,6 +57,15 @@ export const InAppArticleReader: React.FC<ReaderProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 text-stone-400 tabular-nums">
+            {typeof article.trustScore === 'number' && (
+              <>
+                <span className="flex items-center gap-1 text-emerald-400 font-semibold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Trust {article.trustScore}/100</span>
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span className="flex items-center gap-1">
               <Calendar className="w-3.5 h-3.5 text-stone-500" />
               <span>{article.publishedAt}</span>

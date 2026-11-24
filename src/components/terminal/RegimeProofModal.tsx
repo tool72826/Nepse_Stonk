@@ -150,11 +150,11 @@ export const RegimeProofModal: React.FC<RegimeProofModalProps> = ({
               {record.narrativeProof}
             </p>
 
-            {/* 5-State Probability Bars */}
-            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 pt-1">
+            {/* 6-State Probability Bars */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-1">
               {REGIME_IDS.map((r) => {
                 const meta = REGIME_META[r];
-                const pct = activeProbs[r] * 100;
+                const pct = (activeProbs[r] ?? 0) * 100;
                 const isDominant = r === record.currentRegime && horizon === 'CURRENT';
                 return (
                   <div
@@ -340,14 +340,14 @@ export const RegimeProofModal: React.FC<RegimeProofModalProps> = ({
             </div>
           </div>
 
-          {/* Section 4: 5x5 Markov Transition Matrix T(x_t) + Validation */}
+          {/* Section 4: 6x6 Markov Transition Matrix T(x_t) + Validation */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="lg:col-span-2 border border-stone-800 rounded-lg overflow-hidden bg-stone-950">
               <div className="px-4 py-3 bg-stone-900/80 border-b border-stone-800 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Layers className="w-3.5 h-3.5 text-amber-400" />
                   <h3 className="text-xs font-semibold text-stone-200 tracking-wide">
-                    04. Dynamic 5×5 Markov Transition Matrix T(xₜ)
+                    04. Dynamic 6×6 Markov Transition Matrix T(xₜ)
                   </h3>
                 </div>
                 <span className="text-[11px] font-mono text-stone-400">

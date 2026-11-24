@@ -23,6 +23,8 @@ export interface EditorialNewsArticle {
   bodyParagraphs: string[];
   takeaways: string[];
   sourceLabel?: string;
+  trustScore?: number;
+  verdict?: VettingVerdict;
 }
 
 export type ProjectStage =
@@ -59,6 +61,7 @@ export interface CompanySituationReport {
 export interface AgmVideoSummary {
   id: string;
   symbol: string;
+  symbols?: string[];
   companyName: string;
   title: string;
   fiscalYear: string;
@@ -68,6 +71,8 @@ export interface AgmVideoSummary {
   durationLabel: string;
   isEmbedVerified: boolean;
   embedCheckNote: string;
+  trustScore?: number;
+  verdict?: VettingVerdict;
   summaryText: string;
   keyResolutions: string[];
   dividendAndCapital: string[];
@@ -124,6 +129,8 @@ export interface CorporatePublication {
   bulletPoints: string[];
   fullTextParagraphs: string[];
   symbols: string[];
+  trustScore?: number;
+  verdict?: VettingVerdict;
 }
 
 export type PersonRoleCategory = 'BOARD' | 'EXECUTIVE' | 'PROMOTER';
@@ -146,6 +153,131 @@ export interface CorporatePersonProfile {
   interlockingCompanies: InterlockingCompanyLink[];
 }
 
+export interface PodcastAudioBrief {
+  id: string;
+  title: string;
+  showName: string;
+  hostOrOutlet: string;
+  publishedAt: string;
+  durationLabel: string;
+  videoId: string | null;
+  isEmbedVerified: boolean;
+  embedCheckNote: string;
+  symbols: string[];
+  verdict: VettingVerdict;
+  trustScore: number;
+  vettingRationale: string;
+  summaryText: string;
+  keyTopics: string[];
+  audioScript: string;
+}
+
+export interface CommunityUploadVideo {
+  uploadId: string;
+  videoId: string;
+  title: string;
+  channelName: string;
+  durationLabel: string;
+  symbols: string[];
+  isFinanceNepseVerified: boolean;
+  relevanceScore: number;
+  relevanceCategory: string;
+  trustScore: number;
+  verdict: VettingVerdict;
+  vettingRationale: string;
+  summaryBullets: string[];
+  claimChecks: VettedClaimCheck[];
+  uploaderUid: string;
+  uploaderName: string;
+  uploaderMaskedHandle: string;
+  disclaimerVersion: string;
+  disclaimerAcceptedAt: string;
+  auditRecordId: string;
+  flagCount: number;
+  status: 'ACTIVE' | 'FLAGGED_REVIEW';
+  createdAtIso: string;
+}
+
+export interface CommunityUploadVetResponse {
+  accepted: boolean;
+  rejectionReason?: string;
+  videoId?: string;
+  title?: string;
+  channelName?: string;
+  durationLabel?: string;
+  symbols?: string[];
+  relevanceScore: number;
+  relevanceCategory: string;
+  trustScore: number;
+  verdict: VettingVerdict;
+  vettingRationale: string;
+  summaryBullets: string[];
+  claimChecks: VettedClaimCheck[];
+}
+
+export interface MediaEngineCycleSummary {
+  cycleId: string;
+  trigger: 'STARTUP' | 'SCHEDULED' | 'MANUAL';
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  status: 'SUCCESS' | 'PARTIAL' | 'ERROR';
+  sourceScope: 'WHOLE_INTERNET';
+  itemsDiscovered: number;
+  financeItemsAccepted: number;
+  nonFinanceRejected: number;
+  categoryCounts: {
+    agmVideos: number;
+    marketVideos: number;
+    podcasts: number;
+    publications: number;
+    articles: number;
+  };
+  tickersTaggedCount: number;
+  trendingTopicsCount?: number;
+  sentimentTickersTracked?: number;
+  note: string;
+}
+
+export interface TrendingTopicItem {
+  id: string;
+  label: string;
+  category: string;
+  mentionCount: number;
+  momentumScore: number;
+  dominantSentiment: EditorialSentiment;
+  relatedSymbols: string[];
+  sampleHeadline: string;
+  filterQuery: string;
+}
+
+export interface TickerSentimentPoint {
+  dateLabel: string;
+  compositeScore: number; // -100 to +100 dual signal (market momentum + media sentiment)
+  marketScore: number;
+  mediaScore: number;
+}
+
+export interface TickerSentimentTrend {
+  symbol: string;
+  latestScore: number;
+  avgScore: number;
+  deltaScore: number;
+  direction: 'RISING' | 'FALLING' | 'STEADY';
+  points: TickerSentimentPoint[];
+}
+
+export interface MediaEngineStatus {
+  isRunning: boolean;
+  intervalMinutes: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  sourceScope: 'WHOLE_INTERNET';
+  validationMode: 'ALL_FINANCE_WITH_TRUST_SCORE';
+  totalCyclesCompleted: number;
+  lastCycle: MediaEngineCycleSummary | null;
+}
+
 export interface CompanyDossier {
   symbol: string;
   companyName: string;
@@ -158,6 +290,7 @@ export interface CompanyDossier {
   companyNews: EditorialNewsArticle[];
   agmBriefings?: AgmVideoSummary[];
   vettedVideos?: VettedVideoBriefing[];
+  podcasts?: PodcastAudioBrief[];
   publications?: CorporatePublication[];
   keyPeople?: CorporatePersonProfile[];
 }
@@ -169,7 +302,11 @@ export interface MarketNewsFeedPayload {
   articles: EditorialNewsArticle[];
   agmBriefings: AgmVideoSummary[];
   vettedVideos: VettedVideoBriefing[];
+  podcasts: PodcastAudioBrief[];
   publications: CorporatePublication[];
+  trendingTopics?: TrendingTopicItem[];
+  tickerSentimentTrends?: Record<string, TickerSentimentTrend>;
+  engineStatus?: MediaEngineStatus;
 }
 
 export type StrategyMetricKey =

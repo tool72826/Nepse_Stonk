@@ -122,7 +122,7 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
     return buildSymbolFloorsheetFlowMap(stocks, trades as NepseFloorSheetTrade[], brokers);
   }, [stocks, trades, brokers]);
 
-  // Unified 5-State Gaussian-Bayes Hidden Markov inference across all tickers
+  // Unified 6-State Gaussian-Bayes Hidden Markov inference across all tickers
   const regimeRecords: RegimeInferenceRecord[] = useMemo(() => {
     return stocks.map((s) => {
       const sym = s.symbol.toUpperCase();
@@ -136,6 +136,7 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
 
   const regimeCounts = useMemo(() => {
     const counts: Record<RegimeId, number> = {
+      ACCUMULATION: 0,
       BREAKOUT: 0,
       MARKUP: 0,
       SIDEWAYS: 0,
@@ -288,7 +289,7 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
                 <Zap className="w-5 h-5" />
               </div>
               <h2 className="text-base font-bold text-white font-sans tracking-wide">
-                NEPSE 5-State Bayesian-Markov Regime &amp; Prediction Engine
+                NEPSE 6-State Bayesian-Markov Regime &amp; Prediction Engine
               </h2>
             </div>
             <p className="text-xs text-stone-400 mt-1.5 max-w-3xl">
@@ -495,7 +496,7 @@ export const VolatilityVoltmeter: React.FC<Props> = ({
         <div className="border border-stone-800 rounded-lg overflow-hidden bg-stone-950/95">
           <div className="px-4 py-2.5 bg-stone-900/60 border-b border-stone-800 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400">
             <span>
-              Click any equity row to inspect full Gaussian Log-Likelihoods, substituted equations, and its dynamic 5×5 Markov Transition Matrix.
+              Click any equity row to inspect full Gaussian Log-Likelihoods, substituted equations, and its dynamic 6×6 Markov Transition Matrix.
             </span>
             <span className="font-mono tabular-nums text-stone-300">
               Showing {filteredRecords.length} of {regimeRecords.length} securities

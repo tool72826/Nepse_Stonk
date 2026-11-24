@@ -24,13 +24,31 @@ import {
 } from "./server/services/companyResearchService.ts";
 import {
   discoverTickerIntelligence,
-  getCorporatePeopleForSymbol
+  getCorporatePeopleForSymbol,
+  vetCommunityYouTubeSubmission
 } from "./server/services/corporateIntelligenceEngine.ts";
+import {
+  getMediaEngineStatus,
+  runMediaDiscoveryCycle,
+  startMediaDiscoveryScheduler,
+  stopMediaDiscoveryScheduler
+} from "./server/services/mediaDiscoveryEngine.ts";
 import {
   runBacktestServer,
   runWalkForwardServer
 } from "./server/services/backtestEngine.ts";
 import type { PriceAdjustmentMode } from "./src/utils/priceAdjuster.ts";
+import {
+  getIntelligenceLearningState,
+  runIntelligenceLearningCycle,
+  computePortfolioFactorRiskServer,
+  runPortfolioStressSimulationServer,
+  evaluatePreTradeComplianceServer,
+  buildContagionGraphServer,
+  queryIntelligenceBrainServer,
+  startIntelligenceLearningScheduler,
+  stopIntelligenceLearningScheduler
+} from "./server/services/intelligenceCoreEngine.ts";
 import { marketStreamService } from "./server/marketStream.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
@@ -608,11 +626,31 @@ Return ONLY valid JSON.`;
     try {
       const symbol = req.query.symbol ? String(req.query.symbol).trim().toUpperCase() : undefined;
       const forceRefresh = req.query.refresh === "true";
-      const payload = await getMarketNewsFeedServer({ symbol, forceRefresh });
-      res.json(payload);
+      const payload = forceRefresh && !symbol
+        ? (await runMediaDiscoveryCycle("MANUAL")).feed
+        : await getMarketNewsFeedServer({ symbol, forceRefresh });
+      res.json({
+        ...payload,
+        engineStatus: payload.engineStatus || getMediaEngineStatus()
+      });
     } catch (e: any) {
       console.error("[News API] feed error:", e);
       res.status(500).json({ error: e?.message || "Failed to load NEPSE news stream." });
+    }
+  });
+
+  // Autonomous 30-Minute Discovery & Verification Engine Status & Manual Sweep
+  app.get("/api/research/engine-status", (_req, res) => {
+    res.json(getMediaEngineStatus());
+  });
+
+  app.post("/api/research/engine-run", async (_req, res) => {
+    try {
+      const result = await runMediaDiscoveryCycle("MANUAL");
+      res.json(result);
+    } catch (e: any) {
+      console.error("[Research API] engine-run error:", e);
+      res.status(500).json({ error: e?.message || "Discovery engine sweep failed." });
     }
   });
 
@@ -623,13 +661,43 @@ Return ONLY valid JSON.`;
       const forceRefresh = req.body?.refresh !== false;
       if (!rawSymbol) {
         const feed = await getMarketNewsFeedServer({ forceRefresh });
-        return res.json(feed);
+        return res.json({
+          ...feed,
+          engineStatus: getMediaEngineStatus()
+        });
       }
       const bundle = await discoverTickerIntelligence(rawSymbol, forceRefresh);
       res.json(bundle);
     } catch (e: any) {
       console.error("[Research API] vet-media error:", e);
       res.status(500).json({ error: e?.message || "Failed to vet corporate media stream." });
+    }
+  });
+
+  // Strict NEPSE & Finance Compliance Gate for User-Linked YouTube Videos
+  app.post("/api/research/videos/vet-submission", async (req, res) => {
+    try {
+      const youtubeUrl = String(req.body?.youtubeUrl || "").trim();
+      const acceptedDisclaimer = Boolean(req.body?.acceptedDisclaimer);
+      const userNote = typeof req.body?.userNote === "string" ? req.body.userNote.trim().slice(0, 400) : "";
+      const tickerHints = Array.isArray(req.body?.tickerHints)
+        ? req.body.tickerHints.map((t: unknown) => String(t || "").trim().toUpperCase()).filter(Boolean).slice(0, 8)
+        : [];
+
+      if (!youtubeUrl) {
+        return res.status(400).json({ error: "Missing youtubeUrl parameter." });
+      }
+
+      const result = await vetCommunityYouTubeSubmission({
+        youtubeUrl,
+        tickerHints,
+        userNote,
+        acceptedDisclaimer
+      });
+      res.json(result);
+    } catch (e: any) {
+      console.error("[Research API] vet-submission error:", e);
+      res.status(500).json({ error: e?.message || "Failed to vet submitted YouTube video." });
     }
   });
 
@@ -646,6 +714,105 @@ Return ONLY valid JSON.`;
     } catch (e: any) {
       console.error("[Research API] people error:", e);
       res.status(500).json({ error: e?.message || "Failed to resolve corporate leadership profiles." });
+    }
+  });
+
+  // NEPSE Market Intelligence Core (Continuous Learning, Risk Matrix, Stress Lab, Compliance & Contagion)
+  app.get("/api/intelligence/state", async (req, res) => {
+    try {
+      const rawH = String(req.query.horizon || "5D").toUpperCase();
+      const horizon = rawH === "1D" || rawH === "20D" ? rawH : "5D";
+      const state = await getIntelligenceLearningState(horizon);
+      res.json(state);
+    } catch (e: any) {
+      console.error("[Intelligence API] state error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load intelligence learning state." });
+    }
+  });
+
+  app.post("/api/intelligence/learn", async (req, res) => {
+    try {
+      const rawH = String(req.body?.horizon || "5D").toUpperCase();
+      const horizon = rawH === "1D" || rawH === "20D" ? rawH : "5D";
+      const state = await runIntelligenceLearningCycle(horizon, "MANUAL");
+      res.json(state);
+    } catch (e: any) {
+      console.error("[Intelligence API] learn error:", e);
+      res.status(500).json({ error: e?.message || "Failed to run calibration cycle." });
+    }
+  });
+
+  app.post("/api/intelligence/risk", async (req, res) => {
+    try {
+      const portfolio = req.body?.portfolio || req.body;
+      const lookbackDays = Number(req.body?.lookbackDays || 130);
+      if (!portfolio || !Array.isArray(portfolio.positions)) {
+        return res.status(400).json({ error: "Missing portfolio positions payload." });
+      }
+      const payload = await computePortfolioFactorRiskServer(portfolio, lookbackDays);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] risk error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute portfolio factor risk." });
+    }
+  });
+
+  app.post("/api/intelligence/stress", async (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || !body.portfolio) {
+        return res.status(400).json({ error: "Missing portfolio payload for stress simulation." });
+      }
+      const payload = await runPortfolioStressSimulationServer(body);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] stress error:", e);
+      res.status(500).json({ error: e?.message || "Failed to execute stress simulation." });
+    }
+  });
+
+  app.post("/api/intelligence/pretrade", async (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || !body.portfolio || !body.mandate || !body.order?.symbol) {
+        return res.status(400).json({ error: "Missing portfolio, mandate, or order details." });
+      }
+      const payload = await evaluatePreTradeComplianceServer(body);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] pretrade error:", e);
+      res.status(500).json({ error: e?.message || "Pre-trade compliance evaluation failed." });
+    }
+  });
+
+  app.post("/api/intelligence/contagion", async (req, res) => {
+    try {
+      const portfolio = req.body?.portfolio;
+      const focusSymbol = req.body?.focusSymbol ? String(req.body.focusSymbol).trim().toUpperCase() : undefined;
+      if (!portfolio) {
+        return res.status(400).json({ error: "Missing portfolio payload for contagion graph." });
+      }
+      const payload = await buildContagionGraphServer(portfolio, focusSymbol);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] contagion error:", e);
+      res.status(500).json({ error: e?.message || "Failed to build contagion graph." });
+    }
+  });
+
+  app.post("/api/intelligence/brain", async (req, res) => {
+    try {
+      const query = String(req.body?.query || "").trim();
+      const portfolio = req.body?.portfolio;
+      const focusSymbol = req.body?.focusSymbol ? String(req.body.focusSymbol).trim().toUpperCase() : undefined;
+      if (!query || !portfolio) {
+        return res.status(400).json({ error: "Missing query or portfolio payload." });
+      }
+      const payload = await queryIntelligenceBrainServer({ query, portfolio, focusSymbol });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] brain error:", e);
+      res.status(500).json({ error: e?.message || "Intelligence Core brain synthesis failed." });
     }
   });
 
@@ -930,8 +1097,12 @@ Return ONLY valid JSON.`;
   }
 
   marketStreamService.startWorker();
+  startMediaDiscoveryScheduler();
+  startIntelligenceLearningScheduler();
 
   const shutdown = () => {
+    stopIntelligenceLearningScheduler();
+    stopMediaDiscoveryScheduler();
     marketStreamService.stopWorker();
     httpServer.close(() => {
       process.exit(0);

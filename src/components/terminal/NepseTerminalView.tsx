@@ -77,6 +77,7 @@ import {
 } from '../../services/institutionalSmartMoney';
 import { NepseNewsWorkspace } from '../news/NepseNewsWorkspace';
 import { StrategyLabWorkspace } from '../strategy/StrategyLabWorkspace';
+import { IntelligenceCoreWorkspace } from '../intelligence/IntelligenceCoreWorkspace';
 import { OneClickTradeModal } from './OneClickTradeModal';
 import { StockContextMenu } from './StockContextMenu';
 
@@ -1333,7 +1334,7 @@ export const NepseTerminalView: React.FC<Props> = ({
                         {panelMode === 'depth_flow'
                           ? 'Order Book & Broker Flow'
                           : panelMode === 'regime'
-                          ? '5-State Regime & Markov'
+                          ? '6-State Regime & Markov'
                           : 'Company News & Filings'}
                       </div>
                     </div>
@@ -2232,6 +2233,28 @@ export const NepseTerminalView: React.FC<Props> = ({
             onOpenChart={(sym) => {
               if (onSelectChartSymbol) onSelectChartSymbol(sym);
               onSelectSection('technical_chart');
+            }}
+          />
+        )}
+
+        {/* NEPSE MARKET INTELLIGENCE CORE SECTION */}
+        {activeSection === 'intelligence' && (
+          <IntelligenceCoreWorkspace
+            stocks={stocks}
+            watchlistSymbols={watchlistSymbols}
+            onInspectTicker={(sym) => {
+              const found = stocks.find((s) => s.symbol === sym);
+              if (found) handleInspectDrawer(found);
+            }}
+            onOpenChart={(sym) => {
+              if (onSelectChartSymbol) onSelectChartSymbol(sym);
+              onSelectSection('technical_chart');
+            }}
+            onOpenBroker={(brokerNo) => {
+              setBrokerSubTab('floorsheet');
+              setFsSymbolFilter('');
+              setFsBrokerFilter(String(brokerNo));
+              onSelectSection('brokers');
             }}
           />
         )}

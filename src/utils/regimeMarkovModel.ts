@@ -2,6 +2,7 @@ import type { NepseStock } from '../data/nepseData';
 import type { SymbolFloorsheetFlowMetric } from '../services/institutionalSmartMoney';
 
 export type RegimeId =
+  | 'ACCUMULATION'
   | 'BREAKOUT'
   | 'MARKUP'
   | 'SIDEWAYS'
@@ -9,6 +10,7 @@ export type RegimeId =
   | 'BREAKDOWN';
 
 export const REGIME_IDS: RegimeId[] = [
+  'ACCUMULATION',
   'BREAKOUT',
   'MARKUP',
   'SIDEWAYS',
@@ -28,6 +30,15 @@ export const REGIME_META: Record<
     hex: string;
   }
 > = {
+  ACCUMULATION: {
+    label: 'Institutional Accumulation',
+    shortLabel: 'Accumulation',
+    description: 'Tight volatility box with quiet positive volume absorption (OBV/OFI > 0) and stabilizing base prior to breakout.',
+    colorClass: 'text-teal-400',
+    badgeClass: 'bg-teal-500/15 text-teal-300 border border-teal-500/40',
+    barColor: 'bg-teal-500',
+    hex: '#14b8a6'
+  },
   BREAKOUT: {
     label: 'Bullish Breakout',
     shortLabel: 'Breakout',
@@ -216,29 +227,35 @@ interface GaussianStateParams {
 }
 
 const STATE_GAUSSIAN_PARAMS: Record<RegimeId, GaussianStateParams> = {
+  ACCUMULATION: {
+    // Compressed base / early pre-breakout absorption: neutral breakout impulse, mild positive slope/ER, positive volume absorption / OFI
+    mu:     [ 0.08,  0.14,  0.12, -0.02,  0.14,  0.56],
+    sigma:  [ 0.42,  0.24,  0.24,  0.12,  0.52,  0.46],
+    weight: [ 1.35,  1.45,  1.40,  1.15,  1.10,  1.95]
+  },
   BREAKOUT: {
     // Requires positive decayed breakout impulse B_t, strong short-term efficiency, upward slope, elevated volume & top-of-range close
-    mu:     [ 1.35,  0.52,  0.48,  0.07,  0.50,  0.58],
+    mu:     [ 1.35,  0.52,  0.48,  0.07,  0.50,  0.62],
     sigma:  [ 0.52,  0.30,  0.35,  0.14,  0.58,  0.55],
     weight: [ 2.90,  1.15,  1.05,  0.65,  1.30,  1.10]
   },
   MARKUP: {
     // Persistent positive trend: positive short/medium ER, solid upward slope, H > 0.50
-    mu:     [ 0.32,  0.56,  0.42,  0.09,  0.12,  0.38],
+    mu:     [ 0.34,  0.56,  0.42,  0.09,  0.12,  0.38],
     sigma:  [ 0.48,  0.24,  0.26,  0.11,  0.58,  0.55],
     weight: [ 1.00,  1.85,  1.80,  1.25,  0.70,  1.00]
   },
   SIDEWAYS: {
-    // Zero/decayed breakout impulse, low local |ER|, near-zero 8D slope, mean-reverting H <= 0.50
-    mu:     [ 0.00,  0.00,  0.00, -0.05, -0.10,  0.00],
-    sigma:  [ 0.40,  0.25,  0.24,  0.12,  0.62,  0.65],
-    weight: [ 1.65,  1.85,  1.85,  1.45,  0.75,  0.85]
+    // Zero/decayed breakout impulse, low local |ER|, near-zero 8D slope, mean-reverting H <= 0.50, balanced flow
+    mu:     [ 0.00,  0.00,  0.00, -0.06, -0.18, -0.02],
+    sigma:  [ 0.38,  0.24,  0.23,  0.12,  0.58,  0.50],
+    weight: [ 1.65,  1.85,  1.85,  1.45,  0.85,  1.25]
   },
   DISTRIBUTION: {
     // Rollover from prior highs: negative pullback/orderflow or slipping local slope
-    mu:     [-0.22, -0.26, -0.24, -0.02,  0.12, -0.62],
+    mu:     [-0.22, -0.26, -0.24, -0.02,  0.12, -0.64],
     sigma:  [ 0.50,  0.26,  0.26,  0.12,  0.62,  0.52],
-    weight: [ 1.05,  1.35,  1.50,  0.85,  0.75,  1.80]
+    weight: [ 1.05,  1.35,  1.50,  0.85,  0.75,  1.85]
   },
   BREAKDOWN: {
     // Negative breakdown impulse B_t, strongly negative ER and slope, negative orderflow
@@ -248,13 +265,14 @@ const STATE_GAUSSIAN_PARAMS: Record<RegimeId, GaussianStateParams> = {
   }
 };
 
-// Baseline Structural Markov Transition Matrix T₀ (rows sum to 1.00)
+// Baseline Structural 6x6 Markov Transition Matrix T₀ (rows sum to 1.00)
 const BASE_TRANSITION_MATRIX: Record<RegimeId, Record<RegimeId, number>> = {
-  BREAKOUT:     { BREAKOUT: 0.36, MARKUP: 0.42, SIDEWAYS: 0.16, DISTRIBUTION: 0.04, BREAKDOWN: 0.02 },
-  MARKUP:       { BREAKOUT: 0.09, MARKUP: 0.72, SIDEWAYS: 0.11, DISTRIBUTION: 0.06, BREAKDOWN: 0.02 },
-  SIDEWAYS:     { BREAKOUT: 0.09, MARKUP: 0.07, SIDEWAYS: 0.74, DISTRIBUTION: 0.06, BREAKDOWN: 0.04 },
-  DISTRIBUTION: { BREAKOUT: 0.02, MARKUP: 0.06, SIDEWAYS: 0.24, DISTRIBUTION: 0.54, BREAKDOWN: 0.14 },
-  BREAKDOWN:    { BREAKOUT: 0.02, MARKUP: 0.03, SIDEWAYS: 0.16, DISTRIBUTION: 0.11, BREAKDOWN: 0.68 }
+  ACCUMULATION: { ACCUMULATION: 0.62, BREAKOUT: 0.17, MARKUP: 0.11, SIDEWAYS: 0.07, DISTRIBUTION: 0.02, BREAKDOWN: 0.01 },
+  BREAKOUT:     { ACCUMULATION: 0.06, BREAKOUT: 0.34, MARKUP: 0.42, SIDEWAYS: 0.12, DISTRIBUTION: 0.04, BREAKDOWN: 0.02 },
+  MARKUP:       { ACCUMULATION: 0.05, BREAKOUT: 0.09, MARKUP: 0.69, SIDEWAYS: 0.09, DISTRIBUTION: 0.06, BREAKDOWN: 0.02 },
+  SIDEWAYS:     { ACCUMULATION: 0.15, BREAKOUT: 0.07, MARKUP: 0.06, SIDEWAYS: 0.62, DISTRIBUTION: 0.06, BREAKDOWN: 0.04 },
+  DISTRIBUTION: { ACCUMULATION: 0.05, BREAKOUT: 0.02, MARKUP: 0.05, SIDEWAYS: 0.21, DISTRIBUTION: 0.53, BREAKDOWN: 0.14 },
+  BREAKDOWN:    { ACCUMULATION: 0.10, BREAKOUT: 0.02, MARKUP: 0.02, SIDEWAYS: 0.12, DISTRIBUTION: 0.10, BREAKDOWN: 0.64 }
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -538,13 +556,26 @@ function extractFeaturesAtIndex(
 
   const breakoutDecay = clamp(upImpulse - dnImpulse, -2.2, 2.2);
 
-  // Pullback / Flow feature: distance from 15D high normalized + optional floorsheet OFI (only applied at live tail)
+  // Historical Volume-Weighted Absorption Drift (10-bar OBV/impulse balance) + range position + optional live OFI
+  let accumNum = 0;
+  let accumDen = 0;
+  for (let j = Math.max(1, idx - 9); j <= idx; j++) {
+    const prevC = closes[j - 1] > 0 ? closes[j - 1] : closes[j];
+    const normRet = prevC > 0 ? clamp(((closes[j] - prevC) / prevC) / Math.max(0.01, sigma20), -2.5, 2.5) : 0;
+    const vw = medVol > 0 && volumes[j] > 0 ? clamp(volumes[j] / medVol, 0.35, 2.4) : 1.0;
+    accumNum += normRet * vw;
+    accumDen += vw;
+  }
+  const volAccumDrift = accumDen > 0 ? clamp(accumNum / accumDen, -1.2, 1.2) : 0;
   const hi15 = Math.max(...closes.slice(Math.max(0, idx - 14), idx + 1));
   const lo15 = Math.min(...closes.slice(Math.max(0, idx - 14), idx + 1));
   const span15 = Math.max(1e-6, hi15 - lo15);
   const rangePos15 = ((closes[idx] - lo15) / span15) * 2 - 1;
+  const compressionSupport = bbwPercentile <= 0.45 && volAccumDrift > 0 ? (0.45 - bbwPercentile) * 0.45 : 0;
   const pullbackZ =
-    liveOFI !== null ? clamp(0.65 * rangePos15 + 0.55 * liveOFI, -1.5, 1.5) : clamp(rangePos15 * 0.85, -1.5, 1.5);
+    liveOFI !== null
+      ? clamp(0.45 * rangePos15 + 0.55 * liveOFI + 0.35 * volAccumDrift + compressionSupport, -1.6, 1.6)
+      : clamp(0.50 * rangePos15 + 0.60 * volAccumDrift + compressionSupport, -1.6, 1.6);
 
   return {
     vec: [breakoutDecay, er14, slopeZ10, hurst - 0.5, logRvol, pullbackZ],
@@ -568,8 +599,8 @@ function extractFeaturesAtIndex(
 }
 
 /**
- * State-dependent 5×5 Markov Transition Matrix T(x_t) driven by squeeze compression,
- * breakout age decay, relative volume, and floorsheet OFI.
+ * State-dependent 6×6 Markov Transition Matrix T(x_t) driven by squeeze compression,
+ * accumulation absorption, breakout age decay, relative volume, and floorsheet OFI.
  */
 function buildAdaptiveTransitionMatrix(feat: ExtractedBarFeatures): {
   matrix: Record<RegimeId, Record<RegimeId, number>>;
@@ -577,44 +608,45 @@ function buildAdaptiveTransitionMatrix(feat: ExtractedBarFeatures): {
 } {
   const drivers: Array<{ driver: string; effect: string; deltaMagnitude: string }> = [];
 
-  // Deep-copy baseline logits = log(T0)
-  const out: Record<RegimeId, Record<RegimeId, number>> = {
-    BREAKOUT: { ...BASE_TRANSITION_MATRIX.BREAKOUT },
-    MARKUP: { ...BASE_TRANSITION_MATRIX.MARKUP },
-    SIDEWAYS: { ...BASE_TRANSITION_MATRIX.SIDEWAYS },
-    DISTRIBUTION: { ...BASE_TRANSITION_MATRIX.DISTRIBUTION },
-    BREAKDOWN: { ...BASE_TRANSITION_MATRIX.BREAKDOWN }
-  };
-
-  // Convert to log-space adjustments
-  const logMat: Record<RegimeId, Record<RegimeId, number>> = {} as any;
+  // Deep-copy baseline probabilities across all 6 states
+  const out = {} as Record<RegimeId, Record<RegimeId, number>>;
+  const logMat = {} as Record<RegimeId, Record<RegimeId, number>>;
   for (const r of REGIME_IDS) {
-    logMat[r] = {} as any;
+    out[r] = { ...BASE_TRANSITION_MATRIX[r] };
+    logMat[r] = {} as Record<RegimeId, number>;
     for (const c of REGIME_IDS) {
       logMat[r][c] = Math.log(Math.max(1e-4, out[r][c]));
     }
   }
 
-  // 1. Volatility Squeeze + Volume/Flow Catalyst boosts SIDEWAYS -> BREAKOUT or SIDEWAYS -> BREAKDOWN
-  const squeezeIntensity = clamp((0.40 - feat.bbwPercentile) / 0.40, 0, 1);
+  // 1. Volatility Squeeze + Volume/Absorption Catalyst elevates ACCUMULATION -> BREAKOUT & SIDEWAYS -> ACCUMULATION
+  const squeezeIntensity = clamp((0.42 - feat.bbwPercentile) / 0.42, 0, 1);
   const volBoost = clamp(Math.log(Math.max(0.5, feat.rvol)), -0.35, 1.2);
-  const bullishBias = clamp(feat.slopeZ10 * 0.45 + (feat.ofi ?? 0) * 0.75 + feat.er14 * 0.4, -0.9, 0.9);
+  const bullishBias = clamp(feat.slopeZ10 * 0.45 + (feat.ofi ?? 0) * 0.75 + feat.er14 * 0.4 + feat.pullbackZ * 0.3, -1.0, 1.0);
+
+  if (squeezeIntensity > 0.15 && bullishBias > 0.08) {
+    const accumShift = clamp(0.45 * squeezeIntensity + 0.40 * bullishBias, 0, 0.85);
+    logMat.SIDEWAYS.ACCUMULATION += accumShift;
+    logMat.ACCUMULATION.ACCUMULATION += accumShift * 0.35;
+    logMat.BREAKDOWN.ACCUMULATION += accumShift * 0.45;
+  }
 
   if (squeezeIntensity > 0.15 || feat.rvol > 1.25) {
     const deltaUp = Math.max(0, 0.65 * squeezeIntensity + 0.45 * Math.max(0, volBoost) + 0.45 * Math.max(0, bullishBias));
     const deltaDn = Math.max(0, 0.45 * squeezeIntensity + 0.40 * Math.max(0, volBoost) + 0.45 * Math.max(0, -bullishBias));
-    logMat.SIDEWAYS.BREAKOUT += deltaUp;
+    logMat.ACCUMULATION.BREAKOUT += deltaUp * 1.1;
+    logMat.SIDEWAYS.BREAKOUT += deltaUp * 0.9;
     logMat.SIDEWAYS.BREAKDOWN += deltaDn;
     if (deltaUp > 0.25) {
       drivers.push({
         driver: `BBW Squeeze (${Math.round(feat.bbwPercentile * 100)}th pct) & RVOL ${feat.rvol.toFixed(2)}×`,
-        effect: 'Elevates Sideways → Bullish Breakout hazard',
+        effect: 'Elevates Accumulation / Sideways → Bullish Breakout hazard',
         deltaMagnitude: `+${(deltaUp * 12).toFixed(1)}% log-odds`
       });
     }
   }
 
-  // 2. Breakout Age Exhaustion shifts BREAKOUT -> SIDEWAYS & BREAKOUT -> MARKUP as tau grows
+  // 2. Breakout Age Exhaustion shifts BREAKOUT -> SIDEWAYS & MARKUP as tau grows
   if (feat.breakoutAgeUp !== null && feat.breakoutAgeUp >= 3) {
     const ageDecayShift = clamp((feat.breakoutAgeUp - 2) * 0.18, 0, 1.2);
     logMat.BREAKOUT.SIDEWAYS += ageDecayShift;
@@ -627,20 +659,22 @@ function buildAdaptiveTransitionMatrix(feat: ExtractedBarFeatures): {
     });
   }
 
-  // 3. Mean-Reverting Hurst (< 0.47) reinforces SIDEWAYS persistence
+  // 3. Mean-Reverting Hurst (< 0.47) reinforces SIDEWAYS & ACCUMULATION base persistence
   if (feat.hurst < 0.47) {
     const mrShift = clamp((0.47 - feat.hurst) * 3.2, 0, 0.75);
     logMat.SIDEWAYS.SIDEWAYS += mrShift;
+    logMat.ACCUMULATION.ACCUMULATION += mrShift * 0.45;
     logMat.MARKUP.SIDEWAYS += mrShift * 0.55;
     drivers.push({
       driver: `Mean-Reverting Hurst H = ${feat.hurst.toFixed(2)} (VR₅ = ${feat.vr5.toFixed(2)})`,
-      effect: 'Reinforces Sideways stationary box persistence',
+      effect: 'Reinforces stationary box & accumulation base persistence',
       deltaMagnitude: `+${(mrShift * 15).toFixed(1)}% retention`
     });
   } else if (feat.hurst > 0.55 && feat.slopeZ10 > 0.15) {
     const trendShift = clamp((feat.hurst - 0.55) * 3.0, 0, 0.70);
     logMat.MARKUP.MARKUP += trendShift;
     logMat.BREAKOUT.MARKUP += trendShift * 0.65;
+    logMat.ACCUMULATION.MARKUP += trendShift * 0.45;
     drivers.push({
       driver: `Persistent Trend H = ${feat.hurst.toFixed(2)} & ER₁₄ = ${feat.er14.toFixed(2)}`,
       effect: 'Sustains Trending Expansion persistence',
@@ -648,30 +682,42 @@ function buildAdaptiveTransitionMatrix(feat: ExtractedBarFeatures): {
     });
   }
 
-  // 4. Negative Distribution / Orderflow Pressure elevates MARKUP -> DISTRIBUTION & DISTRIBUTION -> BREAKDOWN
+  // 4. Negative Distribution / Orderflow Pressure vs Positive Absorption Flow
   if (feat.pullbackZ < -0.35 || (feat.ofi !== null && feat.ofi < -0.20)) {
     const distShift = clamp(-feat.pullbackZ * 0.55 + Math.max(0, -(feat.ofi ?? 0)) * 0.70, 0, 1.0);
     logMat.MARKUP.DISTRIBUTION += distShift;
+    logMat.ACCUMULATION.DISTRIBUTION += distShift * 0.50;
     logMat.DISTRIBUTION.BREAKDOWN += distShift * 0.75;
     drivers.push({
       driver: `Supply Pressure / Pullback Z = ${feat.pullbackZ.toFixed(2)}`,
       effect: 'Raises Distribution → Breakdown rollover risk',
       deltaMagnitude: `+${(distShift * 11).toFixed(1)}% rollover`
     });
+  } else if (feat.pullbackZ > 0.35 && feat.er14 >= -0.05 && feat.er14 < 0.45) {
+    const absorptionLift = clamp(feat.pullbackZ * 0.50 + Math.max(0, feat.ofi ?? 0) * 0.60, 0, 0.90);
+    logMat.SIDEWAYS.ACCUMULATION += absorptionLift * 0.75;
+    logMat.ACCUMULATION.BREAKOUT += absorptionLift * 0.55;
+    drivers.push({
+      driver: `Net Absorption Flow Φ = +${feat.pullbackZ.toFixed(2)}`,
+      effect: 'Drives Sideways → Accumulation → Breakout rotation',
+      deltaMagnitude: `+${(absorptionLift * 13).toFixed(1)}% absorption`
+    });
   }
 
-  // Softmax normalize every row to exact stochastic transition probabilities
+  // Softmax normalize every row to exact stochastic transition probabilities (Σ = 1.000)
   for (const r of REGIME_IDS) {
     const rowVals = REGIME_IDS.map((c) => logMat[r][c]);
     const maxLog = Math.max(...rowVals);
     let sumExp = 0;
-    const exps: Record<RegimeId, number> = {} as any;
+    const exps = {} as Record<RegimeId, number>;
     for (const c of REGIME_IDS) {
-      exps[c] = Math.exp(logMat[r][c] - maxLog);
+      const val = Math.exp(logMat[r][c] - maxLog);
+      exps[c] = Number.isFinite(val) ? val : 1;
       sumExp += exps[c];
     }
+    const safeDenom = sumExp > 0 ? sumExp : REGIME_IDS.length;
     for (const c of REGIME_IDS) {
-      out[r][c] = exps[c] / sumExp;
+      out[r][c] = exps[c] / safeDenom;
     }
   }
 
@@ -682,19 +728,20 @@ function multiplyProbByMatrix(
   p: Record<RegimeId, number>,
   T: Record<RegimeId, Record<RegimeId, number>>
 ): Record<RegimeId, number> {
-  const next: Record<RegimeId, number> = {
-    BREAKOUT: 0,
-    MARKUP: 0,
-    SIDEWAYS: 0,
-    DISTRIBUTION: 0,
-    BREAKDOWN: 0
-  };
+  const next = {} as Record<RegimeId, number>;
+  let total = 0;
   for (const j of REGIME_IDS) {
     let acc = 0;
     for (const i of REGIME_IDS) {
-      acc += p[i] * T[i][j];
+      acc += (p[i] || 0) * (T[i][j] || 0);
     }
-    next[j] = acc;
+    next[j] = Number.isFinite(acc) ? Math.max(0, acc) : 0;
+    total += next[j];
+  }
+  if (total > 0) {
+    for (const j of REGIME_IDS) next[j] /= total;
+  } else {
+    for (const j of REGIME_IDS) next[j] = 1 / REGIME_IDS.length;
   }
   return next;
 }
@@ -715,15 +762,12 @@ function computeMatrixPower(
   T: Record<RegimeId, Record<RegimeId, number>>,
   steps: number
 ): Record<RegimeId, Record<RegimeId, number>> {
-  let acc: Record<RegimeId, Record<RegimeId, number>> = {
-    BREAKOUT: { ...T.BREAKOUT },
-    MARKUP: { ...T.MARKUP },
-    SIDEWAYS: { ...T.SIDEWAYS },
-    DISTRIBUTION: { ...T.DISTRIBUTION },
-    BREAKDOWN: { ...T.BREAKDOWN }
-  };
+  let acc = {} as Record<RegimeId, Record<RegimeId, number>>;
+  for (const r of REGIME_IDS) {
+    acc[r] = { ...T[r] };
+  }
   for (let s = 1; s < steps; s++) {
-    const next: Record<RegimeId, Record<RegimeId, number>> = {} as any;
+    const next = {} as Record<RegimeId, Record<RegimeId, number>>;
     for (const r of REGIME_IDS) {
       next[r] = multiplyProbByMatrix(acc[r], T);
     }
@@ -858,13 +902,14 @@ export function computeStockRegimeModel(
         )
       : null;
 
-  // Run sequential forward Bayesian filter + 1-step walk-forward evaluation across full available history (up to ~70 bars)
-  const startFilterIdx = Math.max(2, n - 70);
+  // Run sequential forward Bayesian filter + 1-step walk-forward evaluation across full available history (up to ~75 bars)
+  const startFilterIdx = n > 3 ? Math.max(2, n - 75) : 0;
   let prior: Record<RegimeId, number> = {
-    BREAKOUT: 0.12,
-    MARKUP: 0.22,
-    SIDEWAYS: 0.42,
-    DISTRIBUTION: 0.14,
+    ACCUMULATION: 0.16,
+    BREAKOUT: 0.10,
+    MARKUP: 0.20,
+    SIDEWAYS: 0.32,
+    DISTRIBUTION: 0.12,
     BREAKDOWN: 0.10
   };
 
@@ -953,21 +998,13 @@ export function computeStockRegimeModel(
   }
   daysInRegime = Math.max(1, daysInRegime);
 
-  // Full-history episode run-length stats for Average State Duration across all 5 states
-  const spellCounts: Record<RegimeId, number> = {
-    BREAKOUT: 0,
-    MARKUP: 0,
-    SIDEWAYS: 0,
-    DISTRIBUTION: 0,
-    BREAKDOWN: 0
-  };
-  const totalStateDays: Record<RegimeId, number> = {
-    BREAKOUT: 0,
-    MARKUP: 0,
-    SIDEWAYS: 0,
-    DISTRIBUTION: 0,
-    BREAKDOWN: 0
-  };
+  // Full-history episode run-length stats for Average State Duration across all 6 states
+  const spellCounts = {} as Record<RegimeId, number>;
+  const totalStateDays = {} as Record<RegimeId, number>;
+  for (const rid of REGIME_IDS) {
+    spellCounts[rid] = 0;
+    totalStateDays[rid] = 0;
+  }
   let prevSpellRegime: RegimeId | null = null;
   for (const pt of fullTimeline) {
     totalStateDays[pt.regime]++;
@@ -1182,16 +1219,25 @@ export function computeStockRegimeModel(
     finalFeatures.lastUpIdx !== null ? closes[finalFeatures.lastUpIdx] : null;
 
   const regimeLabel = REGIME_META[finalRegime].label;
+  const safeBoxRange = Number.isFinite(finalFeatures.boxRange10Pct) ? finalFeatures.boxRange10Pct : 0;
+  const safeBbwPct = Number.isFinite(finalFeatures.bbwPercentile) ? Math.round(finalFeatures.bbwPercentile * 100) : 50;
+  const safeHurst = Number.isFinite(finalFeatures.hurst) ? finalFeatures.hurst : 0.5;
+  const safeEr14 = Number.isFinite(finalFeatures.er14) ? finalFeatures.er14 : 0;
+  const safeRvol = Number.isFinite(finalFeatures.rvol) ? finalFeatures.rvol : 1;
+  const safeVr5 = Number.isFinite(finalFeatures.vr5) ? finalFeatures.vr5 : 1;
+
   const narrativeProof =
-    finalFeatures.breakoutAgeUp !== null && finalFeatures.breakoutAgeUp >= 4 && finalRegime === 'SIDEWAYS'
+    finalRegime === 'ACCUMULATION'
+      ? `Institutional Accumulation detected (${(finalPosterior[finalRegime] * 100).toFixed(1)}% posterior): tight ${safeBoxRange.toFixed(1)}% 10D base (${safeBbwPct}th BBW percentile) with positive absorption Φ=${finalFeatures.pullbackZ.toFixed(2)} and RVOL=${safeRvol.toFixed(2)}×; 5D breakout hazard ${breakoutHazard5DPct.toFixed(1)}%.`
+      : finalFeatures.breakoutAgeUp !== null && finalFeatures.breakoutAgeUp >= 4 && finalRegime === 'SIDEWAYS'
       ? `Last structural breakout fired ${finalFeatures.breakoutAgeUp} sessions ago (${brkDate}, रू ${brkPrice?.toFixed(1)}); decay kernel e^(-λ·${finalFeatures.breakoutAgeUp}) = ${Math.exp(
           -(Math.LN2 / 2.5) * finalFeatures.breakoutAgeUp
-        ).toFixed(2)} + VR(5)=${finalFeatures.vr5.toFixed(2)} confirm Sideways Consolidation (${(
+        ).toFixed(2)} + VR(5)=${safeVr5.toFixed(2)} confirm Sideways Consolidation (${(
           finalPosterior[finalRegime] * 100
         ).toFixed(1)}%).`
-      : `${regimeLabel} posterior ${(finalPosterior[finalRegime] * 100).toFixed(1)}% driven by ER₁₄=${finalFeatures.er14.toFixed(
+      : `${regimeLabel} posterior ${(finalPosterior[finalRegime] * 100).toFixed(1)}% driven by ER₁₄=${safeEr14.toFixed(
           2
-        )}, H=${finalFeatures.hurst.toFixed(2)}, and RVOL=${finalFeatures.rvol.toFixed(2)}×; 5D flip risk ${flipRiskPct.toFixed(1)}%.`;
+        )}, H=${safeHurst.toFixed(2)}, and RVOL=${safeRvol.toFixed(2)}×; 5D flip risk ${flipRiskPct.toFixed(1)}%.`;
 
   return {
     symbol: stock.symbol,

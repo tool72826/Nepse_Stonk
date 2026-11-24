@@ -8,6 +8,7 @@ import { Loader2, RefreshCw, Bell, Maximize2, Minimize2, PanelRightClose, Chevro
 import { spatialAudio } from './utils/spatialAudio';
 import { normalizeAndClassifyStock, partitionStocksByAssetClass } from './utils/securityClassifier';
 import { NepseTerminalView } from './components/terminal/NepseTerminalView';
+import { RiskOsWorkspace } from './components/riskos/RiskOsWorkspace';
 import { MarketAlertsModal } from './components/xr/MarketAlertsModal';
 import {
   ReportData,
@@ -331,31 +332,52 @@ export default function App() {
           </div>
         )}
 
-        {/* NEPSE WORKSPACE */}
+        {/* NEPSE WORKSPACE / DIRECT TOP-LEVEL RISK OS */}
         <div className="absolute inset-0 overflow-y-auto z-10">
-          <NepseTerminalView
-            stocks={stocks}
-            partitionedAssets={partitionedAssets}
-            marketSummary={marketSummary}
-            activeSection={activeSection}
-            onSelectSection={(section) => setActiveSection(section)}
-            chartTargetSymbol={chartTargetSymbol}
-            onSelectChartSymbol={(sym) => {
-              setChartTargetSymbol(sym);
-              setActiveTicker(sym);
-            }}
-            brokerJumpRequest={brokerJumpRequest}
-            onSelectStock={(stock) => {
-              setSelectedStock(stock);
-              setChartTargetSymbol(stock.symbol);
-              spatialAudio.playSelect(true);
-            }}
-            activeDrawerSymbol={selectedStock?.symbol || null}
-            watchlistSymbols={watchlistSymbols}
-            onToggleWatchlist={toggleWatchlist}
-            onClearWatchlist={clearWatchlist}
-            onViewReport={handleViewReport}
-          />
+          {activeSection === 'risk_os' ? (
+            <div className="min-h-full bg-[#090b0e] text-stone-200">
+              <div className="max-w-[1780px] mx-auto px-4 pt-4">
+                <RiskOsWorkspace
+                  stocks={stocks}
+                  watchlistSymbols={watchlistSymbols}
+                  onInspectTicker={(sym) => {
+                    const found = stocks.find((s) => s.symbol === sym);
+                    if (found) {
+                      setSelectedStock(found);
+                      setActiveTicker(found.symbol);
+                      setChartTargetSymbol(found.symbol);
+                      spatialAudio.playSelect(true);
+                    }
+                  }}
+                  onOpenChart={handleOpenTechnicalChart}
+                />
+              </div>
+            </div>
+          ) : (
+            <NepseTerminalView
+              stocks={stocks}
+              partitionedAssets={partitionedAssets}
+              marketSummary={marketSummary}
+              activeSection={activeSection}
+              onSelectSection={(section) => setActiveSection(section)}
+              chartTargetSymbol={chartTargetSymbol}
+              onSelectChartSymbol={(sym) => {
+                setChartTargetSymbol(sym);
+                setActiveTicker(sym);
+              }}
+              brokerJumpRequest={brokerJumpRequest}
+              onSelectStock={(stock) => {
+                setSelectedStock(stock);
+                setChartTargetSymbol(stock.symbol);
+                spatialAudio.playSelect(true);
+              }}
+              activeDrawerSymbol={selectedStock?.symbol || null}
+              watchlistSymbols={watchlistSymbols}
+              onToggleWatchlist={toggleWatchlist}
+              onClearWatchlist={clearWatchlist}
+              onViewReport={handleViewReport}
+            />
+          )}
         </div>
 
         {/* Selected Stock Detail Inspection Drawer (Docked cleanly inside viewport below header) */}

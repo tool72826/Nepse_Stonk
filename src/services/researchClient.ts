@@ -1,9 +1,12 @@
 import type {
   AgmVideoSummary,
+  CommunityUploadVetResponse,
   CompanyDossier,
   CorporatePersonProfile,
   CorporatePublication,
   MarketNewsFeedPayload,
+  MediaEngineStatus,
+  PodcastAudioBrief,
   VettedVideoBriefing
 } from '../types/researchAndStrategy';
 import {
@@ -83,7 +86,14 @@ export async function fetchMarketNewsFeed(options?: {
       articles: Array.isArray(payload.articles) ? payload.articles : [],
       agmBriefings: Array.isArray(payload.agmBriefings) ? payload.agmBriefings : [],
       vettedVideos: Array.isArray(payload.vettedVideos) ? payload.vettedVideos : [],
-      publications: Array.isArray(payload.publications) ? payload.publications : []
+      podcasts: Array.isArray(payload.podcasts) ? payload.podcasts : [],
+      publications: Array.isArray(payload.publications) ? payload.publications : [],
+      trendingTopics: Array.isArray(payload.trendingTopics) ? payload.trendingTopics : [],
+      tickerSentimentTrends:
+        payload.tickerSentimentTrends && typeof payload.tickerSentimentTrends === 'object'
+          ? payload.tickerSentimentTrends
+          : {},
+      engineStatus: payload.engineStatus
     };
 
     if (auth.currentUser?.emailVerified) {
@@ -93,11 +103,13 @@ export async function fetchMarketNewsFeed(options?: {
       if (
         normalized.agmBriefings.length > 0 ||
         normalized.vettedVideos.length > 0 ||
+        normalized.podcasts.length > 0 ||
         normalized.publications.length > 0
       ) {
         void syncVettedMediaToFirestoreCache({
           agmBriefings: normalized.agmBriefings,
           vettedVideos: normalized.vettedVideos,
+          podcasts: normalized.podcasts,
           publications: normalized.publications
         }).catch(() => {});
       }
@@ -112,6 +124,7 @@ export async function fetchMarketNewsFeed(options?: {
       fallbackArticles.length > 0 ||
       fallbackMedia.agmBriefings.length > 0 ||
       fallbackMedia.vettedVideos.length > 0 ||
+      fallbackMedia.podcasts.length > 0 ||
       fallbackMedia.publications.length > 0
     ) {
       return {
@@ -121,7 +134,10 @@ export async function fetchMarketNewsFeed(options?: {
         articles: fallbackArticles,
         agmBriefings: fallbackMedia.agmBriefings,
         vettedVideos: fallbackMedia.vettedVideos,
-        publications: fallbackMedia.publications
+        podcasts: fallbackMedia.podcasts,
+        publications: fallbackMedia.publications,
+        trendingTopics: [],
+        tickerSentimentTrends: {}
       };
     }
     throw err;
@@ -138,6 +154,7 @@ export async function vetTickerMedia(
   isWebGrounded: boolean;
   agmBriefings: AgmVideoSummary[];
   vettedVideos: VettedVideoBriefing[];
+  podcasts: PodcastAudioBrief[];
   publications: CorporatePublication[];
   keyPeople: CorporatePersonProfile[];
 }> {
@@ -155,10 +172,29 @@ export async function vetTickerMedia(
     void syncVettedMediaToFirestoreCache({
       agmBriefings: data.agmBriefings,
       vettedVideos: data.vettedVideos,
+      podcasts: data.podcasts,
       publications: data.publications
     }).catch(() => {});
   }
   return data;
+}
+
+export async function vetCommunityVideoLink(params: {
+  youtubeUrl: string;
+  tickerHints?: string[];
+  userNote?: string;
+  acceptedDisclaimer: boolean;
+}): Promise<CommunityUploadVetResponse> {
+  const res = await fetch('/api/research/videos/vet-submission', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  if (!res.ok) {
+    const errPayload = await res.json().catch(() => null);
+    throw new Error(errPayload?.error || `Submission vetting failed (${res.status})`);
+  }
+  return res.json();
 }
 
 export async function fetchCorporatePeople(
@@ -179,4 +215,42 @@ export async function fetchCorporatePeople(
     throw new Error(`Corporate people request failed (${res.status})`);
   }
   return res.json();
+}
+
+export async function fetchMediaEngineStatus(): Promise<MediaEngineStatus> {
+  const res = await fetch('/api/research/engine-status');
+  if (!res.ok) {
+    throw new Error(`Engine status request failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function triggerMediaEngineSweep(): Promise<{
+  status: MediaEngineStatus;
+  feed: MarketNewsFeedPayload;
+}> {
+  const res = await fetch('/api/research/engine-run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  });
+  if (!res.ok) {
+    const errPayload = await res.json().catch(() => null);
+    throw new Error(errPayload?.error || `Engine sweep failed (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    status: MediaEngineStatus;
+    feed: MarketNewsFeedPayload;
+  };
+  if (auth.currentUser?.emailVerified && data.feed) {
+    if (data.feed.articles?.length > 0) {
+      void syncNewsToFirestoreCache(data.feed.articles).catch(() => {});
+    }
+    void syncVettedMediaToFirestoreCache({
+      agmBriefings: data.feed.agmBriefings,
+      vettedVideos: data.feed.vettedVideos,
+      podcasts: data.feed.podcasts,
+      publications: data.feed.publications
+    }).catch(() => {});
+  }
+  return data;
 }

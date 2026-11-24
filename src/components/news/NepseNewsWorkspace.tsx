@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Newspaper,
   Search,
@@ -12,25 +13,50 @@ import {
   Video,
   ShieldCheck,
   ShieldAlert,
-  AlertTriangle,
   ScrollText,
-  Sparkles
+  Sparkles,
+  Headphones,
+  UserCheck,
+  Upload
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
   AgmVideoSummary,
+  CommunityUploadVideo,
   CorporatePublication,
   EditorialNewsArticle,
-  VettedVideoBriefing
+  MarketNewsFeedPayload,
+  MediaEngineStatus,
+  PodcastAudioBrief,
+  TickerSentimentTrend,
+  TrendingTopicItem,
+  VettedVideoBriefing,
+  VettingVerdict
 } from '../../types/researchAndStrategy';
-import { fetchMarketNewsFeed, vetTickerMedia } from '../../services/researchClient';
+import {
+  fetchMarketNewsFeed,
+  fetchMediaEngineStatus,
+  triggerMediaEngineSweep,
+  vetTickerMedia
+} from '../../services/researchClient';
+import {
+  deleteCommunityVideoFromCloud,
+  readCommunityVideosFromCloud,
+  reportCommunityVideoToCloud,
+  subscribeAuthUser
+} from '../../lib/firebase';
 import { InAppArticleReader } from './InAppArticleReader';
 import {
   AgmVideoSummaryReader,
+  CommunityUploadReader,
+  PodcastAudioReader,
   PublicationInAppReader,
   VERDICT_META,
   VettedYouTubeReader
 } from './MediaIntelligenceReader';
+import { CommunityVideoUploadPanel } from './CommunityVideoUploadPanel';
+import { TickerSentimentSparkline } from './TickerSentimentSparkline';
+import { TrendingTopicsSidebar } from './TrendingTopicsSidebar';
 
 interface Props {
   stocks: NepseStock[];
@@ -70,6 +96,26 @@ type UnifiedFeedItem =
       video: VettedVideoBriefing;
     }
   | {
+      kind: 'PODCAST';
+      id: string;
+      title: string;
+      summary: string;
+      sourceLabel: string;
+      dateLabel: string;
+      symbols: string[];
+      podcast: PodcastAudioBrief;
+    }
+  | {
+      kind: 'COMMUNITY_UPLOAD';
+      id: string;
+      title: string;
+      summary: string;
+      sourceLabel: string;
+      dateLabel: string;
+      symbols: string[];
+      upload: CommunityUploadVideo;
+    }
+  | {
       kind: 'PUBLICATION';
       id: string;
       title: string;
@@ -83,7 +129,9 @@ type UnifiedFeedItem =
 const CATEGORY_TABS = [
   { id: 'ALL', label: 'All Coverage' },
   { id: 'AGM_VIDEOS', label: 'AGM Videos & Summaries' },
-  { id: 'VETTED_YOUTUBE', label: 'Vetted YouTube' },
+  { id: 'MARKET_VIDEOS', label: 'Verified Market Videos' },
+  { id: 'PODCASTS_AUDIO', label: 'Podcasts & Audio' },
+  { id: 'COMMUNITY_UPLOADS', label: 'Community Uploads' },
   { id: 'NEWSLETTERS', label: 'Newsletters' },
   { id: 'OFFICIAL_NOTICES', label: 'Official Notices' },
   { id: 'PROJECTS_CAPEX', label: 'Projects & Capex' },
@@ -96,17 +144,22 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
   onInspectTicker,
   onOpenChart
 }) => {
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const [articles, setArticles] = useState<EditorialNewsArticle[]>([]);
   const [agmBriefings, setAgmBriefings] = useState<AgmVideoSummary[]>([]);
   const [vettedVideos, setVettedVideos] = useState<VettedVideoBriefing[]>([]);
+  const [podcasts, setPodcasts] = useState<PodcastAudioBrief[]>([]);
+  const [communityUploads, setCommunityUploads] = useState<CommunityUploadVideo[]>([]);
   const [publications, setPublications] = useState<CorporatePublication[]>([]);
+  const [trendingTopics, setTrendingTopics] = useState<TrendingTopicItem[]>([]);
+  const [tickerSentimentTrends, setTickerSentimentTrends] = useState<Record<string, TickerSentimentTrend>>({});
   const [outlets, setOutlets] = useState<string[]>([]);
   const [researchedAt, setResearchedAt] = useState<string | null>(null);
+  const [engineStatus, setEngineStatus] = useState<MediaEngineStatus | null>(null);
   const [isWebGrounded, setIsWebGrounded] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isVettingTicker, setIsVettingTicker] = useState(false);
-  const [vetTickerInput, setVetTickerInput] = useState('NABIL');
+  const [isVettingSearch, setIsVettingSearch] = useState(false);
   const [vetStatusBanner, setVetStatusBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -115,7 +168,30 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
   const [selectedOutlet, setSelectedOutlet] = useState('ALL');
   const [selectedSentiment, setSelectedSentiment] = useState<'ALL' | 'BULLISH' | 'BEARISH' | 'NEUTRAL'>('ALL');
   const [verifiedOnlyFilter, setVerifiedOnlyFilter] = useState(false);
+  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeAuthUser((user) => {
+      setAuthUser(user);
+    });
+  }, []);
+
+  const applyFeedPayload = (data: MarketNewsFeedPayload) => {
+    setArticles(data.articles || []);
+    setAgmBriefings(data.agmBriefings || []);
+    setVettedVideos(data.vettedVideos || []);
+    setPodcasts(data.podcasts || []);
+    setPublications(data.publications || []);
+    setTrendingTopics(data.trendingTopics || []);
+    setTickerSentimentTrends(data.tickerSentimentTrends || {});
+    setOutlets(data.outlets || []);
+    setResearchedAt(data.researchedAt);
+    setIsWebGrounded(data.isWebGrounded);
+    if (data.engineStatus) {
+      setEngineStatus(data.engineStatus);
+    }
+  };
 
   const loadFeed = async (forceRefresh = false) => {
     if (forceRefresh) setIsRefreshing(true);
@@ -123,34 +199,78 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
     setErrorMsg(null);
 
     try {
-      const data = await fetchMarketNewsFeed({ forceRefresh });
-      setArticles(data.articles || []);
-      setAgmBriefings(data.agmBriefings || []);
-      setVettedVideos(data.vettedVideos || []);
-      setPublications(data.publications || []);
-      setOutlets(data.outlets || []);
-      setResearchedAt(data.researchedAt);
-      setIsWebGrounded(data.isWebGrounded);
+      const [data, uploads] = await Promise.all([
+        fetchMarketNewsFeed({ forceRefresh }),
+        readCommunityVideosFromCloud()
+      ]);
+      applyFeedPayload(data);
+      setCommunityUploads(uploads);
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Unable to fetch financial news & media feed.');
+      setErrorMsg(e?.message || 'Unable to fetch financial news, video & podcast feed.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
   };
 
+  const handleRunManualSweep = async () => {
+    setIsRefreshing(true);
+    setErrorMsg(null);
+    setVetStatusBanner(null);
+    try {
+      const [{ status, feed }, uploads] = await Promise.all([
+        triggerMediaEngineSweep(),
+        readCommunityVideosFromCloud()
+      ]);
+      applyFeedPayload(feed);
+      setEngineStatus(status);
+      setCommunityUploads(uploads);
+      if (status.lastCycle) {
+        setVetStatusBanner(status.lastCycle.note);
+      }
+    } catch (e: any) {
+      setErrorMsg(e?.message || 'Unable to execute discovery & verification sweep.');
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
   useEffect(() => {
     void loadFeed(false);
+    const poll = setInterval(() => {
+      void fetchMediaEngineStatus()
+        .then((st) => setEngineStatus(st))
+        .catch(() => {});
+    }, 60_000);
+    return () => clearInterval(poll);
   }, []);
 
-  const handleVetTickerMedia = async () => {
-    const sym = vetTickerInput.trim().toUpperCase();
-    if (!sym) return;
-    setIsVettingTicker(true);
+  const resolvedSearchSymbol = useMemo(() => {
+    const raw = searchQuery.trim().toUpperCase();
+    if (!raw) return null;
+    const exact = stocks.find((s) => s.symbol.toUpperCase() === raw);
+    if (exact) return exact.symbol;
+    const byName = stocks.find((s) => s.name.toUpperCase().includes(raw));
+    if (byName) return byName.symbol;
+    if (/^[A-Z0-9]{2,12}$/.test(raw)) return raw;
+    return null;
+  }, [searchQuery, stocks]);
+
+  const handleDiscoverAndVet = async (overrideSymbol?: string) => {
+    const targetSymbol = (overrideSymbol || resolvedSearchSymbol || '').trim().toUpperCase();
+    if (!targetSymbol) {
+      await loadFeed(true);
+      setVetStatusBanner(
+        'Refreshed autonomous NEPSE media engine across latest videos, audio podcasts, and official notices.'
+      );
+      return;
+    }
+
+    setIsVettingSearch(true);
     setVetStatusBanner(null);
     setErrorMsg(null);
     try {
-      const bundle = await vetTickerMedia(sym, true);
+      const bundle = await vetTickerMedia(targetSymbol, true);
       setAgmBriefings((prev) => {
         const merged = [...(bundle.agmBriefings || []), ...prev];
         const seen = new Set<string>();
@@ -171,6 +291,16 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
           return true;
         });
       });
+      setPodcasts((prev) => {
+        const merged = [...(bundle.podcasts || []), ...prev];
+        const seen = new Set<string>();
+        return merged.filter((x) => {
+          const k = x.title.toLowerCase();
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      });
       setPublications((prev) => {
         const merged = [...(bundle.publications || []), ...prev];
         const seen = new Set<string>();
@@ -183,28 +313,56 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
       });
 
       const firstNewId =
-        bundle.agmBriefings?.[0]?.id ||
         bundle.vettedVideos?.[0]?.id ||
+        bundle.agmBriefings?.[0]?.id ||
+        bundle.podcasts?.[0]?.id ||
         bundle.publications?.[0]?.id ||
         null;
       if (firstNewId) {
         setSelectedItemId(firstNewId);
       }
-      setSearchQuery(sym);
       setVetStatusBanner(
-        `Vetted ${sym}: ${bundle.agmBriefings.length} AGM brief(s), ${bundle.vettedVideos.length} YouTube check(s), ${bundle.publications.length} notice/newsletter(s).`
+        `Engine verified ${targetSymbol}: ${bundle.vettedVideos.length} market video(s), ${(bundle.podcasts || []).length} podcast brief(s), ${bundle.agmBriefings.length} AGM brief(s), ${bundle.publications.length} notice(s).`
       );
     } catch (e: any) {
-      setErrorMsg(e?.message || `Unable to discover & vet media for ${sym}.`);
+      setErrorMsg(e?.message || `Unable to discover & vet media for ${targetSymbol}.`);
     } finally {
-      setIsVettingTicker(false);
+      setIsVettingSearch(false);
     }
+  };
+
+  const handleCommunityPublished = (created: CommunityUploadVideo) => {
+    setCommunityUploads((prev) => [created, ...prev.filter((u) => u.uploadId !== created.uploadId)]);
+    setSelectedCategory('COMMUNITY_UPLOADS');
+    setSelectedItemId(created.uploadId);
+  };
+
+  const handleDeleteCommunityUpload = async (uploadId: string) => {
+    await deleteCommunityVideoFromCloud(uploadId);
+    setCommunityUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
+    if (selectedItemId === uploadId) {
+      setSelectedItemId(null);
+    }
+  };
+
+  const handleReportCommunityUpload = async (uploadId: string, reason: string) => {
+    const res = await reportCommunityVideoToCloud({ uploadId, reason });
+    setCommunityUploads((prev) =>
+      prev.map((u) =>
+        u.uploadId === uploadId
+          ? { ...u, flagCount: res.flagCount, status: res.status }
+          : u
+      )
+    );
   };
 
   const allUnifiedItems = useMemo<UnifiedFeedItem[]>(() => {
     const items: UnifiedFeedItem[] = [];
 
     for (const agm of agmBriefings) {
+      const agmSyms = Array.from(
+        new Set([agm.symbol, ...(agm.symbols || [])].filter((s) => s && s !== 'NEPSE'))
+      );
       items.push({
         kind: 'AGM_VIDEO',
         id: agm.id,
@@ -212,7 +370,7 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
         summary: agm.summaryText || agm.keyResolutions[0] || `${agm.symbol} AGM resolutions & dividend brief.`,
         sourceLabel: agm.channelName,
         dateLabel: agm.meetingDate || agm.fiscalYear,
-        symbols: agm.symbol ? [agm.symbol] : [],
+        symbols: agmSyms,
         agm
       });
     }
@@ -222,11 +380,37 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
         kind: 'VETTED_YOUTUBE',
         id: vid.id,
         title: vid.title,
-        summary: vid.vettingRationale || vid.summaryBullets[0] || 'Cross-checked YouTube financial briefing.',
+        summary: vid.vettingRationale || vid.summaryBullets[0] || 'Verified NEPSE news video briefing.',
         sourceLabel: vid.channelName,
         dateLabel: vid.publishedAt,
         symbols: vid.symbols || [],
         video: vid
+      });
+    }
+
+    for (const pod of podcasts) {
+      items.push({
+        kind: 'PODCAST',
+        id: pod.id,
+        title: pod.title,
+        summary: pod.summaryText || pod.keyTopics[0] || 'Verified Nepali finance audio podcast briefing.',
+        sourceLabel: pod.showName || pod.hostOrOutlet,
+        dateLabel: pod.publishedAt,
+        symbols: pod.symbols || [],
+        podcast: pod
+      });
+    }
+
+    for (const up of communityUploads) {
+      items.push({
+        kind: 'COMMUNITY_UPLOAD',
+        id: up.uploadId,
+        title: up.title,
+        summary: up.vettingRationale || up.summaryBullets[0] || `Submitted by ${up.uploaderName} (${up.uploaderMaskedHandle}).`,
+        sourceLabel: `${up.channelName} · Contributor: ${up.uploaderName}`,
+        dateLabel: up.createdAtIso.slice(0, 10),
+        symbols: up.symbols || [],
+        upload: up
       });
     }
 
@@ -257,21 +441,36 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
     }
 
     return items;
-  }, [agmBriefings, vettedVideos, publications, articles]);
+  }, [agmBriefings, vettedVideos, podcasts, communityUploads, publications, articles]);
 
   const allSourceOptions = useMemo(() => {
     const set = new Set<string>(outlets);
     agmBriefings.forEach((a) => set.add(a.channelName));
     vettedVideos.forEach((v) => set.add(v.channelName));
+    podcasts.forEach((p) => set.add(p.showName || p.hostOrOutlet));
     publications.forEach((p) => set.add(p.issuerOrOutlet));
     return Array.from(set).filter(Boolean).sort();
-  }, [outlets, agmBriefings, vettedVideos, publications]);
+  }, [outlets, agmBriefings, vettedVideos, podcasts, publications]);
+
+  const activeTopicFilter = useMemo(() => {
+    return trendingTopics.find((t) => t.id === selectedTopicId) || null;
+  }, [trendingTopics, selectedTopicId]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const topicTokens = activeTopicFilter
+      ? activeTopicFilter.label
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 3 && w !== 'and')
+      : [];
+    const topicFilterQuery = activeTopicFilter?.filterQuery.toLowerCase() || '';
+
     return allUnifiedItems.filter((item) => {
       if (selectedCategory === 'AGM_VIDEOS' && item.kind !== 'AGM_VIDEO') return false;
-      if (selectedCategory === 'VETTED_YOUTUBE' && item.kind !== 'VETTED_YOUTUBE') return false;
+      if (selectedCategory === 'MARKET_VIDEOS' && item.kind !== 'VETTED_YOUTUBE') return false;
+      if (selectedCategory === 'PODCASTS_AUDIO' && item.kind !== 'PODCAST') return false;
+      if (selectedCategory === 'COMMUNITY_UPLOADS' && item.kind !== 'COMMUNITY_UPLOAD') return false;
       if (
         selectedCategory === 'NEWSLETTERS' &&
         !(item.kind === 'PUBLICATION' && item.publication.kind === 'NEWSLETTER')
@@ -297,15 +496,39 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
       }
 
       if (verifiedOnlyFilter) {
-        if (item.kind === 'VETTED_YOUTUBE' && item.video.verdict !== 'VERIFIED' && item.video.verdict !== 'PARTIALLY_CORROBORATED') {
+        if (
+          item.kind === 'VETTED_YOUTUBE' &&
+          item.video.verdict !== 'VERIFIED' &&
+          item.video.verdict !== 'PARTIALLY_CORROBORATED'
+        ) {
+          return false;
+        }
+        if (
+          item.kind === 'PODCAST' &&
+          item.podcast.verdict !== 'VERIFIED' &&
+          item.podcast.verdict !== 'PARTIALLY_CORROBORATED'
+        ) {
+          return false;
+        }
+        if (item.kind === 'COMMUNITY_UPLOAD' && item.upload.status !== 'ACTIVE') {
           return false;
         }
       }
 
-      if (selectedOutlet !== 'ALL' && item.sourceLabel !== selectedOutlet) return false;
+      if (selectedOutlet !== 'ALL' && !item.sourceLabel.includes(selectedOutlet)) return false;
 
       if (selectedSentiment !== 'ALL') {
         if (item.kind === 'ARTICLE' && item.article.sentiment !== selectedSentiment) return false;
+      }
+
+      if (activeTopicFilter) {
+        const hay = `${item.title} ${item.summary} ${item.sourceLabel}`.toLowerCase();
+        const matchesSymbol = activeTopicFilter.relatedSymbols.some((sym) =>
+          item.symbols.includes(sym)
+        );
+        const matchesQuery = topicFilterQuery ? hay.includes(topicFilterQuery) : false;
+        const matchesToken = topicTokens.some((tok) => hay.includes(tok));
+        if (!matchesSymbol && !matchesQuery && !matchesToken) return false;
       }
 
       if (!q) return true;
@@ -322,6 +545,7 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
     verifiedOnlyFilter,
     selectedOutlet,
     selectedSentiment,
+    activeTopicFilter,
     searchQuery
   ]);
 
@@ -336,64 +560,56 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
 
   return (
     <div className="max-w-[1600px] mx-auto px-4 py-5 space-y-4 font-sans">
-      {/* Header Control Bar */}
+      {/* Header Control Bar (Duplicate Search Removed — Consolidated into Filter Bar Below) */}
       <div className="p-4 rounded-xl bg-stone-950/90 border border-stone-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-400 shrink-0">
             <Newspaper className="w-5 h-5" />
           </div>
-          <div>
+          <div className="space-y-0.5">
             <h2 className="text-base sm:text-lg font-display font-bold text-white tracking-wide">
-              NEPSE Corporate Intelligence &amp; Vetted Newsroom
+              NEPSE Corporate Intelligence &amp; Autonomous Media Engine
             </h2>
-            <p className="text-xs text-stone-400 font-mono tabular-nums">
-              AGM Videos · Vetted YouTube Desk · Shareholder Newsletters · Official NEPSE Notices
-              {researchedAt ? ` · Synced ${researchedAt.slice(0, 16).replace('T', ' ')}` : ''}
+            <p
+              data-testid="engine-schedule-telemetry"
+              className="text-xs text-stone-400 font-mono tabular-nums"
+            >
+              Auto-Sweep Every {engineStatus?.intervalMinutes || 30}m · Whole Internet · Trust-Scored Finance Feed
+              {engineStatus?.lastRunAt
+                ? ` · Last Run ${engineStatus.lastRunAt.slice(11, 16)} UTC`
+                : researchedAt
+                ? ` · Synced ${researchedAt.slice(0, 16).replace('T', ' ')}`
+                : ''}
+              {engineStatus?.nextRunAt ? ` · Next ${engineStatus.nextRunAt.slice(11, 16)} UTC` : ''}
+              {engineStatus?.lastCycle
+                ? ` · ${engineStatus.lastCycle.financeItemsAccepted} Items · ${engineStatus.lastCycle.tickersTaggedCount} Tickers Tagged`
+                : ''}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-stone-900 border border-stone-800 rounded-lg px-2 py-1">
-            <input
-              type="text"
-              value={vetTickerInput}
-              onChange={(e) => setVetTickerInput(e.target.value.toUpperCase())}
-              list="nepse-news-ticker-list"
-              placeholder="Ticker (NABIL)"
-              aria-label="Ticker symbol for AGM & YouTube media vetting"
-              className="w-24 bg-transparent text-xs font-mono text-white placeholder-stone-500 outline-none uppercase"
-            />
-            <datalist id="nepse-news-ticker-list">
-              {stocks.slice(0, 120).map((s) => (
-                <option key={s.symbol} value={s.symbol}>
-                  {s.name}
-                </option>
-              ))}
-            </datalist>
-            <button
-              type="button"
-              onClick={() => void handleVetTickerMedia()}
-              disabled={isVettingTicker || !vetTickerInput.trim()}
-              className="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              {isVettingTicker ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              <span>{isVettingTicker ? 'Vetting...' : 'Vet Ticker Media'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('COMMUNITY_UPLOADS')}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              selectedCategory === 'COMMUNITY_UPLOADS'
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                : 'bg-stone-900 hover:bg-stone-800 border-stone-700 text-stone-200'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Link YouTube Video</span>
+          </button>
 
           <button
             type="button"
-            onClick={() => void loadFeed(true)}
-            disabled={isRefreshing || isLoading}
+            onClick={() => void handleRunManualSweep()}
+            disabled={isRefreshing || isLoading || Boolean(engineStatus?.isRunning)}
             className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-black text-xs font-mono font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>{isRefreshing ? 'Refreshing Feed...' : 'Refresh Intel'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing || engineStatus?.isRunning ? 'animate-spin' : ''}`} />
+            <span>{isRefreshing || engineStatus?.isRunning ? 'Sweeping Web...' : 'Run Sweep Now'}</span>
           </button>
         </div>
       </div>
@@ -414,19 +630,55 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Filter Toolbar */}
+      {/* Unified Newsroom Search & Category Toolbar */}
       <div className="p-3 rounded-xl bg-stone-950/80 border border-stone-800 space-y-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search AGMs, vetted YouTube briefings, newsletters, notices, or tickers..."
-              className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-stone-900 border border-stone-800 focus:border-sky-500 text-xs text-white placeholder-stone-500 font-mono outline-none"
-            />
-          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleDiscoverAndVet();
+            }}
+            className="flex items-center gap-2 flex-1 min-w-[260px]"
+          >
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                list="nepse-newsroom-unified-tickers"
+                placeholder="Search or enter NEPSE ticker (NABIL, UPPER) to discover & vet videos, podcasts, AGMs..."
+                aria-label="Unified Newsroom search and ticker vetting input"
+                className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-stone-900 border border-stone-800 focus:border-sky-500 text-xs text-white placeholder-stone-500 font-mono outline-none"
+              />
+              <datalist id="nepse-newsroom-unified-tickers">
+                {stocks.slice(0, 120).map((s) => (
+                  <option key={s.symbol} value={s.symbol}>
+                    {s.name}
+                  </option>
+                ))}
+              </datalist>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isVettingSearch}
+              className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {isVettingSearch ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isVettingSearch
+                  ? 'Vetting...'
+                  : resolvedSearchSymbol
+                  ? `Vet ${resolvedSearchSymbol}`
+                  : 'Discover & Vet'}
+              </span>
+            </button>
+          </form>
 
           <select
             aria-label="Filter by outlet or channel"
@@ -481,16 +733,28 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
               }`}
             >
               {tab.label}
+              {tab.id === 'COMMUNITY_UPLOADS' && communityUploads.length > 0
+                ? ` (${communityUploads.length})`
+                : ''}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Main Split Reader Layout (Focus CSS Selector 1 & 2 Target Containers) */}
+      {/* Dedicated Non-Anonymous Community Uploads Submission & Traceability Section */}
+      {selectedCategory === 'COMMUNITY_UPLOADS' && (
+        <CommunityVideoUploadPanel
+          authUser={authUser}
+          stocks={stocks}
+          onPublished={handleCommunityPublished}
+        />
+      )}
+
+      {/* Main Split Reader Layout */}
       {isLoading ? (
         <div className="py-20 rounded-xl border border-stone-800 bg-stone-950/70 flex flex-col items-center justify-center gap-3 text-xs font-mono text-stone-400">
           <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
-          <span>Gathering AGM recordings, vetted YouTube briefs, newsletters &amp; NEPSE notices...</span>
+          <span>Running autonomous NEPSE discovery across videos, podcasts, AGMs &amp; official notices...</span>
         </div>
       ) : errorMsg ? (
         <div className="p-8 rounded-xl border border-rose-500/30 bg-rose-950/20 text-center space-y-3">
@@ -506,16 +770,35 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* Left Feed List (Focus Selector 2) */}
-          <div className="lg:col-span-5 rounded-xl border border-stone-800 bg-stone-950/85 overflow-hidden">
-            <div className="px-4 py-2.5 bg-stone-900/80 border-b border-stone-800 flex items-center justify-between text-[11px] font-mono text-stone-400 tabular-nums">
-              <span>{filteredItems.length} Vetted Briefs &amp; Articles</span>
-              <span>{isWebGrounded ? 'Web-Grounded + NEPSE Verified' : 'Synchronized Official Notices'}</span>
+          {/* Left Feed List */}
+          <div className="lg:col-span-5 xl:col-span-4 rounded-xl border border-stone-800 bg-stone-950/85 overflow-hidden">
+            <div className="px-4 py-2.5 bg-stone-900/80 border-b border-stone-800 flex items-center justify-between gap-2 text-[11px] font-mono text-stone-400 tabular-nums">
+              <span>{filteredItems.length} Verified Briefs, Videos &amp; Podcasts</span>
+              <span>{isWebGrounded ? 'Autonomous Engine' : 'Official NEPSE Feed'}</span>
             </div>
+
+            {activeTopicFilter && (
+              <div className="px-3.5 py-2 bg-sky-950/30 border-b border-sky-500/20 flex items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="text-sky-300 truncate">
+                  Theme: <strong className="text-white">{activeTopicFilter.label}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTopicId(null)}
+                  className="text-stone-400 hover:text-white shrink-0 cursor-pointer"
+                >
+                  Clear Theme
+                </button>
+              </div>
+            )}
 
             {filteredItems.length === 0 ? (
               <div className="p-8 text-center text-xs font-mono text-stone-400 space-y-3">
-                <p>No intelligence items match your current filter or ticker query.</p>
+                <p>
+                  {selectedCategory === 'COMMUNITY_UPLOADS'
+                    ? 'No community-uploaded NEPSE videos yet. Submit the first verified NEPSE link above.'
+                    : 'No intelligence items match your current filter or ticker query.'}
+                </p>
                 <div className="flex items-center justify-center gap-2 flex-wrap">
                   <button
                     type="button"
@@ -525,23 +808,19 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                       setSelectedOutlet('ALL');
                       setSelectedSentiment('ALL');
                       setVerifiedOnlyFilter(false);
+                      setSelectedTopicId(null);
                     }}
                     className="px-3 py-1.5 rounded bg-stone-800 text-sky-300 hover:text-white cursor-pointer"
                   >
                     Reset Filters
                   </button>
-                  {searchQuery.trim() && (
+                  {resolvedSearchSymbol && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setVetTickerInput(searchQuery.trim().toUpperCase());
-                        void vetTickerMedia(searchQuery.trim().toUpperCase(), true).then(() =>
-                          void loadFeed(false)
-                        );
-                      }}
+                      onClick={() => void handleDiscoverAndVet(resolvedSearchSymbol)}
                       className="px-3 py-1.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:text-white cursor-pointer"
                     >
-                      Discover &amp; Vet {searchQuery.trim().toUpperCase()}
+                      Discover &amp; Vet {resolvedSearchSymbol}
                     </button>
                   )}
                 </div>
@@ -551,29 +830,56 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                 {filteredItems.map((item) => {
                   const isSelected = activeItem?.id === item.id;
 
+                  const verdictShort = (v?: VettingVerdict) =>
+                    v === 'VERIFIED'
+                      ? 'Verified'
+                      : v === 'PARTIALLY_CORROBORATED'
+                      ? 'Corroborated'
+                      : v === 'NEEDS_CAUTION'
+                      ? 'Needs Caution'
+                      : v === 'UNVERIFIED_RUMOR'
+                      ? 'Low Trust'
+                      : 'Scored';
+
                   let kindText = 'Outlet Coverage';
                   let StatusIcon: React.FC<{ className?: string }> = Minus;
                   let statusClass = 'text-stone-400';
 
                   if (item.kind === 'AGM_VIDEO') {
-                    kindText = item.agm.isEmbedVerified ? 'AGM Video + Summary' : 'AGM Summary';
+                    const score = item.agm.trustScore ?? 92;
+                    kindText = `AGM · Trust ${score}/100 · ${verdictShort(item.agm.verdict || 'VERIFIED')}`;
                     StatusIcon = Video;
                     statusClass = 'text-sky-400';
                   } else if (item.kind === 'VETTED_YOUTUBE') {
                     const meta = VERDICT_META[item.video.verdict];
-                    kindText = `YouTube · ${item.video.trustScore}/100`;
+                    kindText = `Video · Trust ${item.video.trustScore}/100 · ${verdictShort(item.video.verdict)}`;
                     StatusIcon = meta?.Icon || ShieldAlert;
                     statusClass = meta?.colorClass || 'text-amber-400';
-                  } else if (item.kind === 'PUBLICATION') {
+                  } else if (item.kind === 'PODCAST') {
+                    const meta = VERDICT_META[item.podcast.verdict];
+                    kindText = `Podcast · Trust ${item.podcast.trustScore}/100 · ${verdictShort(item.podcast.verdict)}`;
+                    StatusIcon = Headphones;
+                    statusClass = meta?.colorClass || 'text-sky-400';
+                  } else if (item.kind === 'COMMUNITY_UPLOAD') {
                     kindText =
+                      item.upload.status === 'FLAGGED_REVIEW'
+                        ? `Flagged (${item.upload.flagCount}) · Trust ${item.upload.trustScore}/100`
+                        : `Public Upload · Trust ${item.upload.trustScore}/100 · ${item.upload.relevanceScore}% Match`;
+                    StatusIcon = item.upload.status === 'FLAGGED_REVIEW' ? ShieldAlert : UserCheck;
+                    statusClass = item.upload.status === 'FLAGGED_REVIEW' ? 'text-rose-400' : 'text-emerald-400';
+                  } else if (item.kind === 'PUBLICATION') {
+                    const pubLabel =
                       item.publication.kind === 'NEWSLETTER'
                         ? 'Newsletter'
                         : item.publication.kind === 'AGM_CALL'
                         ? 'AGM Notice'
                         : 'Official Notice';
+                    kindText = `${pubLabel} · Trust ${item.publication.trustScore ?? 94}/100`;
                     StatusIcon = ScrollText;
                     statusClass = 'text-emerald-400';
                   } else {
+                    const score = item.article.trustScore ?? 84;
+                    kindText = `Trust ${score}/100 · ${item.article.sentiment}`;
                     StatusIcon =
                       item.article.sentiment === 'BULLISH'
                         ? TrendingUp
@@ -585,8 +891,14 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                         ? 'text-emerald-400'
                         : item.article.sentiment === 'BEARISH'
                         ? 'text-rose-400'
-                        : 'text-stone-500';
+                        : 'text-stone-400';
                   }
+
+                  const primarySymbol = item.symbols[0] || 'NEPSE';
+                  const itemTrend =
+                    tickerSentimentTrends[primarySymbol] ||
+                    tickerSentimentTrends['NEPSE'] ||
+                    null;
 
                   return (
                     <button
@@ -619,15 +931,23 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
 
                       <h3 className="text-sm font-bold text-white leading-snug">{item.title}</h3>
 
-                      <p className="text-xs text-stone-400 line-clamp-2 leading-relaxed">
-                        {item.summary}
-                      </p>
-
-                      {item.symbols.length > 0 && (
-                        <div className="text-[11px] font-mono text-stone-400 pt-0.5 truncate">
-                          {item.symbols.slice(0, 6).join(' · ')}
+                      <div className="flex items-center justify-between gap-3 pt-0.5">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-xs text-stone-400 line-clamp-2 leading-relaxed">
+                            {item.summary}
+                          </p>
+                          {item.symbols.length > 0 && (
+                            <div className="text-[11px] font-mono text-stone-400 truncate">
+                              {item.symbols.slice(0, 5).join(' · ')}
+                            </div>
+                          )}
                         </div>
-                      )}
+
+                        <TickerSentimentSparkline
+                          trend={itemTrend}
+                          fallbackSymbol={primarySymbol}
+                        />
+                      </div>
                     </button>
                   );
                 })}
@@ -635,11 +955,11 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Right Full In-App Reader & Embedded Player (Focus Selector 1) */}
-          <div className="lg:col-span-7 rounded-xl border border-stone-800 bg-stone-950/90 min-h-[540px] max-h-[840px] overflow-y-auto p-4 sm:p-6 no-scrollbar">
+          {/* Center Full In-App Reader & Embedded Player */}
+          <div className="lg:col-span-7 xl:col-span-5 rounded-xl border border-stone-800 bg-stone-950/90 min-h-[540px] max-h-[840px] overflow-y-auto p-4 sm:p-6 no-scrollbar">
             {!activeItem ? (
               <div className="py-24 text-center text-xs font-mono text-stone-500">
-                Select any briefing on the left to watch AGM videos, inspect vetting checks, or read notices in-app.
+                Select any briefing on the left to watch verified videos, listen to podcasts, inspect community uploads, or read official notices in-app.
               </div>
             ) : activeItem.kind === 'AGM_VIDEO' ? (
               <AgmVideoSummaryReader
@@ -654,6 +974,23 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                 stocks={stocks}
                 onInspectTicker={onInspectTicker}
                 onOpenChart={onOpenChart}
+              />
+            ) : activeItem.kind === 'PODCAST' ? (
+              <PodcastAudioReader
+                podcast={activeItem.podcast}
+                stocks={stocks}
+                onInspectTicker={onInspectTicker}
+                onOpenChart={onOpenChart}
+              />
+            ) : activeItem.kind === 'COMMUNITY_UPLOAD' ? (
+              <CommunityUploadReader
+                upload={activeItem.upload}
+                currentUserUid={authUser?.uid}
+                stocks={stocks}
+                onInspectTicker={onInspectTicker}
+                onOpenChart={onOpenChart}
+                onDeleteUpload={handleDeleteCommunityUpload}
+                onReportUpload={handleReportCommunityUpload}
               />
             ) : activeItem.kind === 'PUBLICATION' ? (
               <PublicationInAppReader
@@ -670,6 +1007,16 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                 onOpenChart={onOpenChart}
               />
             )}
+          </div>
+
+          {/* Right Rail: Trending Topics Clickable Tag Cloud Sidebar */}
+          <div className="lg:col-span-12 xl:col-span-3">
+            <TrendingTopicsSidebar
+              topics={trendingTopics}
+              selectedTopicId={selectedTopicId}
+              onSelectTopic={setSelectedTopicId}
+              onInspectTicker={onInspectTicker}
+            />
           </div>
         </div>
       )}

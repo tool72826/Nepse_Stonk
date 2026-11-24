@@ -106,6 +106,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
       fullDate: pt.date,
       price: pt.price,
       regimeLabel: REGIME_META[pt.regime].shortLabel,
+      ACCUMULATION: Number(((pt.posteriorProbs.ACCUMULATION ?? 0) * 100).toFixed(1)),
       BREAKOUT: Number((pt.posteriorProbs.BREAKOUT * 100).toFixed(1)),
       MARKUP: Number((pt.posteriorProbs.MARKUP * 100).toFixed(1)),
       SIDEWAYS: Number((pt.posteriorProbs.SIDEWAYS * 100).toFixed(1)),
@@ -120,6 +121,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
       slot: pt.date.length >= 10 ? pt.date.slice(5) : pt.date,
       kind: 'HIST',
       priceLabel: `रू ${pt.price.toFixed(1)}`,
+      ACCUMULATION: Number(((pt.posteriorProbs.ACCUMULATION ?? 0) * 100).toFixed(1)),
       BREAKOUT: Number((pt.posteriorProbs.BREAKOUT * 100).toFixed(1)),
       MARKUP: Number((pt.posteriorProbs.MARKUP * 100).toFixed(1)),
       SIDEWAYS: Number((pt.posteriorProbs.SIDEWAYS * 100).toFixed(1)),
@@ -131,6 +133,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
       slot,
       kind: 'FORECAST',
       priceLabel: 'Markov Forecast',
+      ACCUMULATION: Number(((probs.ACCUMULATION ?? 0) * 100).toFixed(1)),
       BREAKOUT: Number((probs.BREAKOUT * 100).toFixed(1)),
       MARKUP: Number((probs.MARKUP * 100).toFixed(1)),
       SIDEWAYS: Number((probs.SIDEWAYS * 100).toFixed(1)),
@@ -145,7 +148,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
     ];
   }, [record.timeline, record.forecast1D, record.forecast5D]);
 
-  // Interactive D3 5x5 Markov Transition Probability Heatmap
+  // Interactive D3 6x6 Markov Transition Probability Heatmap
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
@@ -155,13 +158,13 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
     const altRows =
       matrixHorizon === '1D' ? record.transitionMatrix5D : record.transitionMatrix;
 
-    const svgWidth = compact ? 360 : 480;
-    const svgHeight = compact ? 245 : 275;
+    const svgWidth = compact ? 388 : 536;
+    const svgHeight = compact ? 270 : 300;
     const margin = {
       top: 32,
       right: 12,
       bottom: 10,
-      left: compact ? 76 : 92
+      left: compact ? 86 : 104
     };
     const innerWidth = svgWidth - margin.left - margin.right;
     const innerHeight = svgHeight - margin.top - margin.bottom;
@@ -396,7 +399,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
         </div>
       </div>
 
-      {/* Summary Card: 5-State Average Regime Duration (Full Available History) */}
+      {/* Summary Card: 6-State Average Regime Duration (Full Available History) */}
       <div className="p-3 bg-stone-950 border border-stone-800 rounded-lg space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -410,9 +413,15 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
           </span>
         </div>
 
-        <div className={`grid gap-2 ${compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-5'} font-mono tabular-nums`}>
+        <div className={`grid gap-2 ${compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'} font-mono tabular-nums`}>
           {REGIME_IDS.map((rid) => {
-            const stat = record.stateDurations[rid];
+            const stat = record.stateDurations[rid] || {
+              regime: rid,
+              avgDays: 0,
+              spells: 0,
+              totalDays: 0,
+              sharePct: 0
+            };
             const meta = REGIME_META[rid];
             const isCurrent = rid === record.currentRegime;
             return (
@@ -442,7 +451,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
         </div>
 
         <p className="text-[11px] font-sans text-stone-400 leading-snug">
-          Shows how many trading days <strong className="text-stone-200">{stock.symbol}</strong> normally spends inside each market phase per visit before shifting. Larger average Sideways days mean rallies often cool off into longer consolidation boxes.
+          Shows how many trading days <strong className="text-stone-200">{stock.symbol}</strong> normally spends inside each market phase per visit before shifting. Extended <strong className="text-teal-300">Accumulation</strong> bases signal tight institutional absorption before breakouts, while larger Sideways spells reflect neutral consolidation boxes.
         </p>
       </div>
 
@@ -546,7 +555,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
             How to Read the 30-Session Confidence Curve
           </div>
           <p className="text-stone-400">
-            Each daily reading allocates <strong className="text-stone-200">0% to 100%</strong> across the five structural market phases (summing to 100% every day). When one line climbs above 60%–80%, that phase firmly dominates price behavior; line crossovers pinpoint the exact session where momentum shifted. Currently, <strong className={currentMeta.colorClass}>{currentMeta.label}</strong> leads at <strong className="text-white">{record.confidencePct.toFixed(1)}%</strong>
+            Each daily reading allocates <strong className="text-stone-200">0% to 100%</strong> across the six structural market phases (summing to 100% every day). When one line climbs above 60%–80%, that phase firmly dominates price behavior; line crossovers pinpoint the exact session where momentum shifted. Currently, <strong className={currentMeta.colorClass}>{currentMeta.label}</strong> leads at <strong className="text-white">{record.confidencePct.toFixed(1)}%</strong>
             {record.breakoutAgeSessions !== null && record.breakoutAgeSessions >= 4
               ? ` because the earlier breakout impulse cooled after ${record.breakoutAgeSessions} trading sessions.`
               : '.'}
@@ -643,13 +652,13 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
         </div>
       </div>
 
-      {/* Chart 3: Interactive D3 5x5 Markov Transition Probability Heat-Map */}
+      {/* Chart 3: Interactive D3 6x6 Markov Transition Probability Heat-Map */}
       <div className="p-3 bg-stone-950 border border-stone-800 rounded-lg space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <h4 className="text-xs font-semibold text-stone-200">
-              D3 5×5 Markov Transition Heatmap
+              D3 6×6 Markov Transition Heatmap
             </h4>
           </div>
 
@@ -684,7 +693,7 @@ export const RegimeAnalysisPanel: React.FC<RegimeAnalysisPanelProps> = ({
             ref={svgRef}
             className="w-full h-auto block select-none"
             role="img"
-            aria-label={`5 by 5 Markov transition heatmap for ${stock.symbol}`}
+            aria-label={`6 by 6 Markov transition heatmap for ${stock.symbol}`}
           />
         </div>
 
