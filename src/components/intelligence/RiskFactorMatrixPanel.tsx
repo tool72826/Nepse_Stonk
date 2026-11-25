@@ -86,7 +86,7 @@ export const RiskFactorMatrixPanel: React.FC<Props> = ({
   if (!risk && isLoading) {
     return (
       <div className="bg-stone-900/60 border border-stone-800 rounded-lg p-8 text-center font-mono text-xs text-stone-400">
-        Computing EWMA &amp; crisis covariance matrix, 6-factor risk decomposition, and ADTV liquidity horizons...
+        Checking portfolio concentration, sector risk drivers, and how easily each holding can be sold on NEPSE...
       </div>
     );
   }
@@ -170,11 +170,11 @@ export const RiskFactorMatrixPanel: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-sky-400" />
               <h3 className="text-sm font-semibold text-white">
-                NEPSE Factor Exposure &amp; Variance Attribution
+                What Drives Your Portfolio&apos;s Risk
               </h3>
             </div>
             <span className="text-[11px] font-mono text-stone-400">
-              EWMA λ=0.94 + 30% Crisis Blend · {risk.asOfDate}
+              Recent &amp; Stress-Weighted Market Drivers · {risk.asOfDate}
             </span>
           </div>
 
@@ -246,10 +246,10 @@ export const RiskFactorMatrixPanel: React.FC<Props> = ({
         <div className="px-4 py-3 border-b border-stone-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white">
-              Position Marginal Contribution to Risk (MCTR) &amp; ADTV Exit Profile
+              Each Stock&apos;s Risk Share &amp; Exit Liquidity
             </h3>
             <p className="text-xs text-stone-400">
-              Identifies positions driving portfolio tail risk relative to capital weight and 20-day NEPSE trading depth
+              Shows which stocks add the most price swing risk compared to their size and how many trading days it takes to exit smoothly
             </p>
           </div>
           <input
@@ -425,7 +425,7 @@ export const RiskFactorMatrixPanel: React.FC<Props> = ({
           <div className="flex items-center gap-2 pb-2 border-b border-stone-800">
             <AlertTriangle className="w-4 h-4 text-amber-400" />
             <h3 className="text-sm font-semibold text-white">
-              Hidden Cross-Sector Co-Movement Clusters (|ρ| ≥ 0.60)
+              Stocks in Different Sectors That Tend to Move Together (|ρ| ≥ 0.60)
             </h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

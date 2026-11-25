@@ -120,10 +120,10 @@ export const StressMonteCarloPanel: React.FC<Props> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-white">
-              Correlated Student-t (ν=5) NEPSE Stress &amp; Circuit-Lock Simulator
+              NEPSE Portfolio Stress Test &amp; Circuit-Lock Simulator
             </h2>
             <p className="text-xs text-stone-400">
-              Cholesky-correlated heavy-tail simulation bounded by NEPSE ±10% daily security circuits &amp; ±6% index halts
+              Tests how your holdings could perform during rate hikes, dry hydro seasons, or market sell-offs while respecting NEPSE ±10% daily price limits
             </p>
           </div>
           <button

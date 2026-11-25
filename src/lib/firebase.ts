@@ -42,7 +42,8 @@ import type {
 import type {
   IntelligencePortfolioInput,
   RiskMandatePolicy,
-  RiskMonteCarloSnapshot
+  RiskMonteCarloSnapshot,
+  VerifiedMarketDiscovery
 } from '../types/intelligenceCore';
 
 const app = initializeApp(firebaseConfig);
@@ -1352,5 +1353,112 @@ export async function deleteRiskSimulationFromCloud(simulationId: string): Promi
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
+
+// --- Public Non-PII Verified Market Discoveries Sync ---
+
+export async function readVerifiedMarketBriefingsFromCloud(): Promise<VerifiedMarketDiscovery[]> {
+  const pathStr = 'verifiedMarketBriefings';
+  try {
+    const q = query(
+      collection(db, pathStr),
+      where('visibility', '==', 'public'),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const sources = Array.isArray(data.corroboratingSources) ? data.corroboratingSources : ['NEPSE Official'];
+        return {
+          id: data.discoveryId || d.id,
+          fingerprint: String(data.fingerprint || d.id),
+          title: String(data.title || 'NEPSE Market Update'),
+          category: data.category || 'MARKET_TREND',
+          noveltyStatus: data.noveltyStatus || 'NEW_EVENT',
+          verificationStatus: data.verificationStatus || 'MULTI_SOURCE_VERIFIED',
+          sentiment: data.sentiment || 'NEUTRAL',
+          impactLevel: data.impactLevel || 'MODERATE',
+          corroboratingSources: sources,
+          corroborationCount: sources.length,
+          symbols: Array.isArray(data.symbols) ? data.symbols : [],
+          sector: String(data.sector || 'NEPSE Broad Market'),
+          plainSummary: String(data.plainSummary || ''),
+          whyItMatters: String(data.whyItMatters || ''),
+          publishedAt: String(data.publishedAt || ''),
+          discoveredAt: String(data.discoveredAt || ''),
+          firstSeenAt: String(data.discoveredAt || ''),
+          deepDive: data.deepDive
+        } as VerifiedMarketDiscovery;
+      })
+      .sort((a, b) => b.discoveredAt.localeCompare(a.discoveredAt));
+  } catch (error) {
+    console.debug('[FirestoreCache] Verified briefings read skipped:', error);
+    return [];
+  }
+}
+
+export async function syncVerifiedMarketBriefingsToCloud(discoveries: VerifiedMarketDiscovery[]): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || discoveries.length === 0) return;
+
+  for (const item of discoveries.slice(0, 8)) {
+    const discId = sanitizeDocId(item.id, `disc_${Date.now()}`);
+    const docPath = `verifiedMarketBriefings/${discId}`;
+    const ref = doc(db, 'verifiedMarketBriefings', discId);
+    const base = {
+      discoveryId: discId,
+      fingerprint: String(item.fingerprint || discId).slice(0, 64),
+      title: String(item.title || 'NEPSE Update').slice(0, 240),
+      category: item.category,
+      noveltyStatus: item.noveltyStatus,
+      verificationStatus: item.verificationStatus,
+      sentiment: item.sentiment,
+      impactLevel: item.impactLevel,
+      corroboratingSources: (item.corroboratingSources || []).map((s) => String(s).slice(0, 100)).slice(0, 10),
+      symbols: (item.symbols || []).map((s) => String(s).toUpperCase().slice(0, 20)).slice(0, 12),
+      sector: String(item.sector || 'NEPSE Broad Market').slice(0, 80),
+      plainSummary: String(item.plainSummary || '').slice(0, 1600),
+      whyItMatters: String(item.whyItMatters || '').slice(0, 1000),
+      publishedAt: String(item.publishedAt || '').slice(0, 48),
+      discoveredAt: String(item.discoveredAt || new Date().toISOString()).slice(0, 64),
+      deepDive: item.deepDive || {},
+      visibility: 'public',
+      updatedBy: user.uid
+    };
+
+    try {
+      const existingSnap = await getDoc(ref);
+      if (!existingSnap.exists()) {
+        await setDoc(ref, {
+          ...base,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await updateDoc(ref, {
+          title: base.title,
+          category: base.category,
+          noveltyStatus: base.noveltyStatus,
+          verificationStatus: base.verificationStatus,
+          sentiment: base.sentiment,
+          impactLevel: base.impactLevel,
+          corroboratingSources: base.corroboratingSources,
+          symbols: base.symbols,
+          sector: base.sector,
+          plainSummary: base.plainSummary,
+          whyItMatters: base.whyItMatters,
+          publishedAt: base.publishedAt,
+          discoveredAt: base.discoveredAt,
+          deepDive: base.deepDive,
+          updatedBy: base.updatedBy,
+          updatedAt: serverTimestamp()
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, docPath);
+    }
+  }
+}
+
 
 

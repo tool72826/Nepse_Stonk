@@ -2,16 +2,24 @@ import type { NepseStock } from '../data/nepseData';
 import { loadTmsSimulationState } from './tmsTradeSimulator';
 import type {
   ContagionGraphPayload,
+  DataFinderSummaryStats,
   FactorRiskDecompositionPayload,
   IntelligenceBrainQueryResponse,
   IntelligencePortfolioInput,
   LearningHorizon,
   LearningLedgerState,
+  MarketGuideAnswerPayload,
   PreTradeCheckRequest,
   PreTradeComplianceResult,
+  ProcessedMarketBriefingPayload,
   RiskMandatePolicy,
+  ShockSensitivityMatrixPayload,
+  ShockSensitivityMatrixRequest,
   StressSimulationRequest,
-  StressSimulationResult
+  StressSimulationResult,
+  TickerPulseSummaryPayload,
+  VerifiedMarketDiscovery,
+  WatchlistCorrelationMatrixPayload
 } from '../types/intelligenceCore';
 
 const CUSTOM_PORTFOLIO_KEY = 'nepse_intelligence_custom_portfolio_v1';
@@ -79,6 +87,29 @@ export async function runStressSimulation(
   return parseApiJson<StressSimulationResult>(res, 'Failed to run NEPSE stress simulation');
 }
 
+export async function fetchShockSensitivityMatrix(
+  request: ShockSensitivityMatrixRequest
+): Promise<ShockSensitivityMatrixPayload> {
+  const res = await fetch('/api/intelligence/shock-sensitivity', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request)
+  });
+  return parseApiJson<ShockSensitivityMatrixPayload>(res, 'Failed to compute multi-scenario shock sensitivity matrix');
+}
+
+export async function fetchWatchlistCorrelationMatrix(
+  symbols: string[],
+  lookbackDays = 130
+): Promise<WatchlistCorrelationMatrixPayload> {
+  const res = await fetch('/api/intelligence/correlations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbols, lookbackDays })
+  });
+  return parseApiJson<WatchlistCorrelationMatrixPayload>(res, 'Failed to compute watchlist pairwise correlation matrix');
+}
+
 export async function checkPreTradeCompliance(
   request: PreTradeCheckRequest
 ): Promise<PreTradeComplianceResult> {
@@ -112,7 +143,65 @@ export async function queryIntelligenceBrain(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params)
   });
-  return parseApiJson<IntelligenceBrainQueryResponse>(res, 'Intelligence Core analysis request failed');
+  return parseApiJson<IntelligenceBrainQueryResponse>(res, 'Market analysis request failed');
+}
+
+export async function fetchProcessedMarketBriefing(params?: {
+  portfolio?: IntelligencePortfolioInput;
+  focusSymbol?: string;
+  horizon?: LearningHorizon;
+}): Promise<ProcessedMarketBriefingPayload> {
+  const res = await fetch('/api/pulse/briefing', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params || {})
+  });
+  return parseApiJson<ProcessedMarketBriefingPayload>(res, 'Failed to load Market Pulse briefings');
+}
+
+export async function fetchTickerPulseSummary(symbol: string): Promise<TickerPulseSummaryPayload> {
+  const res = await fetch(`/api/pulse/ticker/${encodeURIComponent(symbol.trim().toUpperCase())}`);
+  return parseApiJson<TickerPulseSummaryPayload>(res, 'Failed to load ticker Market Pulse summary');
+}
+
+export async function askMarketGuide(params: {
+  query: string;
+  portfolio: IntelligencePortfolioInput;
+  focusSymbol?: string;
+}): Promise<MarketGuideAnswerPayload> {
+  const res = await fetch('/api/pulse/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  return parseApiJson<MarketGuideAnswerPayload>(res, 'Market Guide could not answer this question');
+}
+
+export async function fetchVerifiedDiscoveries(
+  symbol?: string
+): Promise<{ summary: DataFinderSummaryStats; discoveries: VerifiedMarketDiscovery[] }> {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol.trim().toUpperCase())}` : '';
+  const res = await fetch(`/api/finder/discoveries${qs}`);
+  return parseApiJson<{ summary: DataFinderSummaryStats; discoveries: VerifiedMarketDiscovery[] }>(
+    res,
+    'Failed to load verified market discoveries'
+  );
+}
+
+export async function triggerDataFinderSweep(params?: {
+  symbol?: string;
+  query?: string;
+  includeWebSearch?: boolean;
+}): Promise<{ summary: DataFinderSummaryStats; discoveries: VerifiedMarketDiscovery[] }> {
+  const res = await fetch('/api/finder/sweep', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params || { includeWebSearch: true })
+  });
+  return parseApiJson<{ summary: DataFinderSummaryStats; discoveries: VerifiedMarketDiscovery[] }>(
+    res,
+    'Failed to run live web discovery sweep'
+  );
 }
 
 export function loadDematPortfolioInput(stocks: NepseStock[]): IntelligencePortfolioInput {

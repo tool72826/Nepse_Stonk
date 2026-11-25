@@ -107,7 +107,7 @@ export const PreTradeCompliancePanel: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-sky-400" />
             <h2 className="text-sm font-semibold text-white">
-              Institutional Portfolio Risk Mandate Limits
+              Portfolio Safety Guardrails &amp; Limits
             </h2>
           </div>
           {isCloudSignedIn && onSaveMandateCloud && (
@@ -225,10 +225,10 @@ export const PreTradeCompliancePanel: React.FC<Props> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
           <div>
             <h3 className="text-sm font-semibold text-white">
-              What-If Order Stager &amp; Marginal VaR Simulator
+              Check a Buy or Sell Order Before Placing It
             </h3>
             <p className="text-xs text-stone-400">
-              Evaluates pre- vs post-trade portfolio risk, ADTV liquidity impact, and exact NEPSE brokerage/SEBON/DP/CGT fees
+              Checks concentration, portfolio risk change, exit liquidity, and exact NEPSE broker, SEBON, DP &amp; CGT fees
             </p>
           </div>
           {activeStock && (

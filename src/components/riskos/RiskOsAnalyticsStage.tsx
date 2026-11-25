@@ -5,17 +5,29 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   CandlestickChart,
+  GitCompareArrows,
   Layers,
   ShieldAlert,
   Zap
 } from 'lucide-react';
+import type { NepseStock } from '../../data/nepseData';
 import type {
   FactorRiskDecompositionPayload,
-  StressSimulationResult
+  LookbackWindowDays,
+  ShockSensitivityMatrixPayload,
+  StressScenarioPresetId,
+  StressSimulationResult,
+  WatchlistCorrelationMatrixPayload
 } from '../../types/intelligenceCore';
 import { formatNprCompact } from '../../services/intelligenceCoreService';
+import { ShockSensitivityHeatmap } from './ShockSensitivityHeatmap';
+import { WatchlistCorrelationMatrix } from './WatchlistCorrelationMatrix';
+
+export type RiskOsStageTab = 'RISK_STRESS' | 'CORRELATION_MATRIX';
 
 interface Props {
+  activeStageTab: RiskOsStageTab;
+  onSelectStageTab: (tab: RiskOsStageTab) => void;
   risk: FactorRiskDecompositionPayload | null;
   isLoadingRisk: boolean;
   riskError: string | null;
@@ -27,6 +39,21 @@ interface Props {
   loadedSnapshotLabel?: string | null;
   onClearLoadedSnapshot?: () => void;
   onRetryStress: () => void;
+  shockMatrix: ShockSensitivityMatrixPayload | null;
+  isLoadingShockMatrix: boolean;
+  shockMatrixError: string | null;
+  activeScenarioId: StressScenarioPresetId;
+  onRetryShockMatrix: () => void;
+  onSelectScenarioColumn?: (scenarioId: StressScenarioPresetId) => void;
+  watchlistSymbols: string[];
+  stocks: NepseStock[];
+  lookbackDays: LookbackWindowDays;
+  onChangeLookbackDays: (days: LookbackWindowDays) => void;
+  correlationMatrix: WatchlistCorrelationMatrixPayload | null;
+  isLoadingCorrelations: boolean;
+  correlationError: string | null;
+  onRetryCorrelations: () => void;
+  onToggleWatchlist?: (symbol: string) => void;
   onInspectTicker: (symbol: string) => void;
   onOpenChart: (symbol: string) => void;
 }
@@ -41,6 +68,8 @@ type SortKey =
   | 'circuitLockProbPct';
 
 export const RiskOsAnalyticsStage: React.FC<Props> = ({
+  activeStageTab,
+  onSelectStageTab,
   risk,
   isLoadingRisk,
   riskError,
@@ -52,6 +81,21 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
   loadedSnapshotLabel = null,
   onClearLoadedSnapshot,
   onRetryStress,
+  shockMatrix,
+  isLoadingShockMatrix,
+  shockMatrixError,
+  activeScenarioId,
+  onRetryShockMatrix,
+  onSelectScenarioColumn,
+  watchlistSymbols,
+  stocks,
+  lookbackDays,
+  onChangeLookbackDays,
+  correlationMatrix,
+  isLoadingCorrelations,
+  correlationError,
+  onRetryCorrelations,
+  onToggleWatchlist,
   onInspectTicker,
   onOpenChart
 }) => {
@@ -164,18 +208,78 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
     });
   }, [risk, stress, searchQuery, sortKey, sortAsc]);
 
-  if (riskError && !risk) {
-    return (
-      <div className="bg-stone-900/70 border border-stone-800 rounded-lg p-6 space-y-3">
-        <div className="text-sm font-semibold text-rose-400">Multi-Factor Risk Engine Error</div>
-        <p className="text-xs font-mono text-stone-400">{riskError}</p>
+  const tabNavigation = (
+    <div className="flex flex-wrap items-center justify-between gap-3 bg-stone-900/70 border border-stone-800 rounded-lg p-2">
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
-          onClick={onRetryRisk}
-          className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-black text-xs font-mono font-semibold cursor-pointer"
+          onClick={() => onSelectStageTab('RISK_STRESS')}
+          className={`px-3.5 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            activeStageTab === 'RISK_STRESS'
+              ? 'bg-sky-500 text-black font-semibold'
+              : 'bg-stone-950 text-stone-300 hover:text-white border border-stone-800'
+          }`}
         >
-          Retry Factor Risk
+          <ShieldAlert className="w-3.5 h-3.5" />
+          <span>Risk &amp; Stress Simulation</span>
         </button>
+        <button
+          type="button"
+          onClick={() => onSelectStageTab('CORRELATION_MATRIX')}
+          className={`px-3.5 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            activeStageTab === 'CORRELATION_MATRIX'
+              ? 'bg-sky-500 text-black font-semibold'
+              : 'bg-stone-950 text-stone-300 hover:text-white border border-stone-800'
+          }`}
+        >
+          <GitCompareArrows className="w-3.5 h-3.5" />
+          <span>Correlation Matrix</span>
+        </button>
+      </div>
+      <div className="text-[11px] font-mono text-stone-400 px-2 tabular-nums">
+        {activeStageTab === 'CORRELATION_MATRIX'
+          ? `Watchlist ${watchlistSymbols.length} tickers · ${lookbackDays}D historical lookback`
+          : `Active Lookback ${lookbackDays}D · Student-t ν=${stress?.studentTDof ?? 5}`}
+      </div>
+    </div>
+  );
+
+  if (activeStageTab === 'CORRELATION_MATRIX') {
+    return (
+      <div className="space-y-4">
+        {tabNavigation}
+        <WatchlistCorrelationMatrix
+          watchlistSymbols={watchlistSymbols}
+          stocks={stocks}
+          lookbackDays={lookbackDays}
+          onChangeLookbackDays={onChangeLookbackDays}
+          matrix={correlationMatrix}
+          isLoading={isLoadingCorrelations}
+          error={correlationError}
+          onRetry={onRetryCorrelations}
+          onToggleWatchlist={onToggleWatchlist}
+          onInspectTicker={onInspectTicker}
+          onOpenChart={onOpenChart}
+        />
+      </div>
+    );
+  }
+
+  if (riskError && !risk) {
+    return (
+      <div className="space-y-4">
+        {tabNavigation}
+        <div className="bg-stone-900/70 border border-stone-800 rounded-lg p-6 space-y-3">
+          <div className="text-sm font-semibold text-rose-400">Multi-Factor Risk Engine Error</div>
+          <p className="text-xs font-mono text-stone-400">{riskError}</p>
+          <button
+            type="button"
+            onClick={onRetryRisk}
+            className="px-3 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-black text-xs font-mono font-semibold cursor-pointer"
+          >
+            Retry Factor Risk
+          </button>
+        </div>
       </div>
     );
   }
@@ -183,6 +287,7 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
   if (!risk && isLoadingRisk) {
     return (
       <div className="space-y-4">
+        {tabNavigation}
         <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
           {Array.from({ length: 5 }).map((_, i) => (
             <div key={i} className="h-20 bg-stone-900/60 border border-stone-800 rounded-lg animate-pulse" />
@@ -197,17 +302,21 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
 
   if (!risk) {
     return (
-      <div className="bg-stone-900/60 border border-stone-800 rounded-lg p-10 text-center space-y-2">
-        <div className="text-sm font-semibold text-stone-200">No Active Portfolio Holdings Selected</div>
-        <p className="text-xs font-mono text-stone-400 max-w-md mx-auto">
-          Choose a saved Firestore book, TMS DEMAT ledger, Watchlist basket, or add positions in the left portfolio selector to compute factor risk and run Monte Carlo stress tests.
-        </p>
+      <div className="space-y-4">
+        {tabNavigation}
+        <div className="bg-stone-900/60 border border-stone-800 rounded-lg p-10 text-center space-y-2">
+          <div className="text-sm font-semibold text-stone-200">No Active Portfolio Holdings Selected</div>
+          <p className="text-xs font-mono text-stone-400 max-w-md mx-auto">
+            Choose a saved Firestore book, TMS DEMAT ledger, Watchlist basket, or add positions in the left portfolio selector to compute factor risk and run Monte Carlo stress tests.
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      {tabNavigation}
       {/* 1. Baseline vs. Stressed Executive KPI Strip */}
       <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
         <div className="bg-stone-900/70 border border-stone-800 rounded-lg p-3.5">
@@ -455,7 +564,17 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 3. Multi-Factor Risk Summary & Sector Stress Split */}
+      {/* 3. D3 Multi-Scenario Shock Sensitivity Heatmap */}
+      <ShockSensitivityHeatmap
+        matrix={shockMatrix}
+        isLoading={isLoadingShockMatrix}
+        error={shockMatrixError}
+        activeScenarioId={activeScenarioId}
+        onRetry={onRetryShockMatrix}
+        onSelectScenarioColumn={onSelectScenarioColumn}
+      />
+
+      {/* 4. Multi-Factor Risk Summary & Sector Stress Split */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div className="xl:col-span-2 bg-stone-900/70 border border-stone-800 rounded-lg p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">

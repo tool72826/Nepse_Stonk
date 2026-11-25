@@ -1113,6 +1113,150 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "VerifiedMarketDiscoveryCache": {
+      "title": "VerifiedMarketDiscoveryCache",
+      "description": "Public non-PII Firestore cache of verified NEPSE & capital market discoveries synthesized by the Market Data Finder.",
+      "type": "object",
+      "properties": {
+        "discoveryId": {
+          "type": "string",
+          "description": "Deterministic discovery fingerprint identifier matching document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Canonical deduplication hash.",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "description": "Plain-English headline.",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "POLICY_MACRO",
+            "DIVIDEND_AGM",
+            "EARNINGS",
+            "PROJECT_EXPANSION",
+            "IPO_RIGHTS",
+            "OWNERSHIP_BROKER",
+            "MARKET_TREND"
+          ],
+          "description": "Capital market update classification."
+        },
+        "noveltyStatus": {
+          "type": "string",
+          "enum": ["NEW_EVENT", "MATERIAL_UPDATE", "CORROBORATED_UPDATE"],
+          "description": "Deduplicated novelty state."
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["CONFIRMED_OFFICIAL", "MULTI_SOURCE_VERIFIED", "SINGLE_SOURCE", "NEEDS_CAUTION"],
+          "description": "Source corroboration verdict."
+        },
+        "sentiment": {
+          "type": "string",
+          "enum": ["BULLISH", "BEARISH", "NEUTRAL"],
+          "description": "Market impact sentiment."
+        },
+        "impactLevel": {
+          "type": "string",
+          "enum": ["HIGH", "MODERATE", "LOW"],
+          "description": "Investor relevance tier."
+        },
+        "corroboratingSources": {
+          "type": "array",
+          "description": "Bounded list of verifying outlet/institution names (max 10)."
+        },
+        "symbols": {
+          "type": "array",
+          "description": "Bounded list of referenced NEPSE tickers (max 12)."
+        },
+        "sector": {
+          "type": "string",
+          "description": "Affected NEPSE sector.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "plainSummary": {
+          "type": "string",
+          "description": "Beginner-friendly summary without URLs.",
+          "minLength": 2,
+          "maxLength": 1600
+        },
+        "whyItMatters": {
+          "type": "string",
+          "description": "Plain-English explanation of why it matters to investors.",
+          "minLength": 2,
+          "maxLength": 1000
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "Event publication date.",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "discoveredAt": {
+          "type": "string",
+          "description": "Discovery verification timestamp.",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "deepDive": {
+          "type": "object",
+          "description": "Structured guided deep-dive breakdown map."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public non-PII market catalog visibility marker."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID that synced this discovery.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "discoveryId",
+        "fingerprint",
+        "title",
+        "category",
+        "noveltyStatus",
+        "verificationStatus",
+        "sentiment",
+        "impactLevel",
+        "corroboratingSources",
+        "symbols",
+        "sector",
+        "plainSummary",
+        "whyItMatters",
+        "publishedAt",
+        "discoveredAt",
+        "deepDive",
+        "visibility",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1171,6 +1315,10 @@
     "/communityVideoReports/{reportId}": {
       "schema": "CommunityVideoReport",
       "description": "Verified user moderation reports against community-uploaded YouTube videos."
+    },
+    "/verifiedMarketBriefings/{discoveryId}": {
+      "schema": "VerifiedMarketDiscoveryCache",
+      "description": "Public non-PII cache of verified NEPSE & capital market discoveries and plain-English deep-dives."
     }
   }
 }

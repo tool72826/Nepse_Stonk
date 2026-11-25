@@ -1,41 +1,41 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Cpu,
+  Compass,
   Plus,
   Trash2,
   Cloud,
-  RefreshCw,
+  Globe,
   Edit3,
   Check
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
   ContagionGraphPayload,
+  DeepDiveContent,
   FactorRiskDecompositionPayload,
-  IntelligenceBrainQueryResponse,
   IntelligencePortfolioInput,
-  LearningHorizon,
-  LearningLedgerState,
+  MarketGuideAnswerPayload,
   PreTradeComplianceResult,
+  ProcessedMarketBriefingPayload,
   RiskMandatePolicy,
   StressScenarioPresetId,
   StressSimulationResult
 } from '../../types/intelligenceCore';
 import {
+  askMarketGuide,
   buildWatchlistPortfolioInput,
   checkPreTradeCompliance,
   computePortfolioRisk,
   fetchContagionGraph,
-  fetchIntelligenceState,
+  fetchProcessedMarketBriefing,
   formatNprCompact,
   loadDematPortfolioInput,
   loadRiskMandateLocal,
   loadSavedCustomPortfolio,
-  queryIntelligenceBrain,
   runStressSimulation,
   saveCustomPortfolioLocal,
   saveRiskMandateLocal,
-  triggerCalibrationCycle
+  triggerDataFinderSweep
 } from '../../services/intelligenceCoreService';
 import {
   auth,
@@ -44,13 +44,15 @@ import {
   saveIntelligencePortfolioToCloud,
   saveRiskMandateToCloud,
   signInWithGoogleWorkspace,
-  subscribeAuthUser
+  subscribeAuthUser,
+  syncVerifiedMarketBriefingsToCloud
 } from '../../lib/firebase';
-import { LearningCorePanel } from './LearningCorePanel';
+import { MarketBriefingsPanel } from './MarketBriefingsPanel';
 import { RiskFactorMatrixPanel } from './RiskFactorMatrixPanel';
 import { StressMonteCarloPanel } from './StressMonteCarloPanel';
 import { PreTradeCompliancePanel } from './PreTradeCompliancePanel';
 import { ContagionBrainPanel } from './ContagionBrainPanel';
+import { GuidedDeepDiveDrawer } from './GuidedDeepDiveDrawer';
 
 interface Props {
   stocks: NepseStock[];
@@ -58,9 +60,10 @@ interface Props {
   onInspectTicker: (symbol: string) => void;
   onOpenChart: (symbol: string) => void;
   onOpenBroker: (brokerNo: number) => void;
+  onOpenRiskOs?: () => void;
 }
 
-type CoreSubTab = 'learning' | 'risk' | 'stress' | 'compliance' | 'contagion';
+type PulseSubTab = 'briefings' | 'risk' | 'stress' | 'compliance' | 'connections';
 type PortfolioSourceMode = 'DEMAT' | 'WATCHLIST' | 'CUSTOM';
 
 export const IntelligenceCoreWorkspace: React.FC<Props> = ({
@@ -68,15 +71,17 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
   watchlistSymbols,
   onInspectTicker,
   onOpenChart,
-  onOpenBroker
+  onOpenBroker,
+  onOpenRiskOs
 }) => {
-  const [activeTab, setActiveTab] = useState<CoreSubTab>('learning');
+  const [activeTab, setActiveTab] = useState<PulseSubTab>('briefings');
 
-  // Learning ledger state
-  const [horizon, setHorizon] = useState<LearningHorizon>('5D');
-  const [learningState, setLearningState] = useState<LearningLedgerState | null>(null);
-  const [isLoadingState, setIsLoadingState] = useState(false);
-  const [isCalibrating, setIsCalibrating] = useState(false);
+  // Market Pulse & Verified Data Finder state
+  const [briefing, setBriefing] = useState<ProcessedMarketBriefingPayload | null>(null);
+  const [isLoadingBriefing, setIsLoadingBriefing] = useState(false);
+  const [isSweepingWeb, setIsSweepingWeb] = useState(false);
+  const [sweepNotice, setSweepNotice] = useState<string | null>(null);
+  const [activeDeepDive, setActiveDeepDive] = useState<DeepDiveContent | null>(null);
 
   // Portfolio context state
   const [portfolioMode, setPortfolioMode] = useState<PortfolioSourceMode>('DEMAT');
@@ -136,12 +141,12 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
     return customPortfolio;
   }, [portfolioMode, dematPortfolio, watchlistPortfolio, customPortfolio]);
 
-  // Risk & Factor Matrix state
+  // Portfolio Checkup state
   const [riskPayload, setRiskPayload] = useState<FactorRiskDecompositionPayload | null>(null);
   const [isLoadingRisk, setIsLoadingRisk] = useState(false);
   const [riskError, setRiskError] = useState<string | null>(null);
 
-  // Stress & Monte Carlo state
+  // Stress Lab state
   const [presetId, setPresetId] = useState<StressScenarioPresetId>('NRB_RATE_HIKE_150BPS');
   const [horizonDays, setHorizonDays] = useState(20);
   const [pathsCount, setPathsCount] = useState(1200);
@@ -152,7 +157,7 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
   const [isLoadingStress, setIsLoadingStress] = useState(false);
   const [stressError, setStressError] = useState<string | null>(null);
 
-  // Pre-Trade Mandate Compliance state
+  // Order Safety Check state
   const [mandate, setMandate] = useState<RiskMandatePolicy>(() => loadRiskMandateLocal());
   const [orderSymbol, setOrderSymbol] = useState(() => stocks[0]?.symbol || 'NABIL');
   const [orderSide, setOrderSide] = useState<'BUY' | 'SELL'>('BUY');
@@ -164,16 +169,15 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
   const [complianceError, setComplianceError] = useState<string | null>(null);
   const [isSavingMandateCloud, setIsSavingMandateCloud] = useState(false);
 
-  // Contagion & Brain Desk state
+  // Stock Connections & Market Guide state
   const [focusSymbol, setFocusSymbol] = useState('');
   const [contagionGraph, setContagionGraph] = useState<ContagionGraphPayload | null>(null);
   const [isLoadingGraph, setIsLoadingGraph] = useState(false);
   const [graphError, setGraphError] = useState<string | null>(null);
-  const [brainResult, setBrainResult] = useState<IntelligenceBrainQueryResponse | null>(null);
-  const [isLoadingBrain, setIsLoadingBrain] = useState(false);
-  const [brainError, setBrainError] = useState<string | null>(null);
+  const [guideResult, setGuideResult] = useState<MarketGuideAnswerPayload | null>(null);
+  const [isLoadingGuide, setIsLoadingGuide] = useState(false);
+  const [guideError, setGuideError] = useState<string | null>(null);
 
-  // Keep orderSymbol valid when stocks load
   useEffect(() => {
     if (stocks.length > 0 && !stocks.some((s) => s.symbol === orderSymbol)) {
       setOrderSymbol(stocks[0].symbol);
@@ -183,29 +187,51 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
     }
   }, [stocks, orderSymbol, newSymbol]);
 
-  const loadLearningState = useCallback(async (h: LearningHorizon) => {
-    setIsLoadingState(true);
+  const loadProcessedBriefing = useCallback(async () => {
+    setIsLoadingBriefing(true);
     try {
-      const data = await fetchIntelligenceState(h);
-      setLearningState(data);
+      const payload = await fetchProcessedMarketBriefing({
+        portfolio: activePortfolio,
+        focusSymbol: focusSymbol || undefined,
+        horizon: '5D'
+      });
+      setBriefing(payload);
+      if (auth.currentUser?.emailVerified && payload.discoveries?.length > 0) {
+        void syncVerifiedMarketBriefingsToCloud(payload.discoveries).catch(() => {});
+      }
     } catch {
-      // handled cleanly by empty state UI
+      // handled cleanly by fallback UI
     } finally {
-      setIsLoadingState(false);
+      setIsLoadingBriefing(false);
     }
-  }, []);
+  }, [activePortfolio, focusSymbol]);
 
   useEffect(() => {
-    void loadLearningState(horizon);
-  }, [horizon, loadLearningState]);
+    void loadProcessedBriefing();
+  }, [loadProcessedBriefing]);
 
-  const handleRunCalibration = async () => {
-    setIsCalibrating(true);
+  const handleRunWebSweep = async (query?: string) => {
+    setIsSweepingWeb(true);
+    setSweepNotice(null);
     try {
-      const updated = await triggerCalibrationCycle(horizon);
-      setLearningState(updated);
+      const sweepRes = await triggerDataFinderSweep({
+        query: query || undefined,
+        includeWebSearch: true
+      });
+      const updated = await fetchProcessedMarketBriefing({
+        portfolio: activePortfolio,
+        focusSymbol: focusSymbol || undefined,
+        horizon: '5D'
+      });
+      setBriefing(updated);
+      setSweepNotice(sweepRes.summary.lastSweepNote);
+      if (auth.currentUser?.emailVerified && updated.discoveries?.length > 0) {
+        void syncVerifiedMarketBriefingsToCloud(updated.discoveries).catch(() => {});
+      }
+    } catch (e: any) {
+      setSweepNotice(e?.message || 'Unable to reach live web sources right now.');
     } finally {
-      setIsCalibrating(false);
+      setIsSweepingWeb(false);
     }
   };
 
@@ -217,7 +243,7 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
       const res = await computePortfolioRisk(activePortfolio);
       setRiskPayload(res);
     } catch (e: any) {
-      setRiskError(e?.message || 'Failed to compute portfolio factor risk.');
+      setRiskError(e?.message || 'Failed to compute portfolio checkup.');
     } finally {
       setIsLoadingRisk(false);
     }
@@ -272,13 +298,13 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
       });
       setComplianceResult(res);
     } catch (e: any) {
-      setComplianceError(e?.message || 'Pre-trade evaluation failed.');
+      setComplianceError(e?.message || 'Order safety check failed.');
     } finally {
       setIsLoadingCompliance(false);
     }
   }, [activePortfolio, mandate, orderSymbol, orderSide, orderQuantity, orderLimitPrice, cgtHorizon]);
 
-  const refreshContagion = useCallback(async () => {
+  const refreshConnectionsGraph = useCallback(async () => {
     if (activePortfolio.positions.length === 0) return;
     setIsLoadingGraph(true);
     setGraphError(null);
@@ -286,30 +312,29 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
       const res = await fetchContagionGraph(activePortfolio, focusSymbol || undefined);
       setContagionGraph(res);
     } catch (e: any) {
-      setGraphError(e?.message || 'Failed to build contagion graph.');
+      setGraphError(e?.message || 'Failed to map stock connections.');
     } finally {
       setIsLoadingGraph(false);
     }
   }, [activePortfolio, focusSymbol]);
 
-  const handleAskBrain = async (query: string) => {
-    setIsLoadingBrain(true);
-    setBrainError(null);
+  const handleAskMarketGuide = async (query: string) => {
+    setIsLoadingGuide(true);
+    setGuideError(null);
     try {
-      const res = await queryIntelligenceBrain({
+      const res = await askMarketGuide({
         query,
         portfolio: activePortfolio,
         focusSymbol: focusSymbol || undefined
       });
-      setBrainResult(res);
+      setGuideResult(res);
     } catch (e: any) {
-      setBrainError(e?.message || 'Brain query failed.');
+      setGuideError(e?.message || 'Market Guide could not answer right now.');
     } finally {
-      setIsLoadingBrain(false);
+      setIsLoadingGuide(false);
     }
   };
 
-  // Auto-load active tab calculations cleanly when switching or portfolio changes
   useEffect(() => {
     if (activeTab === 'risk') {
       void refreshRisk();
@@ -317,10 +342,18 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
       void handleRunStress();
     } else if (activeTab === 'compliance' && !complianceResult) {
       void handleRunPreTrade();
-    } else if (activeTab === 'contagion') {
-      void refreshContagion();
+    } else if (activeTab === 'connections') {
+      void refreshConnectionsGraph();
     }
-  }, [activeTab, refreshRisk, refreshContagion, stressResult, complianceResult, handleRunStress, handleRunPreTrade]);
+  }, [
+    activeTab,
+    refreshRisk,
+    refreshConnectionsGraph,
+    stressResult,
+    complianceResult,
+    handleRunStress,
+    handleRunPreTrade
+  ]);
 
   const updateCustomPortfolio = (next: IntelligencePortfolioInput) => {
     setCustomPortfolio(next);
@@ -387,7 +420,7 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
     setIsSavingMandateCloud(true);
     try {
       await saveRiskMandateToCloud(mandate);
-      setCloudNotice('Risk mandate policy synced to cloud.');
+      setCloudNotice('Safety guardrails synced to cloud.');
     } finally {
       setIsSavingMandateCloud(false);
     }
@@ -402,57 +435,44 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
     return nav;
   }, [activePortfolio, stocks]);
 
-  const subTabs: Array<{ id: CoreSubTab; label: string }> = [
-    { id: 'learning', label: '01. Learning Core' },
-    { id: 'risk', label: '02. Risk & Factor Matrix' },
-    { id: 'stress', label: '03. Stress & Monte Carlo' },
-    { id: 'compliance', label: '04. Pre-Trade Compliance' },
-    { id: 'contagion', label: '05. Contagion & Brain Desk' }
+  const subTabs: Array<{ id: PulseSubTab; label: string }> = [
+    { id: 'briefings', label: '01. Market Briefings' },
+    { id: 'risk', label: '02. Portfolio Checkup' },
+    { id: 'stress', label: '03. Stress Lab' },
+    { id: 'compliance', label: '04. Order Safety Check' },
+    { id: 'connections', label: '05. Stock Connections' }
   ];
 
   return (
     <div className="space-y-4 pb-10">
-      {/* Top Institutional Intelligence Header */}
+      {/* Top Market Pulse Header (Processed Insights Only) */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3">
         <div>
           <h1 className="text-base font-display font-bold text-white flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-sky-400" />
-            <span>NEPSE Market Intelligence Core</span>
+            <Compass className="w-4 h-4 text-sky-400" />
+            <span>NEPSE Market Pulse &amp; Guided Deep-Dives</span>
           </h1>
           <p className="text-xs font-mono text-stone-400 mt-0.5">
-            Continuous walk-forward signal calibration, factor risk engine, tail simulation &amp; contagion intelligence
+            Verified capital market updates, plain-English stock connections &amp; portfolio stress tools
           </p>
         </div>
 
         <div className="flex items-center gap-3 text-xs font-mono text-stone-300 flex-wrap">
-          {learningState && (
+          {briefing && (
             <>
-              <span>
-                Regime Stress:{' '}
-                <strong
-                  className={
-                    learningState.systemicStressLevel === 'CRITICAL'
-                      ? 'text-rose-400'
-                      : learningState.systemicStressLevel === 'ELEVATED'
-                      ? 'text-amber-300'
-                      : 'text-emerald-400'
-                  }
-                >
-                  {learningState.systemicStressLevel} ({learningState.systemicStressScore.toFixed(0)})
-                </strong>
-              </span>
+              <span className="text-sky-300 font-semibold">{briefing.marketDirectionLabel}</span>
               <span className="text-stone-600">·</span>
-              <span>As of {learningState.asOfDate}</span>
+              <span>As of {briefing.asOfDate}</span>
             </>
           )}
           <button
             type="button"
-            onClick={() => void handleRunCalibration()}
-            disabled={isCalibrating}
+            onClick={() => void handleRunWebSweep()}
+            disabled={isSweepingWeb}
             className="px-2.5 py-1 rounded bg-stone-900 hover:bg-stone-800 border border-stone-700 text-sky-300 inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <RefreshCw className={`w-3 h-3 ${isCalibrating ? 'animate-spin' : ''}`} />
-            <span>{isCalibrating ? 'Learning...' : 'Sync Cycle'}</span>
+            <Globe className={`w-3.5 h-3.5 ${isSweepingWeb ? 'animate-spin' : ''}`} />
+            <span>{isSweepingWeb ? 'Scanning Web...' : 'Scan Web for Updates'}</span>
           </button>
         </div>
       </div>
@@ -536,9 +556,7 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
           </div>
         </div>
 
-        {cloudNotice && (
-          <div className="text-[11px] font-mono text-sky-300">{cloudNotice}</div>
-        )}
+        {cloudNotice && <div className="text-[11px] font-mono text-sky-300">{cloudNotice}</div>}
 
         {/* Inline Custom Book Editor */}
         {editorOpen && portfolioMode === 'CUSTOM' && (
@@ -670,17 +688,17 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
       </div>
 
       {/* Active Sub-Workspace Content */}
-      {activeTab === 'learning' && (
-        <LearningCorePanel
-          state={learningState}
-          horizon={horizon}
-          onChangeHorizon={setHorizon}
-          onTriggerCycle={() => void handleRunCalibration()}
-          isLoading={isLoadingState}
-          isCalibrating={isCalibrating}
+      {activeTab === 'briefings' && (
+        <MarketBriefingsPanel
+          briefing={briefing}
+          isLoading={isLoadingBriefing}
+          isSweeping={isSweepingWeb}
+          sweepNotice={sweepNotice}
+          onRunWebSweep={(q) => void handleRunWebSweep(q)}
           onInspectTicker={onInspectTicker}
           onOpenChart={onOpenChart}
           onOpenBroker={onOpenBroker}
+          onOpenDeepDive={(dd) => setActiveDeepDive(dd)}
         />
       )}
 
@@ -745,22 +763,33 @@ export const IntelligenceCoreWorkspace: React.FC<Props> = ({
         />
       )}
 
-      {activeTab === 'contagion' && (
+      {activeTab === 'connections' && (
         <ContagionBrainPanel
           graph={contagionGraph}
+          connections={briefing?.connections || []}
           isLoadingGraph={isLoadingGraph}
           graphError={graphError}
           focusSymbol={focusSymbol}
           onChangeFocusSymbol={setFocusSymbol}
-          onReloadGraph={() => void refreshContagion()}
-          brainResult={brainResult}
-          isLoadingBrain={isLoadingBrain}
-          brainError={brainError}
-          onAskBrain={(q) => void handleAskBrain(q)}
+          onReloadGraph={() => void refreshConnectionsGraph()}
+          guideResult={guideResult}
+          isLoadingGuide={isLoadingGuide}
+          guideError={guideError}
+          onAskGuide={(q) => void handleAskMarketGuide(q)}
           onInspectTicker={onInspectTicker}
           onOpenBroker={onOpenBroker}
+          onOpenDeepDive={(dd) => setActiveDeepDive(dd)}
         />
       )}
+
+      {/* Guided Deep-Dive Slide-Over Drawer */}
+      <GuidedDeepDiveDrawer
+        deepDive={activeDeepDive}
+        onClose={() => setActiveDeepDive(null)}
+        onInspectTicker={onInspectTicker}
+        onOpenChart={onOpenChart}
+        onOpenRiskOs={onOpenRiskOs}
+      />
     </div>
   );
 };

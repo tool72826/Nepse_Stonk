@@ -2237,7 +2237,7 @@ export const NepseTerminalView: React.FC<Props> = ({
           />
         )}
 
-        {/* NEPSE MARKET INTELLIGENCE CORE SECTION */}
+        {/* NEPSE MARKET PULSE & GUIDED DEEP-DIVES SECTION */}
         {activeSection === 'intelligence' && (
           <IntelligenceCoreWorkspace
             stocks={stocks}
@@ -2256,6 +2256,7 @@ export const NepseTerminalView: React.FC<Props> = ({
               setFsBrokerFilter(String(brokerNo));
               onSelectSection('brokers');
             }}
+            onOpenRiskOs={() => onSelectSection('risk_os')}
           />
         )}
 

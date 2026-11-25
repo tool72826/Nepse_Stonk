@@ -5,34 +5,49 @@ import {
   Sparkles,
   RefreshCw,
   ArrowUpRight,
-  AlertTriangle
+  BookOpen,
+  Compass,
+  CheckCircle2
 } from 'lucide-react';
 import type {
   ContagionGraphPayload,
   ContagionNode,
-  IntelligenceBrainQueryResponse
+  DeepDiveContent,
+  MarketGuideAnswerPayload,
+  PlainConnectionItem
 } from '../../types/intelligenceCore';
 
 interface Props {
   graph: ContagionGraphPayload | null;
+  connections: PlainConnectionItem[];
   isLoadingGraph: boolean;
   graphError: string | null;
   focusSymbol: string;
   onChangeFocusSymbol: (sym: string) => void;
   onReloadGraph: () => void;
-  brainResult: IntelligenceBrainQueryResponse | null;
-  isLoadingBrain: boolean;
-  brainError: string | null;
-  onAskBrain: (query: string) => void;
+  guideResult: MarketGuideAnswerPayload | null;
+  isLoadingGuide: boolean;
+  guideError: string | null;
+  onAskGuide: (query: string) => void;
   onInspectTicker: (symbol: string) => void;
   onOpenBroker: (brokerNo: number) => void;
+  onOpenDeepDive: (deepDive: DeepDiveContent) => void;
 }
 
-const CURATED_PROMPTS = [
-  'Analyze top contagion pathways if NRB tightens CD ratio liquidity by 200 bps across my holdings.',
-  'Which holdings share hidden cross-sector correlation or concentrated alpha-broker activity?',
-  'Summarize top empirical calibrated signal edges and tail risk hedges for my current portfolio.'
+const STARTER_QUESTIONS = [
+  'How would tighter NRB interest rates or bank liquidity affect the stocks in my portfolio?',
+  'Do any of my stocks share directors, big broker flows, or tend to drop at the same time?',
+  'Summarize today’s verified NEPSE updates and the biggest risks I should watch this week.'
 ];
+
+const COLUMN_LABELS: Record<ContagionNode['nodeType'], string> = {
+  PORTFOLIO: 'Portfolio',
+  SECTOR: 'Sectors',
+  STOCK: 'Stocks',
+  PERSON: 'Leadership',
+  BROKER: 'Brokers',
+  MACRO: 'Interest Rates'
+};
 
 const NODE_COLORS: Record<ContagionNode['nodeType'], { fill: string; stroke: string; text: string }> = {
   PORTFOLIO: { fill: '#0c4a6e', stroke: '#38bdf8', text: '#e0f2fe' },
@@ -43,21 +58,38 @@ const NODE_COLORS: Record<ContagionNode['nodeType'], { fill: string; stroke: str
   MACRO: { fill: '#4c0519', stroke: '#fb7185', text: '#ffe4e6' }
 };
 
+function connectionKindLabel(kind: PlainConnectionItem['connectionKind']): string {
+  switch (kind) {
+    case 'SHARED_LEADERSHIP':
+      return 'Shared Leadership';
+    case 'MOVING_TOGETHER':
+      return 'Moving Together';
+    case 'BROKER_ACTIVITY':
+      return 'Broker Overlap';
+    case 'POLICY_SENSITIVITY':
+      return 'Interest Rate Link';
+    default:
+      return 'Sector Link';
+  }
+}
+
 export const ContagionBrainPanel: React.FC<Props> = ({
   graph,
+  connections,
   isLoadingGraph,
   graphError,
   focusSymbol,
   onChangeFocusSymbol,
   onReloadGraph,
-  brainResult,
-  isLoadingBrain,
-  brainError,
-  onAskBrain,
+  guideResult,
+  isLoadingGuide,
+  guideError,
+  onAskGuide,
   onInspectTicker,
-  onOpenBroker
+  onOpenBroker,
+  onOpenDeepDive
 }) => {
-  const [question, setQuestion] = useState(CURATED_PROMPTS[0]);
+  const [question, setQuestion] = useState(STARTER_QUESTIONS[0]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   const layout = useMemo(() => {
@@ -99,8 +131,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
       const bottomPad = 32;
       const usableH = height - topPad - bottomPad;
       nodes.forEach((node, idx) => {
-        const y =
-          count === 1 ? topPad + usableH / 2 : topPad + (usableH * idx) / (count - 1);
+        const y = count === 1 ? topPad + usableH / 2 : topPad + (usableH * idx) / (count - 1);
         posMap.set(node.id, { x: xMap[col], y, node });
       });
     }
@@ -116,7 +147,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
   const handleNodeAction = (node: ContagionNode) => {
     setSelectedNodeId(node.id);
     if (node.nodeType === 'STOCK') {
-      const sym = node.id.replace(/^STOCK:/, '').trim();
+      const sym = node.id.replace(/^STOCK[_:]/, '').trim();
       onChangeFocusSymbol(sym);
     }
   };
@@ -124,17 +155,17 @@ export const ContagionBrainPanel: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Left 7 Cols: NEPSE Contagion Knowledge Graph */}
+        {/* Left 7 Cols: Stock Connections Map + Plain-English Cards */}
         <div className="xl:col-span-7 bg-stone-900/70 border border-stone-800 rounded-lg p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
             <div className="flex items-center gap-2">
               <Network className="w-4 h-4 text-sky-400" />
               <div>
                 <h2 className="text-sm font-semibold text-white">
-                  NEPSE Portfolio Contagion &amp; Interlock Network
+                  How Your Stocks Are Connected
                 </h2>
                 <p className="text-xs text-stone-400">
-                  Portfolio → Sectors → Holdings ↔ Director Interlocks ↔ Alpha Brokers ↔ NRB Macro Channels
+                  Visual map showing how your holdings connect through sectors, shared directors, active brokers, and NRB interest rates
                 </p>
               </div>
             </div>
@@ -155,7 +186,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
                 className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 text-xs font-mono text-sky-300 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoadingGraph ? 'animate-spin' : ''}`} />
-                <span>Rebuild Graph</span>
+                <span>Refresh Map</span>
               </button>
             </div>
           </div>
@@ -170,7 +201,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
             <div className="w-full overflow-x-auto bg-stone-950/75 border border-stone-800/80 rounded-md p-2">
               <svg
                 viewBox={`0 0 ${layout.width} ${layout.height}`}
-                className="w-full min-w-[640px] h-[390px] select-none"
+                className="w-full min-w-[640px] h-[360px] select-none"
               >
                 {/* Layer Headers */}
                 {(['PORTFOLIO', 'SECTOR', 'STOCK', 'PERSON', 'BROKER', 'MACRO'] as const).map((col) => (
@@ -179,11 +210,11 @@ export const ContagionBrainPanel: React.FC<Props> = ({
                     x={layout.xMap[col]}
                     y={20}
                     textAnchor="middle"
-                    fill="#78716c"
-                    fontSize="9"
+                    fill="#a8a29e"
+                    fontSize="10"
                     fontFamily="monospace"
                   >
-                    {col}
+                    {COLUMN_LABELS[col]}
                   </text>
                 ))}
 
@@ -213,7 +244,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
                       y2={t.y}
                       stroke={strokeColor}
                       strokeWidth={Math.max(1, edge.strength * 2.2)}
-                      strokeOpacity={isHighlighted ? 0.65 : 0.14}
+                      strokeOpacity={isHighlighted ? 0.7 : 0.14}
                       strokeDasharray={edge.edgeType === 'CORRELATION' ? '4 3' : undefined}
                     />
                   );
@@ -257,7 +288,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
             </div>
           ) : (
             <div className="p-8 text-center font-mono text-xs text-stone-400">
-              {isLoadingGraph ? 'Constructing entity interlock network...' : 'No contagion nodes loaded.'}
+              {isLoadingGraph ? 'Mapping stock relationships...' : 'Select a portfolio above to see stock connections.'}
             </div>
           )}
 
@@ -266,14 +297,14 @@ export const ContagionBrainPanel: React.FC<Props> = ({
             <div className="bg-stone-950/75 border border-stone-800 rounded-md p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <div className="font-mono font-semibold text-white">
-                  {activeNode.nodeType} · {activeNode.label}
+                  {COLUMN_LABELS[activeNode.nodeType]} · {activeNode.label}
                 </div>
                 <div className="text-[11px] text-stone-400">{activeNode.subtitle}</div>
               </div>
               {activeNode.nodeType === 'STOCK' && (
                 <button
                   type="button"
-                  onClick={() => onInspectTicker(activeNode.id.replace(/^STOCK:/, ''))}
+                  onClick={() => onInspectTicker(activeNode.id.replace(/^STOCK[_:]/, ''))}
                   className="px-2.5 py-1 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-mono text-xs inline-flex items-center gap-1 cursor-pointer"
                 >
                   <span>Inspect Stock</span>
@@ -284,7 +315,7 @@ export const ContagionBrainPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const num = Number(activeNode.id.replace(/^BROKER:/, ''));
+                    const num = Number(activeNode.id.replace(/^BROKER[_:]/, ''));
                     if (Number.isFinite(num) && num > 0) onOpenBroker(num);
                   }}
                   className="px-2.5 py-1 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 font-mono text-xs inline-flex items-center gap-1 cursor-pointer"
@@ -296,67 +327,112 @@ export const ContagionBrainPanel: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Key Contagion Pathways */}
-          {graph && graph.keyContagionPathways.length > 0 && (
-            <div className="space-y-2 pt-1">
-              <div className="text-xs font-semibold text-stone-200 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                <span>Identified Contagion Channels</span>
-              </div>
-              <div className="divide-y divide-stone-800/70 bg-stone-950/50 border border-stone-800/80 rounded-md">
-                {graph.keyContagionPathways.map((pathway, i) => (
-                  <div key={`${pathway.title}-${i}`} className="p-2.5 text-xs space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-stone-100">{pathway.title}</span>
-                      <span
-                        className={`font-mono text-[11px] font-semibold ${
-                          pathway.severity === 'HIGH'
-                            ? 'text-rose-400'
-                            : pathway.severity === 'MODERATE'
-                            ? 'text-amber-300'
-                            : 'text-emerald-400'
-                        }`}
+          {/* Plain-English Connections & Hidden Overlap Cards */}
+          <div className="space-y-2 pt-1">
+            <div className="text-xs font-semibold text-stone-200 flex items-center gap-1.5">
+              <Compass className="w-3.5 h-3.5 text-sky-400" />
+              <span>Why Your Stocks Move Together &amp; Hidden Links</span>
+            </div>
+
+            {connections.length > 0 ? (
+              <div className="space-y-2">
+                {connections.map((conn) => (
+                  <div
+                    key={conn.id}
+                    className="bg-stone-950/60 border border-stone-800/80 rounded-md p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 text-[11px] font-mono">
+                          <span className="text-sky-300 font-semibold">
+                            {connectionKindLabel(conn.connectionKind)}
+                          </span>
+                          <span className="text-stone-600">·</span>
+                          <span
+                            className={
+                              conn.impactLevel === 'HIGH'
+                                ? 'text-rose-400 font-semibold'
+                                : conn.impactLevel === 'MODERATE'
+                                ? 'text-amber-300'
+                                : 'text-emerald-400'
+                            }
+                          >
+                            {conn.impactLevel === 'HIGH'
+                              ? 'High Attention'
+                              : conn.impactLevel === 'MODERATE'
+                              ? 'Worth Watching'
+                              : 'Good to Know'}
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-white">{conn.headline}</div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenDeepDive(conn.deepDive)}
+                        className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        {pathway.severity}
-                      </span>
+                        <BookOpen className="w-3 h-3" />
+                        <span>Open Deep-Dive</span>
+                      </button>
                     </div>
-                    <div className="font-mono text-[11px] text-sky-300">
-                      {pathway.chain.join(' → ')}
-                    </div>
-                    <p className="text-[11px] text-stone-400">{pathway.explanation}</p>
+
+                    <p className="text-xs text-stone-300 leading-relaxed">{conn.plainSummary}</p>
+                    <p className="text-[11px] text-stone-400 leading-relaxed">
+                      <span className="text-emerald-300 font-semibold">What this means: </span>
+                      {conn.whyItMatters}
+                    </p>
+
+                    {conn.relatedSymbols.length > 0 && (
+                      <div className="flex items-center flex-wrap gap-1.5 pt-0.5 text-[11px] font-mono">
+                        <span className="text-stone-500">Stocks involved:</span>
+                        {conn.relatedSymbols.map((sym) => (
+                          <button
+                            key={sym}
+                            type="button"
+                            onClick={() => onInspectTicker(sym)}
+                            className="px-1.5 py-0.5 rounded bg-stone-800 hover:bg-stone-700 text-sky-300 cursor-pointer"
+                          >
+                            {sym}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            ) : (
+              <div className="p-4 rounded bg-stone-950/50 border border-stone-800/80 text-xs text-stone-400">
+                No major hidden overlaps detected across your current portfolio. Click any node in the map above to inspect a stock or broker.
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Right 5 Cols: Grounded Intelligence Brain Desk */}
+        {/* Right 5 Cols: Ask Market Guide */}
         <div className="xl:col-span-5 bg-stone-900/70 border border-stone-800 rounded-lg p-4 flex flex-col justify-between space-y-4">
           <div className="space-y-3">
             <div className="pb-2 border-b border-stone-800 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-sky-400" />
               <div>
-                <h2 className="text-sm font-semibold text-white">
-                  NEPSE Intelligence Brain Desk
-                </h2>
+                <h2 className="text-sm font-semibold text-white">Ask Market Guide</h2>
                 <p className="text-xs text-stone-400">
-                  Grounded portfolio, calibration ledger &amp; macro scenario reasoning
+                  Clear, plain-English explanations grounded in your portfolio, verified news, and NEPSE market trends
                 </p>
               </div>
             </div>
 
-            {/* Quick Institutional Prompts */}
+            {/* Beginner-Friendly Starter Questions */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-mono text-stone-400">Quick Queries</div>
+              <div className="text-[11px] font-mono text-stone-400">Suggested Questions</div>
               <div className="space-y-1">
-                {CURATED_PROMPTS.map((prompt) => (
+                {STARTER_QUESTIONS.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
                     onClick={() => {
                       setQuestion(prompt);
-                      onAskBrain(prompt);
+                      onAskGuide(prompt);
                     }}
                     className="w-full text-left px-2.5 py-1.5 rounded bg-stone-950/70 hover:bg-stone-800/80 border border-stone-800/80 text-[11px] text-stone-300 transition-colors cursor-pointer"
                   >
@@ -366,11 +442,11 @@ export const ContagionBrainPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Query Input */}
+            {/* Question Input */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (question.trim()) onAskBrain(question.trim());
+                if (question.trim()) onAskGuide(question.trim());
               }}
               className="space-y-2"
             >
@@ -378,81 +454,82 @@ export const ContagionBrainPanel: React.FC<Props> = ({
                 rows={3}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Ask about portfolio tail risk, NRB policy transmission, broker concentration, or calibration regime shifts..."
+                placeholder="Ask anything about your holdings, why a stock moved, interest rate impact, or verified news..."
                 className="w-full bg-stone-950 border border-stone-800 focus:border-sky-500 rounded-md p-2.5 text-xs text-white placeholder-stone-500 outline-none resize-none"
               />
               <button
                 type="submit"
-                disabled={isLoadingBrain || !question.trim()}
+                disabled={isLoadingGuide || !question.trim()}
                 className="w-full py-2 px-3 rounded-md bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-black font-mono font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{isLoadingBrain ? 'Synthesizing Telemetry...' : 'Run Intelligence Analysis'}</span>
+                <span>{isLoadingGuide ? 'Preparing Answer...' : 'Explain in Plain English'}</span>
               </button>
             </form>
 
-            {brainError && (
+            {guideError && (
               <div className="p-3 rounded bg-rose-500/10 border border-rose-500/30 text-xs font-mono text-rose-400">
-                {brainError}
+                {guideError}
               </div>
             )}
 
-            {/* Structured Synthesis Output */}
-            {brainResult && (
-              <div className="space-y-3 pt-2 border-t border-stone-800 text-xs">
-                <div className="flex items-center justify-between font-mono text-[11px]">
-                  <span className="text-sky-300 font-semibold">{brainResult.regimeContext}</span>
-                  <span className="text-emerald-400 tabular-nums">
-                    Confidence {brainResult.confidenceScore}/100
-                  </span>
+            {/* Plain-English Guided Answer Output */}
+            {guideResult && (
+              <div className="space-y-3 pt-3 border-t border-stone-800 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white leading-snug">
+                    {guideResult.headline}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => onOpenDeepDive(guideResult.deepDive)}
+                    className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    <span>Open Full Deep-Dive</span>
+                  </button>
                 </div>
 
-                <p className="text-stone-200 leading-relaxed">{brainResult.summary}</p>
+                <p className="text-stone-200 leading-relaxed">{guideResult.plainAnswer}</p>
 
-                <div className="text-[11px] font-mono text-stone-400 bg-stone-950/60 border border-stone-800/80 rounded p-2.5">
-                  {brainResult.calibrationNote}
+                <div className="bg-sky-950/25 border border-sky-500/30 rounded p-2.5 text-[11px] text-stone-200 leading-relaxed">
+                  <span className="font-mono font-semibold text-emerald-300">Why It Matters: </span>
+                  {guideResult.whyItMatters}
                 </div>
 
-                {brainResult.contagionFindings.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="font-mono text-[11px] text-stone-400">Contagion Evidence</div>
-                    {brainResult.contagionFindings.map((f, i) => (
-                      <div key={i} className="bg-stone-950/60 border border-stone-800/80 rounded p-2 space-y-0.5">
-                        <div className="flex items-center justify-between font-mono text-[11px]">
-                          <span className="font-semibold text-stone-100">{f.pathway}</span>
-                          <span
-                            className={
-                              f.severity === 'HIGH'
-                                ? 'text-rose-400'
-                                : f.severity === 'MODERATE'
-                                ? 'text-amber-300'
-                                : 'text-emerald-400'
-                            }
-                          >
-                            {f.severity}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-stone-400">{f.evidence}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {brainResult.riskRecommendations.length > 0 && (
+                {guideResult.stepByStepPoints.length > 0 && (
                   <div className="space-y-1">
-                    <div className="font-mono text-[11px] text-stone-400">Actionable Controls</div>
+                    <div className="font-mono text-[11px] text-stone-400">Step-by-Step Breakdown</div>
                     <ul className="space-y-1 text-[11px] text-stone-300 list-disc pl-4">
-                      {brainResult.riskRecommendations.map((rec, i) => (
-                        <li key={i}>{rec}</li>
+                      {guideResult.stepByStepPoints.map((pt, i) => (
+                        <li key={i} className="leading-relaxed">
+                          {pt}
+                        </li>
                       ))}
                     </ul>
                   </div>
                 )}
 
-                {brainResult.referencedSymbols.length > 0 && (
+                {guideResult.actionableNextSteps.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-mono text-[11px] text-amber-300 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>What to Watch Next</span>
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-stone-200 list-disc pl-4">
+                      {guideResult.actionableNextSteps.map((step, i) => (
+                        <li key={i} className="leading-relaxed">
+                          {step}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {guideResult.referencedSymbols.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <span className="text-[11px] font-mono text-stone-500">Tickers:</span>
-                    {brainResult.referencedSymbols.map((sym) => (
+                    {guideResult.referencedSymbols.map((sym) => (
                       <button
                         key={sym}
                         type="button"
@@ -462,6 +539,13 @@ export const ContagionBrainPanel: React.FC<Props> = ({
                         {sym}
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {guideResult.sourcesCited.length > 0 && (
+                  <div className="text-[11px] font-mono text-stone-400">
+                    Sources checked:{' '}
+                    <span className="text-stone-300">{guideResult.sourcesCited.join(' · ')}</span>
                   </div>
                 )}
               </div>

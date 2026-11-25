@@ -396,3 +396,252 @@ export interface RiskMonteCarloSnapshot {
   percentilePaths: StressPathPercentilePoint[];
   savedAtIso: string;
 }
+
+export interface ShockSensitivityScenarioMeta {
+  id: StressScenarioPresetId;
+  label: string;
+  shortLabel: string;
+  marketShockPct: number;
+  rateShockBps: number;
+  liquidityHaircutPct: number;
+}
+
+export interface ShockSensitivityAssetRow {
+  assetClass: string;
+  weightPct: number;
+  marketValueNpr: number;
+  holdingsCount: number;
+  isAggregate?: boolean;
+}
+
+export interface ShockSensitivityCell {
+  assetClass: string;
+  scenarioId: StressScenarioPresetId;
+  scenarioLabel: string;
+  expectedDrawdownPct: number;
+  p5TailDrawdownPct: number;
+  stressedLossNpr: number;
+  tailLossNpr: number;
+  circuitLockProbPct: number;
+}
+
+export interface ShockSensitivityMatrixRequest {
+  portfolio: IntelligencePortfolioInput;
+  lookbackDays?: number;
+  studentTDof?: number;
+  horizonDays?: number;
+  pathsPerScenario?: number;
+  customScenario?: {
+    marketShockPct: number;
+    rateShockBps: number;
+    liquidityFreezePct: number;
+  };
+}
+
+export interface ShockSensitivityMatrixPayload {
+  computedAt: string;
+  asOfDate: string;
+  lookbackDays: number;
+  studentTDof: number;
+  horizonDays: number;
+  pathsPerScenario: number;
+  scenarios: ShockSensitivityScenarioMeta[];
+  assetClasses: ShockSensitivityAssetRow[];
+  cells: ShockSensitivityCell[];
+}
+
+export interface CorrelationMatrixAssetMeta {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  annualVolPct: number;
+  betaToNepse: number;
+  adtv20dNpr: number;
+}
+
+export interface CorrelationMatrixCell {
+  rowSymbol: string;
+  colSymbol: string;
+  correlation: number;
+  isDiagonal: boolean;
+}
+
+export interface WatchlistCorrelationMatrixPayload {
+  computedAt: string;
+  asOfDate: string;
+  lookbackDays: number;
+  sessionsAnalyzed: number;
+  symbols: string[];
+  assets: CorrelationMatrixAssetMeta[];
+  cells: CorrelationMatrixCell[];
+  avgPairwiseCorrelation: number;
+  diversificationScorePct: number;
+  strongestPositivePair: { symbolA: string; symbolB: string; correlation: number } | null;
+  weakestOrInversePair: { symbolA: string; symbolB: string; correlation: number } | null;
+  unmappedSymbols: string[];
+}
+
+export type DiscoveryNoveltyStatus = 'NEW_EVENT' | 'MATERIAL_UPDATE' | 'CORROBORATED_UPDATE';
+
+export type VerificationBadgeStatus =
+  | 'CONFIRMED_OFFICIAL'
+  | 'MULTI_SOURCE_VERIFIED'
+  | 'SINGLE_SOURCE'
+  | 'NEEDS_CAUTION';
+
+export type DiscoveryCategory =
+  | 'POLICY_MACRO'
+  | 'DIVIDEND_AGM'
+  | 'EARNINGS'
+  | 'PROJECT_EXPANSION'
+  | 'IPO_RIGHTS'
+  | 'OWNERSHIP_BROKER'
+  | 'MARKET_TREND';
+
+export interface DeepDiveCausalStep {
+  stepTitle: string;
+  explanation: string;
+}
+
+export interface DeepDiveContent {
+  title: string;
+  subtitle: string;
+  plainOverview: string;
+  whyItMatters: string;
+  causalSteps: DeepDiveCausalStep[];
+  evidenceNotes: string[];
+  watchNext: string[];
+  relatedSymbols: string[];
+  corroboratingSources: string[];
+  verificationStatus?: VerificationBadgeStatus;
+  noveltyStatus?: DiscoveryNoveltyStatus;
+  discoveredAt?: string;
+}
+
+export interface VerifiedMarketDiscovery {
+  id: string;
+  fingerprint: string;
+  title: string;
+  category: DiscoveryCategory;
+  noveltyStatus: DiscoveryNoveltyStatus;
+  verificationStatus: VerificationBadgeStatus;
+  sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  impactLevel: 'HIGH' | 'MODERATE' | 'LOW';
+  corroboratingSources: string[];
+  corroborationCount: number;
+  symbols: string[];
+  sector: string;
+  plainSummary: string;
+  whyItMatters: string;
+  publishedAt: string;
+  discoveredAt: string;
+  firstSeenAt: string;
+  deepDive: DeepDiveContent;
+}
+
+export interface PlainConnectionItem {
+  id: string;
+  connectionKind:
+    | 'SHARED_LEADERSHIP'
+    | 'MOVING_TOGETHER'
+    | 'BROKER_ACTIVITY'
+    | 'POLICY_SENSITIVITY'
+    | 'SECTOR_EXPOSURE';
+  headline: string;
+  plainSummary: string;
+  whyItMatters: string;
+  impactLevel: 'HIGH' | 'MODERATE' | 'LOW';
+  relatedSymbols: string[];
+  relatedBrokerNo?: number;
+  relatedPersonName?: string;
+  deepDive: DeepDiveContent;
+}
+
+export interface ProcessedMarketSetupItem {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  changePercent: number;
+  stanceLabel: string;
+  plainReason: string;
+  whyItMatters: string;
+  watchPriceNote: string;
+  deepDive: DeepDiveContent;
+}
+
+export interface ProcessedCautionItem {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  changePercent: number;
+  cautionLabel: string;
+  plainReason: string;
+  whyItMatters: string;
+  deepDive: DeepDiveContent;
+}
+
+export interface ProcessedBrokerHighlight {
+  brokerNo: number;
+  brokerName: string;
+  location: string;
+  activityLabel: string;
+  netFlowCrores: number;
+  topSymbols: string[];
+  plainTakeaway: string;
+  deepDive: DeepDiveContent;
+}
+
+export interface DataFinderSummaryStats {
+  totalKnownRecords: number;
+  newTodayCount: number;
+  updatedTodayCount: number;
+  corroboratedCount: number;
+  sourcesCovered: string[];
+  lastSweepAt: string | null;
+  lastSweepNote: string;
+}
+
+export interface ProcessedMarketBriefingPayload {
+  asOfDate: string;
+  updatedAt: string;
+  marketDirectionLabel: string;
+  marketHeadline: string;
+  marketPlainSummary: string;
+  policyBackdropLabel: 'SUPPORTIVE' | 'BALANCED' | 'TIGHTENING';
+  policyPlainSummary: string;
+  suggestedStressPresetId: StressScenarioPresetId;
+  suggestedStressReason: string;
+  discoveries: VerifiedMarketDiscovery[];
+  finderSummary: DataFinderSummaryStats;
+  topSetups: ProcessedMarketSetupItem[];
+  cautionWatch: ProcessedCautionItem[];
+  notableBrokerActivity: ProcessedBrokerHighlight[];
+  connections: PlainConnectionItem[];
+}
+
+export interface TickerPulseSummaryPayload {
+  symbol: string;
+  name: string;
+  sector: string;
+  stanceLabel: string;
+  plainSummary: string;
+  whyItMatters: string;
+  recentDiscoveries: VerifiedMarketDiscovery[];
+  connections: PlainConnectionItem[];
+  deepDive: DeepDiveContent;
+}
+
+export interface MarketGuideAnswerPayload {
+  headline: string;
+  plainAnswer: string;
+  whyItMatters: string;
+  stepByStepPoints: string[];
+  actionableNextSteps: string[];
+  referencedSymbols: string[];
+  sourcesCited: string[];
+  deepDive: DeepDiveContent;
+}
+

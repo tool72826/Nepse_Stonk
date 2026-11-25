@@ -575,6 +575,68 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidVerifiedMarketDiscovery(data, discoveryIdParam) {
+      return data.keys().hasAll([
+          'discoveryId', 'fingerprint', 'title', 'category', 'noveltyStatus',
+          'verificationStatus', 'sentiment', 'impactLevel', 'corroboratingSources',
+          'symbols', 'sector', 'plainSummary', 'whyItMatters', 'publishedAt',
+          'discoveredAt', 'deepDive', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'discoveryId', 'fingerprint', 'title', 'category', 'noveltyStatus',
+          'verificationStatus', 'sentiment', 'impactLevel', 'corroboratingSources',
+          'symbols', 'sector', 'plainSummary', 'whyItMatters', 'publishedAt',
+          'discoveredAt', 'deepDive', 'visibility', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.discoveryId is string
+        && isValidId(data.discoveryId)
+        && data.discoveryId == discoveryIdParam
+        && data.fingerprint is string
+        && data.fingerprint.size() >= 4
+        && data.fingerprint.size() <= 64
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 240
+        && data.category in [
+          'POLICY_MACRO', 'DIVIDEND_AGM', 'EARNINGS', 'PROJECT_EXPANSION',
+          'IPO_RIGHTS', 'OWNERSHIP_BROKER', 'MARKET_TREND'
+        ]
+        && data.noveltyStatus in ['NEW_EVENT', 'MATERIAL_UPDATE', 'CORROBORATED_UPDATE']
+        && data.verificationStatus in [
+          'CONFIRMED_OFFICIAL', 'MULTI_SOURCE_VERIFIED', 'SINGLE_SOURCE', 'NEEDS_CAUTION'
+        ]
+        && data.sentiment in ['BULLISH', 'BEARISH', 'NEUTRAL']
+        && data.impactLevel in ['HIGH', 'MODERATE', 'LOW']
+        && data.corroboratingSources is list
+        && data.corroboratingSources.size() <= 10
+        && (data.corroboratingSources.size() == 0 || (data.corroboratingSources[0] is string && data.corroboratingSources[0].size() <= 100))
+        && data.symbols is list
+        && data.symbols.size() <= 12
+        && (data.symbols.size() == 0 || (data.symbols[0] is string && data.symbols[0].size() <= 20))
+        && data.sector is string
+        && data.sector.size() >= 1
+        && data.sector.size() <= 80
+        && data.plainSummary is string
+        && data.plainSummary.size() >= 2
+        && data.plainSummary.size() <= 1600
+        && data.whyItMatters is string
+        && data.whyItMatters.size() >= 2
+        && data.whyItMatters.size() <= 1000
+        && data.publishedAt is string
+        && data.publishedAt.size() >= 2
+        && data.publishedAt.size() <= 48
+        && data.discoveredAt is string
+        && data.discoveredAt.size() >= 4
+        && data.discoveredAt.size() <= 64
+        && data.deepDive is map
+        && data.visibility == 'public'
+        && data.updatedBy is string
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules: UserWorkspace ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
@@ -965,6 +1027,31 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/communityVideos/$(incoming().uploadId));
       allow update: if false;
+      allow delete: if false;
+    }
+
+    // --- Collection Rules: Public Non-PII Verified Market Discoveries ---
+    match /verifiedMarketBriefings/{discoveryId} {
+      allow get: if isValidId(discoveryId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+      allow create: if isVerified()
+        && isValidId(discoveryId)
+        && isValidVerifiedMarketDiscovery(incoming(), discoveryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(discoveryId)
+        && isValidVerifiedMarketDiscovery(incoming(), discoveryId)
+        && incoming().discoveryId == existing().discoveryId
+        && incoming().fingerprint == existing().fingerprint
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'noveltyStatus', 'verificationStatus',
+          'sentiment', 'impactLevel', 'corroboratingSources', 'symbols',
+          'sector', 'plainSummary', 'whyItMatters', 'publishedAt',
+          'discoveredAt', 'deepDive', 'updatedBy', 'updatedAt'
+        ]);
       allow delete: if false;
     }
   }

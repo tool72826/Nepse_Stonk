@@ -43,12 +43,23 @@ import {
   runIntelligenceLearningCycle,
   computePortfolioFactorRiskServer,
   runPortfolioStressSimulationServer,
+  computeShockSensitivityMatrixServer,
+  computeWatchlistCorrelationMatrixServer,
   evaluatePreTradeComplianceServer,
   buildContagionGraphServer,
   queryIntelligenceBrainServer,
+  buildProcessedMarketBriefingServer,
+  getTickerPulseSummaryServer,
+  answerMarketGuideQuestionServer,
   startIntelligenceLearningScheduler,
   stopIntelligenceLearningScheduler
 } from "./server/services/intelligenceCoreEngine.ts";
+import {
+  getFinderLedgerState,
+  runDataFinderSweep,
+  startMarketDataFinderScheduler,
+  stopMarketDataFinderScheduler
+} from "./server/services/marketDataFinderEngine.ts";
 import { marketStreamService } from "./server/marketStream.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
@@ -771,6 +782,32 @@ Return ONLY valid JSON.`;
     }
   });
 
+  app.post("/api/intelligence/shock-sensitivity", async (req, res) => {
+    try {
+      const body = req.body;
+      if (!body || !body.portfolio || !Array.isArray(body.portfolio.positions)) {
+        return res.status(400).json({ error: "Missing portfolio payload for shock sensitivity heatmap." });
+      }
+      const payload = await computeShockSensitivityMatrixServer(body);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] shock-sensitivity error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute shock sensitivity matrix." });
+    }
+  });
+
+  app.post("/api/intelligence/correlations", async (req, res) => {
+    try {
+      const symbols = Array.isArray(req.body?.symbols) ? req.body.symbols : [];
+      const lookbackDays = Number(req.body?.lookbackDays || 130);
+      const payload = await computeWatchlistCorrelationMatrixServer(symbols, lookbackDays);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Intelligence API] correlations error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute watchlist correlation matrix." });
+    }
+  });
+
   app.post("/api/intelligence/pretrade", async (req, res) => {
     try {
       const body = req.body;
@@ -813,6 +850,74 @@ Return ONLY valid JSON.`;
     } catch (e: any) {
       console.error("[Intelligence API] brain error:", e);
       res.status(500).json({ error: e?.message || "Intelligence Core brain synthesis failed." });
+    }
+  });
+
+  // Processed Market Pulse Briefings, Plain-English Market Guide & Live Web Data Finder
+  app.post("/api/pulse/briefing", async (req, res) => {
+    try {
+      const portfolio = req.body?.portfolio;
+      const focusSymbol = req.body?.focusSymbol ? String(req.body.focusSymbol).trim().toUpperCase() : undefined;
+      const rawH = String(req.body?.horizon || "5D").toUpperCase();
+      const horizon = rawH === "1D" || rawH === "20D" ? rawH : "5D";
+      const payload = await buildProcessedMarketBriefingServer({ portfolio, focusSymbol, horizon });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[MarketPulse API] briefing error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load market pulse briefing." });
+    }
+  });
+
+  app.get("/api/pulse/ticker/:symbol", async (req, res) => {
+    try {
+      const symbol = String(req.params.symbol || "").trim().toUpperCase();
+      if (!symbol) {
+        return res.status(400).json({ error: "Missing stock symbol." });
+      }
+      const payload = await getTickerPulseSummaryServer(symbol);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[MarketPulse API] ticker error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load stock market pulse." });
+    }
+  });
+
+  app.post("/api/pulse/ask", async (req, res) => {
+    try {
+      const query = String(req.body?.query || "").trim();
+      const portfolio = req.body?.portfolio;
+      const focusSymbol = req.body?.focusSymbol ? String(req.body.focusSymbol).trim().toUpperCase() : undefined;
+      if (!query || !portfolio) {
+        return res.status(400).json({ error: "Missing question or portfolio context." });
+      }
+      const payload = await answerMarketGuideQuestionServer({ query, portfolio, focusSymbol });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[MarketPulse API] ask error:", e);
+      res.status(500).json({ error: e?.message || "Failed to generate Market Guide answer." });
+    }
+  });
+
+  app.get("/api/finder/discoveries", (req, res) => {
+    try {
+      const symbol = req.query.symbol ? String(req.query.symbol).trim().toUpperCase() : undefined;
+      res.json(getFinderLedgerState(symbol));
+    } catch (e: any) {
+      console.error("[DataFinder API] discoveries error:", e);
+      res.status(500).json({ error: e?.message || "Failed to read verified discoveries." });
+    }
+  });
+
+  app.post("/api/finder/sweep", async (req, res) => {
+    try {
+      const symbol = req.body?.symbol ? String(req.body.symbol).trim().toUpperCase() : undefined;
+      const query = req.body?.query ? String(req.body.query).trim().slice(0, 140) : undefined;
+      const includeWebSearch = req.body?.includeWebSearch !== false;
+      const result = await runDataFinderSweep({ symbol, query, includeWebSearch });
+      res.json(result);
+    } catch (e: any) {
+      console.error("[DataFinder API] sweep error:", e);
+      res.status(500).json({ error: e?.message || "Live market discovery sweep failed." });
     }
   });
 
@@ -1099,8 +1204,10 @@ Return ONLY valid JSON.`;
   marketStreamService.startWorker();
   startMediaDiscoveryScheduler();
   startIntelligenceLearningScheduler();
+  startMarketDataFinderScheduler();
 
   const shutdown = () => {
+    stopMarketDataFinderScheduler();
     stopIntelligenceLearningScheduler();
     stopMediaDiscoveryScheduler();
     marketStreamService.stopWorker();

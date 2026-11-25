@@ -4,12 +4,13 @@ import { StockDetailDrawer } from './components/xr/StockDetailDrawer';
 import ReportTemplate from './ReportTemplate';
 import { NepseStock, MarketSummary } from './data/nepseData';
 import { useMarketSnapshot } from './services/marketDataService';
-import { Loader2, RefreshCw, Bell, Maximize2, Minimize2, PanelRightClose, ChevronLeft } from 'lucide-react';
+import { Loader2, RefreshCw, Bell, Maximize2, Minimize2, PanelRightClose, ChevronLeft, Settings as SettingsIcon, Volume2, VolumeX, X } from 'lucide-react';
 import { spatialAudio } from './utils/spatialAudio';
 import { normalizeAndClassifyStock, partitionStocksByAssetClass } from './utils/securityClassifier';
 import { NepseTerminalView } from './components/terminal/NepseTerminalView';
 import { RiskOsWorkspace } from './components/riskos/RiskOsWorkspace';
 import { MarketAlertsModal } from './components/xr/MarketAlertsModal';
+import { useEscapeToClose } from './hooks/useOverlayDismiss';
 import {
   ReportData,
   DocumentFinding,
@@ -53,6 +54,28 @@ export default function App() {
   const [chartTargetSymbol, setChartTargetSymbol] = useState<string | null>(null);
   const [brokerJumpRequest, setBrokerJumpRequest] = useState<{ symbol?: string; ts: number } | null>(null);
   const [marketAlertsOpen, setMarketAlertsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('nepse_audio_enabled_v1');
+      const val = saved === null ? true : saved === 'true';
+      spatialAudio.enabled = val;
+      return val;
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    spatialAudio.enabled = audioEnabled;
+    try {
+      localStorage.setItem('nepse_audio_enabled_v1', String(audioEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [audioEnabled]);
+
+  useEscapeToClose(settingsOpen, () => setSettingsOpen(false));
 
   const handleOpenBrokerFlow = (symbol?: string) => {
     const clean = symbol?.trim().toUpperCase();
@@ -87,7 +110,7 @@ export default function App() {
     }
   }, [userAsideHidden]);
 
-  const hasBlockingOverlay = Boolean(selectedStock || marketAlertsOpen);
+  const hasBlockingOverlay = Boolean(selectedStock || marketAlertsOpen || settingsOpen);
 
   useEffect(() => {
     // Auto-tuck whenever a drawer or modal opens so quick actions never cover drawer controls
@@ -289,6 +312,8 @@ export default function App() {
         onSyncData={syncNow}
         isSyncing={isLoading}
         syncStatus={syncStatus}
+        settingsOpen={settingsOpen}
+        onToggleSettings={() => setSettingsOpen((prev) => !prev)}
       />
 
       {/* 2. Main Interactive Viewport */}
@@ -340,6 +365,7 @@ export default function App() {
                 <RiskOsWorkspace
                   stocks={stocks}
                   watchlistSymbols={watchlistSymbols}
+                  onToggleWatchlist={toggleWatchlist}
                   onInspectTicker={(sym) => {
                     const found = stocks.find((s) => s.symbol === sym);
                     if (found) {
@@ -567,6 +593,104 @@ export default function App() {
         onRefreshData={() => void syncNow()}
         isRefreshing={isLoading || syncStatus.isSyncing}
       />
+
+      {/* Workspace Settings Modal */}
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Workspace Settings"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-stone-950 border border-stone-800 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <SettingsIcon className="w-4 h-4 text-sky-400" />
+                <h2 className="text-sm font-display font-bold text-white">Workspace Settings</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="Close Workspace Settings"
+                className="p-1 rounded-md text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-stone-900/70 border border-stone-800">
+                <div className="min-w-0">
+                  <div className="font-medium text-white flex items-center gap-1.5">
+                    {audioEnabled ? (
+                      <Volume2 className="w-3.5 h-3.5 text-sky-400" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5 text-stone-400" />
+                    )}
+                    <span>Tactile Audio Cues</span>
+                  </div>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Subtle acoustic feedback on ticker selection and transitions
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAudioEnabled((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-md font-mono font-semibold border cursor-pointer shrink-0 ${
+                    audioEnabled
+                      ? 'bg-sky-500/20 border-sky-400/70 text-sky-300'
+                      : 'bg-stone-950 border-stone-800 text-stone-400'
+                  }`}
+                >
+                  {audioEnabled ? 'Enabled' : 'Muted'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-stone-900/70 border border-stone-800">
+                <div className="min-w-0">
+                  <div className="font-medium text-white">Floating Quick Actions Dock</div>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Right-edge utility dock for Alerts, Fullscreen, and Data Sync
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUserAsideHidden((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-md font-mono font-semibold border cursor-pointer shrink-0 ${
+                    !userAsideHidden
+                      ? 'bg-sky-500/20 border-sky-400/70 text-sky-300'
+                      : 'bg-stone-950 border-stone-800 text-stone-400'
+                  }`}
+                >
+                  {!userAsideHidden ? 'Visible' : 'Tucked'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-stone-900/70 border border-stone-800">
+                <div className="min-w-0">
+                  <div className="font-medium text-white">NEPSE Market Snapshot</div>
+                  <p className="text-[11px] font-mono text-stone-400 mt-0.5 tabular-nums">
+                    As of {asOfDate} {lastUpdatedLabel ? `· Updated ${lastUpdatedLabel}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void syncNow()}
+                  disabled={isLoading || syncStatus.isSyncing}
+                  className="px-3 py-1.5 rounded-md bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-black font-mono font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoading || syncStatus.isSyncing ? 'animate-spin' : ''}`} />
+                  <span>Sync Now</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

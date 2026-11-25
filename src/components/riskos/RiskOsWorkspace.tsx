@@ -18,13 +18,17 @@ import type {
   LookbackWindowDays,
   ProjectionMode,
   RiskMonteCarloSnapshot,
+  ShockSensitivityMatrixPayload,
   StressScenarioPresetId,
   StressSimulationResult,
-  StudentTDof
+  StudentTDof,
+  WatchlistCorrelationMatrixPayload
 } from '../../types/intelligenceCore';
 import {
   buildWatchlistPortfolioInput,
   computePortfolioRisk,
+  fetchShockSensitivityMatrix,
+  fetchWatchlistCorrelationMatrix,
   formatNprCompact,
   loadDematPortfolioInput,
   loadSavedCustomPortfolio,
@@ -47,11 +51,12 @@ import {
   StressControlPanel,
   type StressPresetDefinition
 } from './StressControlPanel';
-import { RiskOsAnalyticsStage } from './RiskOsAnalyticsStage';
+import { RiskOsAnalyticsStage, type RiskOsStageTab } from './RiskOsAnalyticsStage';
 
 interface Props {
   stocks: NepseStock[];
   watchlistSymbols: string[];
+  onToggleWatchlist?: (symbol: string) => void;
   onInspectTicker: (symbol: string) => void;
   onOpenChart: (symbol: string) => void;
 }
@@ -61,6 +66,7 @@ type BookSourceMode = 'CLOUD' | 'DEMAT' | 'WATCHLIST' | 'CUSTOM';
 export const RiskOsWorkspace: React.FC<Props> = ({
   stocks,
   watchlistSymbols,
+  onToggleWatchlist,
   onInspectTicker,
   onOpenChart
 }) => {
@@ -107,12 +113,23 @@ export const RiskOsWorkspace: React.FC<Props> = ({
   const [pathsCount, setPathsCount] = useState(1200);
   const [isStressDirty, setIsStressDirty] = useState(false);
 
+  const [activeStageTab, setActiveStageTab] = useState<RiskOsStageTab>('RISK_STRESS');
   const [stressResult, setStressResult] = useState<StressSimulationResult | null>(null);
   const [isLoadingStress, setIsLoadingStress] = useState(false);
   const [stressError, setStressError] = useState<string | null>(null);
 
+  const [shockMatrix, setShockMatrix] = useState<ShockSensitivityMatrixPayload | null>(null);
+  const [isLoadingShockMatrix, setIsLoadingShockMatrix] = useState(false);
+  const [shockMatrixError, setShockMatrixError] = useState<string | null>(null);
+
+  const [correlationMatrix, setCorrelationMatrix] = useState<WatchlistCorrelationMatrixPayload | null>(null);
+  const [isLoadingCorrelations, setIsLoadingCorrelations] = useState(false);
+  const [correlationError, setCorrelationError] = useState<string | null>(null);
+
   const riskReqSeq = useRef(0);
   const stressReqSeq = useRef(0);
+  const shockMatrixReqSeq = useRef(0);
+  const corrReqSeq = useRef(0);
 
   useEffect(() => {
     return subscribeAuthUser((user) => {
@@ -253,6 +270,9 @@ export const RiskOsWorkspace: React.FC<Props> = ({
       if (seq === stressReqSeq.current) {
         setStressResult(res);
         setIsStressDirty(false);
+        if (presetId === 'CUSTOM') {
+          void fetchShockMatrix();
+        }
       }
     } catch (e: any) {
       if (seq === stressReqSeq.current) {
@@ -276,10 +296,90 @@ export const RiskOsWorkspace: React.FC<Props> = ({
     liquidityFreezePct
   ]);
 
+  const fetchShockMatrix = useCallback(async () => {
+    if (activePortfolio.positions.length === 0) {
+      setShockMatrix(null);
+      return;
+    }
+    const seq = ++shockMatrixReqSeq.current;
+    setIsLoadingShockMatrix(true);
+    setShockMatrixError(null);
+    try {
+      const res = await fetchShockSensitivityMatrix({
+        portfolio: activePortfolio,
+        lookbackDays,
+        studentTDof,
+        horizonDays,
+        pathsPerScenario: 600,
+        customScenario:
+          presetId === 'CUSTOM'
+            ? {
+                marketShockPct,
+                rateShockBps,
+                liquidityFreezePct
+              }
+            : undefined
+      });
+      if (seq === shockMatrixReqSeq.current) {
+        setShockMatrix(res);
+      }
+    } catch (e: any) {
+      if (seq === shockMatrixReqSeq.current) {
+        setShockMatrixError(e?.message || 'Unable to compute multi-scenario shock sensitivity heatmap.');
+      }
+    } finally {
+      if (seq === shockMatrixReqSeq.current) {
+        setIsLoadingShockMatrix(false);
+      }
+    }
+  }, [activePortfolio, lookbackDays, studentTDof, horizonDays, presetId, marketShockPct, rateShockBps, liquidityFreezePct]);
+
+  const watchlistSignature = useMemo(
+    () => watchlistSymbols.map((s) => s.trim().toUpperCase()).filter(Boolean).join('|'),
+    [watchlistSymbols]
+  );
+
+  const fetchWatchlistCorrelations = useCallback(async () => {
+    const clean = watchlistSymbols.map((s) => s.trim().toUpperCase()).filter(Boolean);
+    if (clean.length < 2) {
+      setCorrelationMatrix(null);
+      setCorrelationError(null);
+      return;
+    }
+    const seq = ++corrReqSeq.current;
+    setIsLoadingCorrelations(true);
+    setCorrelationError(null);
+    try {
+      const res = await fetchWatchlistCorrelationMatrix(clean, lookbackDays);
+      if (seq === corrReqSeq.current) {
+        setCorrelationMatrix(res);
+      }
+    } catch (e: any) {
+      if (seq === corrReqSeq.current) {
+        setCorrelationError(e?.message || 'Unable to compute watchlist correlation matrix.');
+      }
+    } finally {
+      if (seq === corrReqSeq.current) {
+        setIsLoadingCorrelations(false);
+      }
+    }
+  }, [watchlistSymbols, lookbackDays]);
+
   // Keep factor covariance aligned with active book and selected lookback window
   useEffect(() => {
     void fetchRisk();
   }, [activeBookSignature, lookbackDays, fetchRisk]);
+
+  // Keep multi-scenario shock sensitivity heatmap aligned with book, lookback, studentTDof, horizon
+  useEffect(() => {
+    void fetchShockMatrix();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBookSignature, lookbackDays, studentTDof, horizonDays]);
+
+  // Keep watchlist correlation matrix aligned with selected watchlist symbols and lookback window
+  useEffect(() => {
+    void fetchWatchlistCorrelations();
+  }, [watchlistSignature, lookbackDays, fetchWatchlistCorrelations]);
 
   // Run Monte Carlo on initial mount & active book change
   useEffect(() => {
@@ -295,6 +395,49 @@ export const RiskOsWorkspace: React.FC<Props> = ({
     setLiquidityFreezePct(preset.liquidityFreezePct);
     setLoadedSnapshotLabel(null);
     setIsStressDirty(true);
+  };
+
+  const handleApplyScenarioFromHeatmap = (scenarioId: StressScenarioPresetId) => {
+    const preset = RISK_OS_STRESS_PRESETS.find((p) => p.id === scenarioId);
+    if (!preset) return;
+    setProjectionMode('STRESS');
+    setPresetId(preset.id);
+    setMarketShockPct(preset.marketShockPct);
+    setRateShockBps(preset.rateShockBps);
+    setLiquidityFreezePct(preset.liquidityFreezePct);
+    setLoadedSnapshotLabel(null);
+    setIsStressDirty(false);
+    void (async () => {
+      if (activePortfolio.positions.length === 0) return;
+      const seq = ++stressReqSeq.current;
+      setIsLoadingStress(true);
+      setStressError(null);
+      try {
+        const res = await runStressSimulation({
+          portfolio: activePortfolio,
+          projectionMode: 'STRESS',
+          lookbackDays,
+          studentTDof,
+          presetId: preset.id,
+          horizonDays,
+          pathsCount,
+          customMarketShockPct: preset.marketShockPct,
+          customRateShockBps: preset.rateShockBps,
+          customLiquidityFreezePct: preset.liquidityFreezePct
+        });
+        if (seq === stressReqSeq.current) {
+          setStressResult(res);
+        }
+      } catch (e: any) {
+        if (seq === stressReqSeq.current) {
+          setStressError(e?.message || 'NEPSE Monte Carlo simulation failed.');
+        }
+      } finally {
+        if (seq === stressReqSeq.current) {
+          setIsLoadingStress(false);
+        }
+      }
+    })();
   };
 
   const handleCustomSliderChange = (
@@ -1075,6 +1218,8 @@ export const RiskOsWorkspace: React.FC<Props> = ({
         {/* RIGHT ANALYTICAL STAGE */}
         <section className="lg:col-span-8 xl:col-span-9 min-w-0">
           <RiskOsAnalyticsStage
+            activeStageTab={activeStageTab}
+            onSelectStageTab={setActiveStageTab}
             risk={riskPayload}
             isLoadingRisk={isLoadingRisk}
             riskError={riskError}
@@ -1086,6 +1231,25 @@ export const RiskOsWorkspace: React.FC<Props> = ({
             loadedSnapshotLabel={loadedSnapshotLabel}
             onClearLoadedSnapshot={() => void executeMonteCarlo()}
             onRetryStress={() => void executeMonteCarlo()}
+            shockMatrix={shockMatrix}
+            isLoadingShockMatrix={isLoadingShockMatrix}
+            shockMatrixError={shockMatrixError}
+            activeScenarioId={presetId}
+            onRetryShockMatrix={() => void fetchShockMatrix()}
+            onSelectScenarioColumn={handleApplyScenarioFromHeatmap}
+            watchlistSymbols={watchlistSymbols}
+            stocks={stocks}
+            lookbackDays={lookbackDays}
+            onChangeLookbackDays={(days) => {
+              setLookbackDays(days);
+              setLoadedSnapshotLabel(null);
+              setIsStressDirty(true);
+            }}
+            correlationMatrix={correlationMatrix}
+            isLoadingCorrelations={isLoadingCorrelations}
+            correlationError={correlationError}
+            onRetryCorrelations={() => void fetchWatchlistCorrelations()}
+            onToggleWatchlist={onToggleWatchlist}
             onInspectTicker={onInspectTicker}
             onOpenChart={onOpenChart}
           />

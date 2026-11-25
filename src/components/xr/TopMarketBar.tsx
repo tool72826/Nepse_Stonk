@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import {
   Search,
   TrendingUp,
@@ -13,8 +13,9 @@ import {
   History,
   Newspaper,
   GitBranch,
-  Cpu,
-  ShieldAlert
+  Compass,
+  ShieldAlert,
+  Settings
 } from 'lucide-react';
 import { MarketSummary, NepseStock, getNepseScheduleNpt } from '../../data/nepseData';
 import { MacroRegulatoryPayload, SyncStatus } from '../../services/marketDataService';
@@ -45,6 +46,15 @@ interface Props {
   onSyncData?: () => void;
   isSyncing?: boolean;
   syncStatus?: SyncStatus;
+  settingsOpen?: boolean;
+  onToggleSettings?: () => void;
+}
+
+interface HoveredTooltipState {
+  title: string;
+  description: string;
+  centerX: number;
+  bottomY: number;
 }
 
 export const TopMarketBar: React.FC<Props> = ({
@@ -58,11 +68,14 @@ export const TopMarketBar: React.FC<Props> = ({
   hasReport,
   onSyncData,
   isSyncing = false,
-  syncStatus
+  syncStatus,
+  settingsOpen = false,
+  onToggleSettings
 }) => {
   const schedule = syncStatus?.schedule || getNepseScheduleNpt();
   const isLiveNow = Boolean(syncStatus?.isLiveSession) || marketSummary.marketStatus === 'OPEN';
   const [searchOpen, setSearchOpen] = useState(false);
+  const [hoveredTooltip, setHoveredTooltip] = useState<HoveredTooltipState | null>(null);
 
   const searchRef = useRef<HTMLDivElement>(null);
 
@@ -83,75 +96,99 @@ export const TopMarketBar: React.FC<Props> = ({
     setSearchOpen(false);
   };
 
+  const showTooltipForTarget = useCallback(
+    (el: HTMLElement, title: string, description: string) => {
+      const rect = el.getBoundingClientRect();
+      const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1440;
+      const clampedCenter = Math.max(120, Math.min(viewportW - 120, rect.left + rect.width / 2));
+      setHoveredTooltip({
+        title,
+        description,
+        centerX: clampedCenter,
+        bottomY: rect.bottom + 8
+      });
+    },
+    []
+  );
+
+  const hideTooltip = useCallback(() => {
+    setHoveredTooltip(null);
+  }, []);
+
   const navItems: Array<{
     id: AppNavSection;
     label: string;
-    shortLabel?: string;
+    tooltipTitle: string;
+    description: string;
     icon: React.FC<any>;
-    title: string;
   }> = [
     {
       id: 'home',
-      label: 'Home',
-      icon: Home,
-      title: 'Stock Screener, Watchlist & Single-Stock Inspector'
+      label: 'Market',
+      tooltipTitle: 'Home · Market',
+      description: 'Stock Screener, Watchlist & Single-Stock Inspector',
+      icon: Home
     },
     {
       id: 'technical_chart',
-      label: 'Technical Chart',
-      shortLabel: 'Chart',
-      icon: CandlestickChart,
-      title: 'TradingView Interactive Technical Charting Desk'
+      label: 'Terminal',
+      tooltipTitle: 'Terminal · Charts',
+      description: 'TradingView Interactive Technical Charting Desk',
+      icon: CandlestickChart
     },
     {
       id: 'brokers',
       label: 'Brokers',
-      icon: Layers,
-      title: 'Live Floor Sheet & Broker Money Flow Analytics'
+      tooltipTitle: 'Brokers · Floor Sheet',
+      description: 'Live Floor Sheet & Broker Money Flow Analytics',
+      icon: Layers
     },
     {
       id: 'analytics',
       label: 'Analytics',
-      icon: BarChart3,
-      title: 'Heatmap, Correlation, Volatility, Rotation & Movers'
+      tooltipTitle: 'Analytics',
+      description: 'Heatmap, Correlation, Volatility, Rotation & Movers',
+      icon: BarChart3
     },
     {
       id: 'news',
-      label: 'News',
-      icon: Newspaper,
-      title: 'In-App NEPSE Financial Newsroom & Outlet Coverage'
+      label: 'Research',
+      tooltipTitle: 'Research · Newsroom',
+      description: 'In-App NEPSE Financial Newsroom & Outlet Coverage',
+      icon: Newspaper
     },
     {
       id: 'strategy_lab',
-      label: 'Strategy Lab',
-      shortLabel: 'Strategy',
-      icon: GitBranch,
-      title: 'Blueprint Strategy Compiler, Backtest & Walk-Forward Engine'
+      label: 'Strategy',
+      tooltipTitle: 'Strategy Lab',
+      description: 'Blueprint Strategy Compiler, Backtest & Walk-Forward Engine',
+      icon: GitBranch
     },
     {
       id: 'intelligence',
-      label: 'Intelligence',
-      shortLabel: 'Core',
-      icon: Cpu,
-      title: 'NEPSE Market Intelligence Core: Continuous Learning, Factor Risk, Stress Lab & Contagion'
+      label: 'Pulse',
+      tooltipTitle: 'Market Pulse',
+      description: 'Market Briefings, Portfolio Checkup, Stress Lab & Guided Deep-Dives',
+      icon: Compass
     },
     {
       id: 'risk_os',
       label: 'Risk OS',
-      shortLabel: 'Risk OS',
-      icon: ShieldAlert,
-      title: 'Multi-Factor Portfolio Risk Summary & NEPSE-Calibrated Monte Carlo Stress Testing'
+      tooltipTitle: 'Risk OS',
+      description: 'Multi-Factor Portfolio Risk, Shock Heatmap & Monte Carlo Stress',
+      icon: ShieldAlert
     },
     {
       id: 'history',
       label: 'History',
-      icon: History,
-      title: '33-Year NEPSE All-Time Benchmark Archive'
+      tooltipTitle: 'History',
+      description: '33-Year NEPSE All-Time Benchmark Archive',
+      icon: History
     }
   ];
 
   return (
-    <header className="relative shrink-0 z-30 w-full pointer-events-auto px-4 py-2 bg-stone-950/95 backdrop-blur-md border-b border-stone-800/80 flex items-center justify-between gap-3 select-none">
+    <header className="relative shrink-0 z-30 w-full pointer-events-auto px-4 py-1.5 bg-stone-950/95 backdrop-blur-md border-b border-stone-800/80 flex items-center justify-between gap-3 select-none">
       {/* Left Zone: Brand & Compact NEPSE Market Telemetry */}
       <div className="flex items-center gap-3.5 min-w-0 shrink-0">
         <button
@@ -206,7 +243,14 @@ export const TopMarketBar: React.FC<Props> = ({
                 onClick={onSyncData}
                 disabled={isSyncing}
                 aria-label="Refresh NEPSE data"
-                title="Sync latest NEPSE market snapshot"
+                onMouseEnter={(e) =>
+                  showTooltipForTarget(
+                    e.currentTarget,
+                    'Sync NEPSE Data',
+                    'Fetch latest market snapshot and floorsheet updates'
+                  )
+                }
+                onMouseLeave={hideTooltip}
                 className="p-1.5 rounded-md bg-stone-900 hover:bg-stone-800 border border-stone-800 text-stone-300 hover:text-sky-300 transition-colors disabled:opacity-50 shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-sky-400' : ''}`} />
@@ -217,7 +261,7 @@ export const TopMarketBar: React.FC<Props> = ({
       </div>
 
       {/* Center Zone: Global Stock Search */}
-      <div ref={searchRef} className="relative w-32 sm:w-44 xl:w-48 2xl:w-60 shrink-0">
+      <div ref={searchRef} className="relative w-32 sm:w-44 xl:w-48 2xl:w-56 shrink-0">
         <div className="relative flex items-center">
           <Search className="w-3.5 h-3.5 absolute left-2.5 text-stone-400 pointer-events-none" />
           <input
@@ -297,10 +341,10 @@ export const TopMarketBar: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Right Zone: Primary Section Navigation */}
+      {/* Right Zone: Primary Section Navigation with Icon + Label Below + Active Highlight + Hover Tooltips */}
       <nav
         aria-label="Main Navigation"
-        className="flex items-center justify-end gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
+        className="flex items-center justify-end gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -311,49 +355,151 @@ export const TopMarketBar: React.FC<Props> = ({
               type="button"
               onClick={() => {
                 setSearchOpen(false);
+                hideTooltip();
                 onSelectSection(item.id);
               }}
-              title={item.title}
+              onMouseEnter={(e) =>
+                showTooltipForTarget(e.currentTarget, item.tooltipTitle, item.description)
+              }
+              onMouseLeave={hideTooltip}
+              onFocus={(e) =>
+                showTooltipForTarget(e.currentTarget, item.tooltipTitle, item.description)
+              }
+              onBlur={hideTooltip}
+              aria-label={`${item.tooltipTitle}: ${item.description}`}
               aria-current={isActive ? 'page' : undefined}
-              className={`px-2 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+              className={`min-w-[52px] px-2 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                 isActive
-                  ? 'bg-sky-500/15 text-sky-300 border-sky-500/50 font-semibold'
-                  : 'bg-transparent text-stone-400 hover:text-stone-100 hover:bg-stone-900 border-transparent'
+                  ? 'bg-sky-500/18 text-white border-sky-400/80 shadow-[0_0_16px_rgba(56,189,248,0.32)] ring-1 ring-sky-400/35'
+                  : 'bg-stone-900/40 text-stone-400 hover:text-stone-100 hover:bg-stone-900 border-stone-800/70 hover:border-stone-600/80'
               }`}
             >
-              <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-sky-400' : 'text-stone-400'}`} />
-              {item.shortLabel ? (
-                <>
-                  <span className="hidden 2xl:inline">{item.label}</span>
-                  <span className="2xl:hidden">{item.shortLabel}</span>
-                </>
-              ) : (
-                <span className="hidden sm:inline">{item.label}</span>
-              )}
+              <Icon
+                className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                  isActive
+                    ? 'text-sky-300 drop-shadow-[0_0_6px_rgba(56,189,248,0.55)]'
+                    : 'text-stone-400'
+                }`}
+              />
+              <span
+                className={`text-[10px] leading-tight font-mono tracking-tight ${
+                  isActive ? 'text-sky-200 font-semibold' : 'text-stone-400 font-medium'
+                }`}
+              >
+                {item.label}
+              </span>
             </button>
           );
         })}
+
+        {onToggleSettings && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen(false);
+              hideTooltip();
+              onToggleSettings();
+            }}
+            onMouseEnter={(e) =>
+              showTooltipForTarget(
+                e.currentTarget,
+                'Settings',
+                'Workspace Audio, Quick Actions & Market Sync Preferences'
+              )
+            }
+            onMouseLeave={hideTooltip}
+            onFocus={(e) =>
+              showTooltipForTarget(
+                e.currentTarget,
+                'Settings',
+                'Workspace Audio, Quick Actions & Market Sync Preferences'
+              )
+            }
+            onBlur={hideTooltip}
+            aria-label="Settings: Workspace Preferences"
+            aria-expanded={settingsOpen}
+            className={`min-w-[52px] px-2 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+              settingsOpen
+                ? 'bg-sky-500/18 text-white border-sky-400/80 shadow-[0_0_16px_rgba(56,189,248,0.32)] ring-1 ring-sky-400/35'
+                : 'bg-stone-900/40 text-stone-400 hover:text-stone-100 hover:bg-stone-900 border-stone-800/70 hover:border-stone-600/80'
+            }`}
+          >
+            <Settings
+              className={`w-3.5 h-3.5 shrink-0 ${
+                settingsOpen
+                  ? 'text-sky-300 drop-shadow-[0_0_6px_rgba(56,189,248,0.55)]'
+                  : 'text-stone-400'
+              }`}
+            />
+            <span
+              className={`text-[10px] leading-tight font-mono tracking-tight ${
+                settingsOpen ? 'text-sky-200 font-semibold' : 'text-stone-400 font-medium'
+              }`}
+            >
+              Settings
+            </span>
+          </button>
+        )}
 
         {hasReport && (
           <button
             type="button"
             onClick={() => {
               setSearchOpen(false);
+              hideTooltip();
               onSelectSection('report');
             }}
+            onMouseEnter={(e) =>
+              showTooltipForTarget(
+                e.currentTarget,
+                'Full Report',
+                'Synthesized Company Intelligence Dossier & Valuation Report'
+              )
+            }
+            onMouseLeave={hideTooltip}
+            onFocus={(e) =>
+              showTooltipForTarget(
+                e.currentTarget,
+                'Full Report',
+                'Synthesized Company Intelligence Dossier & Valuation Report'
+              )
+            }
+            onBlur={hideTooltip}
+            aria-label="Full Report"
             aria-current={activeSection === 'report' ? 'page' : undefined}
-            className={`px-2.5 py-1.5 rounded-md text-xs font-medium border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-w-[52px] px-2 py-1 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
               activeSection === 'report'
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 font-semibold'
-                : 'bg-transparent text-emerald-400 hover:bg-stone-900 border-transparent'
+                ? 'bg-emerald-500/20 text-white border-emerald-400/80 shadow-[0_0_16px_rgba(52,211,153,0.32)] ring-1 ring-emerald-400/35'
+                : 'bg-stone-900/40 text-emerald-400 hover:bg-stone-900 border-stone-800/70 hover:border-emerald-500/50'
             }`}
           >
             <FileText className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden xl:inline">Full Report</span>
-            <span className="xl:hidden">Report</span>
+            <span className="text-[10px] leading-tight font-mono font-medium tracking-tight">
+              Report
+            </span>
           </button>
         )}
       </nav>
+
+      {/* Fixed-positioned Hover / Focus Tooltip (prevents horizontal-nav overflow clipping) */}
+      {hoveredTooltip && (
+        <div
+          role="tooltip"
+          style={{
+            left: `${hoveredTooltip.centerX}px`,
+            top: `${hoveredTooltip.bottomY}px`
+          }}
+          className="pointer-events-none fixed -translate-x-1/2 z-[90] px-3 py-2 rounded-lg bg-stone-950/95 border border-stone-700/90 text-stone-100 shadow-2xl backdrop-blur-md max-w-[260px]"
+        >
+          <div className="text-[11px] font-mono font-semibold text-sky-300 whitespace-nowrap">
+            {hoveredTooltip.title}
+          </div>
+          <div className="text-[10px] font-sans text-stone-300 leading-snug mt-0.5">
+            {hoveredTooltip.description}
+          </div>
+        </div>
+      )}
     </header>
   );
 };
+
