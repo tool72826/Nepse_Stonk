@@ -10,6 +10,7 @@ import { normalizeAndClassifyStock, partitionStocksByAssetClass } from './utils/
 import { NepseTerminalView } from './components/terminal/NepseTerminalView';
 import { RiskOsWorkspace } from './components/riskos/RiskOsWorkspace';
 import { MarketAlertsModal } from './components/xr/MarketAlertsModal';
+import { DeepDiveProvider } from './context/DeepDiveContext';
 import { useEscapeToClose } from './hooks/useOverlayDismiss';
 import {
   ReportData,
@@ -52,7 +53,11 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [activeSection, setActiveSection] = useState<AppNavSection>('home');
   const [chartTargetSymbol, setChartTargetSymbol] = useState<string | null>(null);
-  const [brokerJumpRequest, setBrokerJumpRequest] = useState<{ symbol?: string; ts: number } | null>(null);
+  const [brokerJumpRequest, setBrokerJumpRequest] = useState<{
+    symbol?: string;
+    brokerNo?: number;
+    ts: number;
+  } | null>(null);
   const [marketAlertsOpen, setMarketAlertsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(() => {
@@ -80,6 +85,12 @@ export default function App() {
   const handleOpenBrokerFlow = (symbol?: string) => {
     const clean = symbol?.trim().toUpperCase();
     setBrokerJumpRequest({ symbol: clean || undefined, ts: Date.now() });
+    setSelectedStock(null);
+    setActiveSection('brokers');
+  };
+
+  const handleOpenBrokerByNo = (brokerNo: number) => {
+    setBrokerJumpRequest({ brokerNo, ts: Date.now() });
     setSelectedStock(null);
     setActiveSection('brokers');
   };
@@ -297,6 +308,21 @@ export default function App() {
   }
 
   return (
+    <DeepDiveProvider
+      onInspectTicker={(sym) => {
+        const clean = sym.trim().toUpperCase();
+        const found = stocks.find((s) => s.symbol === clean);
+        if (found) {
+          setSelectedStock(found);
+          setActiveTicker(found.symbol);
+          setChartTargetSymbol(found.symbol);
+          spatialAudio.playSelect(true);
+        }
+      }}
+      onOpenChart={handleOpenTechnicalChart}
+      onOpenBroker={handleOpenBrokerByNo}
+      onOpenRiskOs={() => setActiveSection('risk_os')}
+    >
     <div className="relative w-full h-screen bg-stone-950 text-stone-100 overflow-hidden font-sans select-none flex flex-col">
       {/* 1. Top Market Status and Section Navigation Bar */}
       <TopMarketBar
@@ -692,5 +718,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </DeepDiveProvider>
   );
 }

@@ -31,9 +31,11 @@ import {
   MapPin,
   Download,
   Calendar,
-  Layers
+  Layers,
+  GitBranch
 } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 interface Props {
   onSelectBrokerFilter?: (brokerNo: number) => void;
@@ -43,6 +45,7 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
   const { trades, brokers, date: activeSessionDate, availableDates, loadFloorsheet } = useFloorsheetData();
   const [selectedMetric, setSelectedMetric] = useState<'total' | 'net' | 'trades' | 'share'>('total');
   const [inspectBrokerNo, setInspectBrokerNo] = useState<number | null>(null);
+  const { openBrokerClusterDeepDive } = useDeepDive();
 
   useEscapeToClose(inspectBrokerNo !== null, () => setInspectBrokerNo(null));
 
@@ -232,11 +235,34 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
             const topAcc = analytics.find((b) => b.netTurnover > 0);
             return (
               <>
-                <div
-                  onClick={() => topAcc && setInspectBrokerNo(topAcc.brokerNo)}
-                  className="font-mono font-bold text-emerald-400 text-base cursor-pointer hover:underline"
-                >
-                  Broker #{topAcc?.brokerNo || 58}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    onClick={() => topAcc && setInspectBrokerNo(topAcc.brokerNo)}
+                    className="font-mono font-bold text-emerald-400 text-base cursor-pointer hover:underline"
+                  >
+                    Broker #{topAcc?.brokerNo || 58}
+                  </div>
+                  {topAcc && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openBrokerClusterDeepDive({
+                          brokerNo: topAcc.brokerNo,
+                          brokerName: topAcc.name,
+                          netTurnoverLakhs: topAcc.netTurnover / 100000,
+                          buyTurnoverLakhs: topAcc.buyTurnover / 100000,
+                          sellTurnoverLakhs: topAcc.sellTurnover / 100000,
+                          topBoughtSymbols: topAcc.topBoughtSymbols,
+                          topSoldSymbols: topAcc.topSoldSymbols,
+                          focusSymbol: topAcc.topBoughtSymbols[0]
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <GitBranch className="w-3 h-3" />
+                      <span>Explain</span>
+                    </button>
+                  )}
                 </div>
                 <div className="text-[11px] text-stone-400 mt-0.5">
                   +रू {((topAcc?.netTurnover || 0) / 100000).toFixed(1)} L net buy
@@ -255,11 +281,34 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
             const topDist = analytics.find((b) => b.netTurnover < 0);
             return (
               <>
-                <div
-                  onClick={() => topDist && setInspectBrokerNo(topDist.brokerNo)}
-                  className="font-mono font-bold text-rose-400 text-base cursor-pointer hover:underline"
-                >
-                  Broker #{topDist?.brokerNo || 45}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    onClick={() => topDist && setInspectBrokerNo(topDist.brokerNo)}
+                    className="font-mono font-bold text-rose-400 text-base cursor-pointer hover:underline"
+                  >
+                    Broker #{topDist?.brokerNo || 45}
+                  </div>
+                  {topDist && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openBrokerClusterDeepDive({
+                          brokerNo: topDist.brokerNo,
+                          brokerName: topDist.name,
+                          netTurnoverLakhs: topDist.netTurnover / 100000,
+                          buyTurnoverLakhs: topDist.buyTurnover / 100000,
+                          sellTurnoverLakhs: topDist.sellTurnover / 100000,
+                          topBoughtSymbols: topDist.topBoughtSymbols,
+                          topSoldSymbols: topDist.topSoldSymbols,
+                          focusSymbol: topDist.topSoldSymbols[0]
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <GitBranch className="w-3 h-3" />
+                      <span>Explain</span>
+                    </button>
+                  )}
                 </div>
                 <div className="text-[11px] text-stone-400 mt-0.5">
                   -रू {(Math.abs(topDist?.netTurnover || 0) / 100000).toFixed(1)} L net sell
@@ -593,10 +642,39 @@ export const NepseBrokerIntelligence: React.FC<Props> = ({ onSelectBrokerFilter 
               </div>
             </div>
 
-            <div className="pt-2 border-t border-stone-800 text-right">
+            <div className="pt-2 border-t border-stone-800 flex items-center justify-between gap-2">
               <button
+                type="button"
+                onClick={() => {
+                  const bNo = inspectedBroker.meta?.brokerNo || inspectBrokerNo || 58;
+                  openBrokerClusterDeepDive({
+                    brokerNo: bNo,
+                    brokerName: inspectedBroker.meta?.name || `Broker #${bNo}`,
+                    location: inspectedBroker.meta?.location,
+                    netTurnoverLakhs: inspectedBroker.perf ? inspectedBroker.perf.netTurnover / 100000 : 0,
+                    buyTurnoverLakhs: inspectedBroker.perf ? inspectedBroker.perf.buyTurnover / 100000 : 0,
+                    sellTurnoverLakhs: inspectedBroker.perf ? inspectedBroker.perf.sellTurnover / 100000 : 0,
+                    topBoughtSymbols: inspectedBroker.perf?.topBoughtSymbols,
+                    topSoldSymbols: inspectedBroker.perf?.topSoldSymbols,
+                    peerBrokers: inspectedBroker.counterparties.map((cp) => ({
+                      brokerNo: cp.brokerNo,
+                      brokerName: cp.name,
+                      amountLakhs: cp.amountLakhs
+                    })),
+                    focusSymbol:
+                      inspectedBroker.perf?.topBoughtSymbols?.[0] ||
+                      inspectedBroker.perf?.topSoldSymbols?.[0]
+                  });
+                }}
+                className="px-3 py-1.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 text-xs font-mono font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <GitBranch className="w-3.5 h-3.5" />
+                <span>Explain Cluster Visually</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setInspectBrokerNo(null)}
-                className="px-4 py-1.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs font-mono"
+                className="px-4 py-1.5 rounded bg-stone-800 hover:bg-stone-700 text-stone-200 text-xs font-mono cursor-pointer"
               >
                 Close Dossier
               </button>

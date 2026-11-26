@@ -51,6 +51,33 @@ export const RISK_OS_STRESS_PRESETS: StressPresetDefinition[] = [
     liquidityFreezePct: 30
   },
   {
+    id: 'SEVERE_MONSOON_FLOOD',
+    label: 'Severe Monsoon Flood & Grid Disruption',
+    categoryLabel: 'Climate Physical',
+    summary: 'Heavy basin runoff disrupting Trishuli/Arun hydro output and raising Non-Life Insurance claims.',
+    marketShockPct: -9,
+    rateShockBps: 40,
+    liquidityFreezePct: 38
+  },
+  {
+    id: 'DRY_HYDROLOGY_DROUGHT',
+    label: 'Dry Winter Hydrology Deficit (-35% Flow)',
+    categoryLabel: 'Climate Physical',
+    summary: 'Sustained low Himalayan river flow reducing run-of-river electricity generation revenues.',
+    marketShockPct: -6,
+    rateShockBps: 75,
+    liquidityFreezePct: 28
+  },
+  {
+    id: 'SEISMIC_INFRASTRUCTURE_SHOCK',
+    label: 'Seismic & Infrastructure Event Shock',
+    categoryLabel: 'Disaster Event',
+    summary: 'Acute seismic event stress across Non-Life Insurance claims, hydro tunnels, and tourism.',
+    marketShockPct: -12,
+    rateShockBps: 60,
+    liquidityFreezePct: 50
+  },
+  {
     id: 'NEPSE_2021_UNWIND_REPLAY',
     label: '2021–22 Leverage Unwind Replay',
     categoryLabel: 'Historical Replay',

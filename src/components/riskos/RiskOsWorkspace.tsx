@@ -9,13 +9,17 @@ import {
   RefreshCw,
   LogIn,
   Bookmark,
-  History
+  History,
+  Compass,
+  ArrowRight
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
+  CommonDataLanguagePayload,
   FactorRiskDecompositionPayload,
   IntelligencePortfolioInput,
   LookbackWindowDays,
+  ProcessedMarketBriefingPayload,
   ProjectionMode,
   RiskMonteCarloSnapshot,
   ShockSensitivityMatrixPayload,
@@ -27,11 +31,14 @@ import type {
 import {
   buildWatchlistPortfolioInput,
   computePortfolioRisk,
+  fetchCommonDataLanguage,
+  fetchProcessedMarketBriefing,
   fetchShockSensitivityMatrix,
   fetchWatchlistCorrelationMatrix,
   formatNprCompact,
   loadDematPortfolioInput,
   loadSavedCustomPortfolio,
+  refreshExogenousWorldContextClient,
   runStressSimulation,
   saveCustomPortfolioLocal
 } from '../../services/intelligenceCoreService';
@@ -125,11 +132,17 @@ export const RiskOsWorkspace: React.FC<Props> = ({
   const [correlationMatrix, setCorrelationMatrix] = useState<WatchlistCorrelationMatrixPayload | null>(null);
   const [isLoadingCorrelations, setIsLoadingCorrelations] = useState(false);
   const [correlationError, setCorrelationError] = useState<string | null>(null);
+  const [marketBriefing, setMarketBriefing] = useState<ProcessedMarketBriefingPayload | null>(null);
+  const [commonData, setCommonData] = useState<CommonDataLanguagePayload | null>(null);
+  const [isLoadingCommonData, setIsLoadingCommonData] = useState(false);
+  const [commonDataError, setCommonDataError] = useState<string | null>(null);
+  const [isRefreshingExogenous, setIsRefreshingExogenous] = useState(false);
 
   const riskReqSeq = useRef(0);
   const stressReqSeq = useRef(0);
   const shockMatrixReqSeq = useRef(0);
   const corrReqSeq = useRef(0);
+  const cdlReqSeq = useRef(0);
 
   useEffect(() => {
     return subscribeAuthUser((user) => {
@@ -244,6 +257,42 @@ export const RiskOsWorkspace: React.FC<Props> = ({
       }
     }
   }, [activePortfolio, lookbackDays]);
+
+  const fetchCommonData = useCallback(async () => {
+    if (activePortfolio.positions.length === 0) {
+      setCommonData(null);
+      return;
+    }
+    const seq = ++cdlReqSeq.current;
+    setIsLoadingCommonData(true);
+    setCommonDataError(null);
+    try {
+      const res = await fetchCommonDataLanguage(activePortfolio, lookbackDays);
+      if (seq === cdlReqSeq.current) {
+        setCommonData(res);
+      }
+    } catch (e: any) {
+      if (seq === cdlReqSeq.current) {
+        setCommonDataError(e?.message || 'Common Data Language climate model unavailable.');
+      }
+    } finally {
+      if (seq === cdlReqSeq.current) {
+        setIsLoadingCommonData(false);
+      }
+    }
+  }, [activePortfolio, lookbackDays]);
+
+  const handleRefreshExogenousFeeds = useCallback(async () => {
+    setIsRefreshingExogenous(true);
+    try {
+      await refreshExogenousWorldContextClient();
+      await fetchCommonData();
+    } catch {
+      // ignore non-fatal sync refresh failure; panel retains prior data or surfaces fetchCommonData error
+    } finally {
+      setIsRefreshingExogenous(false);
+    }
+  }, [fetchCommonData]);
 
   const executeMonteCarlo = useCallback(async () => {
     if (activePortfolio.positions.length === 0) {
@@ -365,10 +414,11 @@ export const RiskOsWorkspace: React.FC<Props> = ({
     }
   }, [watchlistSymbols, lookbackDays]);
 
-  // Keep factor covariance aligned with active book and selected lookback window
+  // Keep factor covariance & Common Data Language aligned with active book and selected lookback window
   useEffect(() => {
     void fetchRisk();
-  }, [activeBookSignature, lookbackDays, fetchRisk]);
+    void fetchCommonData();
+  }, [activeBookSignature, lookbackDays, fetchRisk, fetchCommonData]);
 
   // Keep multi-scenario shock sensitivity heatmap aligned with book, lookback, studentTDof, horizon
   useEffect(() => {
@@ -386,6 +436,21 @@ export const RiskOsWorkspace: React.FC<Props> = ({
     void executeMonteCarlo();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBookSignature]);
+
+  // Fetch live policy & liquidity backdrop for active book
+  useEffect(() => {
+    let cancelled = false;
+    void fetchProcessedMarketBriefing({ portfolio: activePortfolio })
+      .then((res) => {
+        if (!cancelled) setMarketBriefing(res);
+      })
+      .catch(() => {
+        // non-blocking backdrop
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBookSignature, activePortfolio]);
 
   const handleSelectPreset = (preset: StressPresetDefinition) => {
     setProjectionMode('STRESS');
@@ -1216,10 +1281,58 @@ export const RiskOsWorkspace: React.FC<Props> = ({
         </aside>
 
         {/* RIGHT ANALYTICAL STAGE */}
-        <section className="lg:col-span-8 xl:col-span-9 min-w-0">
+        <section className="lg:col-span-8 xl:col-span-9 min-w-0 space-y-4">
+          {marketBriefing && (
+            <div className="bg-stone-900/75 border border-stone-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                  <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
+                    <Compass className="w-3.5 h-3.5" />
+                    <span>Live Policy &amp; Liquidity Context</span>
+                  </span>
+                  <span className="text-stone-600">·</span>
+                  <span
+                    className={
+                      marketBriefing.policyBackdropLabel === 'SUPPORTIVE'
+                        ? 'text-emerald-400 font-semibold'
+                        : marketBriefing.policyBackdropLabel === 'TIGHTENING'
+                        ? 'text-rose-400 font-semibold'
+                        : 'text-amber-300 font-semibold'
+                    }
+                  >
+                    {marketBriefing.policyBackdropLabel}
+                  </span>
+                  <span className="text-stone-600">·</span>
+                  <span className="text-stone-400">{marketBriefing.marketDirectionLabel}</span>
+                </div>
+                <p className="text-xs text-stone-200 leading-relaxed">
+                  {marketBriefing.policyPlainSummary}
+                </p>
+                <p className="text-[11px] text-stone-400">{marketBriefing.suggestedStressReason}</p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleApplyScenarioFromHeatmap(marketBriefing.suggestedStressPresetId)}
+                disabled={isLoadingStress}
+                className="px-3 py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/50 text-sky-300 font-mono text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Apply Recommended Stress Test</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <RiskOsAnalyticsStage
             activeStageTab={activeStageTab}
             onSelectStageTab={setActiveStageTab}
+            activePortfolio={activePortfolio}
+            commonData={commonData}
+            isLoadingCommonData={isLoadingCommonData}
+            commonDataError={commonDataError}
+            onRetryCommonData={() => void fetchCommonData()}
+            onRefreshExogenous={() => void handleRefreshExogenousFeeds()}
+            isRefreshingExogenous={isRefreshingExogenous}
             risk={riskPayload}
             isLoadingRisk={isLoadingRisk}
             riskError={riskError}

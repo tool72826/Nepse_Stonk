@@ -51,15 +51,32 @@ import {
   buildProcessedMarketBriefingServer,
   getTickerPulseSummaryServer,
   answerMarketGuideQuestionServer,
+  computeCommonDataLanguageServer,
+  askRiskCopilotServer,
   startIntelligenceLearningScheduler,
   stopIntelligenceLearningScheduler
 } from "./server/services/intelligenceCoreEngine.ts";
+import {
+  getExogenousWorldContext,
+  refreshExogenousWorldContext,
+  startExogenousContextScheduler,
+  stopExogenousContextScheduler
+} from "./server/services/exogenousContextEngine.ts";
 import {
   getFinderLedgerState,
   runDataFinderSweep,
   startMarketDataFinderScheduler,
   stopMarketDataFinderScheduler
 } from "./server/services/marketDataFinderEngine.ts";
+import {
+  getBroadcastArchiveState,
+  generateDailyBroadcastEdition,
+  synthesizeAudioForExistingBroadcast,
+  deleteBroadcastEdition,
+  ensureDailyBroadcastUpToDate,
+  startNewsBroadcastScheduler,
+  stopNewsBroadcastScheduler
+} from "./server/services/newsBroadcastEngine.ts";
 import { marketStreamService } from "./server/marketStream.ts";
 
 function loadAgentFiles(dir: string, basePath: string): Array<{type: string, content: string, target: string}> {
@@ -921,6 +938,133 @@ Return ONLY valid JSON.`;
     }
   });
 
+  // Exogenous Nepal Weather, Hydrology, Disaster & Macro Context APIs
+  app.get("/api/exogenous/context", async (_req, res) => {
+    try {
+      const payload = await getExogenousWorldContext();
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Exogenous API] context error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load exogenous world context." });
+    }
+  });
+
+  app.post("/api/exogenous/refresh", async (_req, res) => {
+    try {
+      const payload = await refreshExogenousWorldContext(true);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Exogenous API] refresh error:", e);
+      res.status(500).json({ error: e?.message || "Failed to refresh exogenous feeds." });
+    }
+  });
+
+  // Aladdin-Inspired Common Data Language & Risk Copilot APIs
+  app.post("/api/risk/common-language", async (req, res) => {
+    try {
+      const portfolio = req.body?.portfolio;
+      const lookbackDays = Number(req.body?.lookbackDays || 130);
+      if (!portfolio) {
+        return res.status(400).json({ error: "Missing portfolio payload." });
+      }
+      const payload = await computeCommonDataLanguageServer(portfolio, lookbackDays);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[RiskOS API] common-language error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute Common Data Language risk model." });
+    }
+  });
+
+  app.post("/api/risk/copilot", async (req, res) => {
+    try {
+      const query = String(req.body?.query || "").trim();
+      const portfolio = req.body?.portfolio;
+      const focusSymbol = req.body?.focusSymbol ? String(req.body.focusSymbol).trim().toUpperCase() : undefined;
+      const activeStressResult = req.body?.activeStressResult || null;
+      if (!query || !portfolio) {
+        return res.status(400).json({ error: "Missing risk question or portfolio payload." });
+      }
+      const payload = await askRiskCopilotServer({
+        query,
+        portfolio,
+        focusSymbol,
+        activeStressResult
+      });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[RiskOS API] copilot error:", e);
+      res.status(500).json({ error: e?.message || "Risk Copilot failed to synthesize answer." });
+    }
+  });
+
+  // AI Audio/Video News Broadcast Generator APIs
+  app.get("/api/broadcast/list", async (_req, res) => {
+    try {
+      const state = await getBroadcastArchiveState();
+      res.json(state);
+    } catch (e: any) {
+      console.error("[Broadcast API] list error:", e);
+      res.status(500).json({ error: e?.message || "Failed to load broadcast archive." });
+    }
+  });
+
+  app.post("/api/broadcast/refresh", async (_req, res) => {
+    try {
+      await ensureDailyBroadcastUpToDate(true);
+      const state = await getBroadcastArchiveState();
+      res.json(state);
+    } catch (e: any) {
+      console.error("[Broadcast API] refresh error:", e);
+      res.status(500).json({ error: e?.message || "Failed to refresh daily broadcast." });
+    }
+  });
+
+  app.post("/api/broadcast/generate", async (req, res) => {
+    try {
+      const payload = await generateDailyBroadcastEdition({
+        cadence: req.body?.cadence,
+        anchorMode: req.body?.anchorMode,
+        voiceName: req.body?.voiceName,
+        focusTopic: req.body?.focusTopic,
+        synthesizeAudio: req.body?.synthesizeAudio !== false
+      });
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[Broadcast API] generate error:", e);
+      res.status(500).json({ error: e?.message || "Failed to generate news broadcast." });
+    }
+  });
+
+  app.post("/api/broadcast/:id/audio", async (req, res) => {
+    try {
+      const id = String(req.params.id || "").trim();
+      if (!id) {
+        return res.status(400).json({ error: "Missing broadcast ID." });
+      }
+      const broadcast = await synthesizeAudioForExistingBroadcast(id);
+      res.json({ broadcast });
+    } catch (e: any) {
+      console.error("[Broadcast API] audio error:", e);
+      res.status(500).json({ error: e?.message || "Failed to synthesize broadcast audio." });
+    }
+  });
+
+  app.delete("/api/broadcast/:id", (req, res) => {
+    try {
+      const id = String(req.params.id || "").trim();
+      if (!id) {
+        return res.status(400).json({ error: "Missing broadcast ID." });
+      }
+      const deleted = deleteBroadcastEdition(id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Broadcast edition not found." });
+      }
+      res.json({ success: true });
+    } catch (e: any) {
+      console.error("[Broadcast API] delete error:", e);
+      res.status(500).json({ error: e?.message || "Failed to delete broadcast." });
+    }
+  });
 
   app.post("/api/upload_artifact", express.raw({ type: '*/*', limit: '50mb' }), (req, res) => {
     try {
@@ -1203,12 +1347,16 @@ Return ONLY valid JSON.`;
 
   marketStreamService.startWorker();
   startMediaDiscoveryScheduler();
+  startExogenousContextScheduler();
   startIntelligenceLearningScheduler();
   startMarketDataFinderScheduler();
+  startNewsBroadcastScheduler();
 
   const shutdown = () => {
+    stopNewsBroadcastScheduler();
     stopMarketDataFinderScheduler();
     stopIntelligenceLearningScheduler();
+    stopExogenousContextScheduler();
     stopMediaDiscoveryScheduler();
     marketStreamService.stopWorker();
     httpServer.close(() => {

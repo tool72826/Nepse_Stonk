@@ -7,18 +7,25 @@ import { getMarketNewsFeedServer } from './companyResearchService.ts';
 import { computeNepseTransactionFee } from './backtestEngine.ts';
 import { analyzeFloorsheetAndOrderBook } from './floorsheetIntelligenceEngine.ts';
 import { getFinderLedgerState } from './marketDataFinderEngine.ts';
+import { getExogenousWorldContext } from './exogenousContextEngine.ts';
+import { evaluateConfidentialMultiEngineEnsemble } from './multiEngineQuantCore.ts';
 import { computeStockRegimeModel } from '../../src/utils/regimeMarkovModel.ts';
 import type { NepseStock } from '../../src/data/nepseData.ts';
 import type { CorporatePersonProfile } from '../../src/types/researchAndStrategy.ts';
 import type {
   BrokerAlphaRecord,
   CalibrationHistoryEntry,
+  ClimateRiskExposureSummary,
+  CommonDataLanguagePayload,
+  CommonRiskAssetRecord,
   ContagionEdge,
   ContagionGraphPayload,
   ContagionNode,
   CorrelationMatrixAssetMeta,
   CorrelationMatrixCell,
   DeepDiveContent,
+  DeepDiveMetricBreakdownItem,
+  ExogenousWorldContextPayload,
   FactorExposureMetric,
   FactorRiskDecompositionPayload,
   HiddenCorrelationPair,
@@ -38,6 +45,7 @@ import type {
   ProcessedMarketBriefingPayload,
   ProcessedMarketSetupItem,
   ProjectionMode,
+  RiskCopilotResponse,
   SectorAllocationRisk,
   ShockSensitivityAssetRow,
   ShockSensitivityCell,
@@ -139,6 +147,39 @@ const STRESS_SCENARIOS: Record<StressScenarioPresetId, StressScenarioMeta> = {
     rateShockBps: 50,
     liquidityHaircutPct: 30,
     volMultiplier: 1.4
+  },
+  SEVERE_MONSOON_FLOOD: {
+    id: 'SEVERE_MONSOON_FLOOD',
+    title: 'Severe Monsoon Flood & Basin Infrastructure Disruption',
+    category: 'CLIMATE_PHYSICAL',
+    description:
+      'Models acute extreme-rainfall flood runoff across Trishuli, Tamakoshi, Arun, and Koshi corridors—forcing run-of-river plant shutdowns and surging Non-Life Insurance claim ratios.',
+    marketShockPct: -8.5,
+    rateShockBps: 40,
+    liquidityHaircutPct: 38,
+    volMultiplier: 1.65
+  },
+  DRY_HYDROLOGY_DROUGHT: {
+    id: 'DRY_HYDROLOGY_DROUGHT',
+    title: 'Prolonged Winter Hydrology Deficit (-35% River Discharge)',
+    category: 'CLIMATE_PHYSICAL',
+    description:
+      'Models multi-basin river flow shortfall reducing dry-season electricity sales revenue across run-of-river hydropower projects and rural microfinance repayment velocity.',
+    marketShockPct: -5.5,
+    rateShockBps: 75,
+    liquidityHaircutPct: 28,
+    volMultiplier: 1.45
+  },
+  SEISMIC_INFRASTRUCTURE_SHOCK: {
+    id: 'SEISMIC_INFRASTRUCTURE_SHOCK',
+    title: 'Himalayan Seismic Event & Physical Asset Shock',
+    category: 'DISASTER_EVENT',
+    description:
+      'Models acute seismic shock affecting Non-Life Insurance claim reserves, hydropower headworks/tunnels, tourism occupancy, and short-term market liquidity.',
+    marketShockPct: -11.5,
+    rateShockBps: 60,
+    liquidityHaircutPct: 50,
+    volMultiplier: 1.8
   },
   NEPSE_2021_UNWIND_REPLAY: {
     id: 'NEPSE_2021_UNWIND_REPLAY',
@@ -565,14 +606,22 @@ export async function runIntelligenceLearningCycle(
     const store = readLedgerStore();
     const prevState = store.byHorizon[horizon];
 
-    const [snapshot, regimeHistories, benchmark, macro, newsFeed, currentFs] = await Promise.all([
+    const [snapshot, regimeHistories, benchmark, macro, newsFeed, currentFs, exogenousContext] = await Promise.all([
       MarketSnapshotEngine.getCurrentSnapshot(),
       nepseRealDataService.getAllRegimeHistories(160),
       nepseRealDataService.getNepseDailyBenchmark(200),
       nepseRealDataService.getMacroAndRegulatory(),
       getMarketNewsFeedServer({}),
-      analyzeFloorsheetAndOrderBook({}).catch(() => null)
+      analyzeFloorsheetAndOrderBook({}).catch(() => null),
+      getExogenousWorldContext().catch(() => null)
     ]);
+
+    const multiEngineResult = evaluateConfidentialMultiEngineEnsemble({
+      stocks: snapshot.stocks,
+      regimeHistories,
+      benchmarkSeries: benchmark.series,
+      exogenousContext
+    });
 
     const macroTelemetry = inferMacroTelemetry(
       snapshot.stocks,
@@ -844,6 +893,7 @@ export async function runIntelligenceLearningCycle(
           : 0.0004;
       const realizedVolAnnualPct = round2(Math.sqrt(varDaily * ANNUAL_TRADING_DAYS) * 100);
 
+      const quantOverlay = multiEngineResult.bySymbol.get(stock.symbol);
       const rawComposite =
         markovScore * weightMap.MARKOV_REGIME +
         brokerScore * weightMap.BROKER_FLOW +
@@ -852,7 +902,11 @@ export async function runIntelligenceLearningCycle(
         liquidityScore * weightMap.LIQUIDITY_DEPTH +
         macroScore * weightMap.NRB_MACRO;
 
-      const compositeConvictionPct = round2(clamp(50 + rawComposite * 0.52, 2, 98));
+      const blendedWithConfidentialCore = quantOverlay
+        ? rawComposite * 0.72 + quantOverlay.costAdjustedEdgeScore * 0.28
+        : rawComposite;
+
+      const compositeConvictionPct = round2(clamp(50 + blendedWithConfidentialCore * 0.52, 2, 98));
 
       universeSignals.push({
         symbol: stock.symbol,
@@ -1562,6 +1616,20 @@ function runScenarioFromCovariance(params: {
 
     if (scenario.id === 'HYDRO_MONSOON_DEFICIT' && sector.includes('hydro')) {
       sectorMult = 2.4;
+    } else if (scenario.id === 'DRY_HYDROLOGY_DROUGHT') {
+      if (sector.includes('hydro')) sectorMult = 2.55;
+      else if (sector.includes('microfinance')) sectorMult = 1.28;
+      else if (sector.includes('bank')) sectorMult = 0.72;
+    } else if (scenario.id === 'SEVERE_MONSOON_FLOOD') {
+      if (sector.includes('hydro')) sectorMult = 2.15;
+      else if (sector.includes('non-life') || sector.includes('insurance')) sectorMult = 2.1;
+      else if (sector.includes('manufacturing') || sector.includes('hotel')) sectorMult = 1.45;
+      else if (sector.includes('bank')) sectorMult = 0.85;
+    } else if (scenario.id === 'SEISMIC_INFRASTRUCTURE_SHOCK') {
+      if (sector.includes('non-life') || sector.includes('insurance')) sectorMult = 2.35;
+      else if (sector.includes('hotel')) sectorMult = 1.95;
+      else if (sector.includes('hydro')) sectorMult = 1.75;
+      else if (sector.includes('manufacturing')) sectorMult = 1.55;
     } else if (
       (scenario.id === 'NRB_RATE_HIKE_150BPS' || scenario.id === 'CD_RATIO_CRUNCH_90') &&
       (sector.includes('bank') || sector.includes('finance') || sector.includes('microfinance'))
@@ -1811,7 +1879,10 @@ export async function runPortfolioStressSimulationServer(
 const SCENARIO_SHORT_LABELS: Record<StressScenarioPresetId, string> = {
   NRB_RATE_HIKE_150BPS: 'NRB +150bp',
   CD_RATIO_CRUNCH_90: 'CD >90% Crunch',
-  HYDRO_MONSOON_DEFICIT: 'Dry Hydro',
+  HYDRO_MONSOON_DEFICIT: 'Grid Deficit',
+  SEVERE_MONSOON_FLOOD: 'Monsoon Flood',
+  DRY_HYDROLOGY_DROUGHT: 'Dry Drought',
+  SEISMIC_INFRASTRUCTURE_SHOCK: 'Seismic Shock',
   NEPSE_2021_UNWIND_REPLAY: '2021 Unwind',
   BROKER_SYNDICATE_FREEZE: 'Broker Freeze',
   CUSTOM: 'Custom Impulse'
@@ -1833,7 +1904,9 @@ export async function computeShockSensitivityMatrixServer(
   const scenarioList: StressScenarioMeta[] = [
     STRESS_SCENARIOS.NRB_RATE_HIKE_150BPS,
     STRESS_SCENARIOS.CD_RATIO_CRUNCH_90,
-    STRESS_SCENARIOS.HYDRO_MONSOON_DEFICIT,
+    STRESS_SCENARIOS.SEVERE_MONSOON_FLOOD,
+    STRESS_SCENARIOS.DRY_HYDROLOGY_DROUGHT,
+    STRESS_SCENARIOS.SEISMIC_INFRASTRUCTURE_SHOCK,
     STRESS_SCENARIOS.NEPSE_2021_UNWIND_REPLAY,
     STRESS_SCENARIOS.BROKER_SYNDICATE_FREEZE
   ];
@@ -2688,9 +2761,108 @@ function buildPlainConnections(params: {
   contagion: ContagionGraphPayload;
   ledger: LearningLedgerState;
   peopleBySym: Record<string, CorporatePersonProfile[]>;
+  exogenousContext?: ExogenousWorldContextPayload | null;
 }): PlainConnectionItem[] {
   const items: PlainConnectionItem[] = [];
   const heldSet = new Set(params.riskPayload.positionRisks.map((p) => p.symbol));
+
+  // 0. Real-World Weather, River Hydrology & Disaster Connections (clean plain language, zero math jargon)
+  if (params.exogenousContext) {
+    for (const ev of params.exogenousContext.events.slice(0, 3)) {
+      const isDisaster = ev.category === 'SEISMIC_DISASTER' || ev.category === 'FLOOD_LANDSLIDE';
+      const relSymbols = ev.affectedSymbols.filter((s) => s.length >= 2).slice(0, 4);
+      const affectedSectorsStr = ev.affectedSectors.slice(0, 3).join(', ') || 'NEPSE Broad Market';
+      items.push({
+        id: `conn_exo_${ev.id}`,
+        connectionKind: isDisaster ? 'DISASTER_RISK_LINK' : 'WEATHER_HYDRO_IMPACT',
+        headline: ev.title,
+        plainSummary: ev.plainSummary,
+        whyItMatters: ev.whyItMatters,
+        impactLevel: ev.severity === 'SEVERE' || ev.severity === 'HIGH' ? 'HIGH' : 'MODERATE',
+        relatedSymbols: relSymbols,
+        deepDive: {
+          title: ev.title,
+          subtitle: `${ev.regionOrBasin} · ${ev.sourceName}`,
+          plainOverview: ev.plainSummary,
+          whyItMatters: ev.whyItMatters,
+          metricBreakdown: [
+            {
+              label: ev.metricLabel,
+              value: ev.metricValue,
+              meaning: `Live real-world indicator monitored from ${ev.sourceName}.`
+            },
+            {
+              label: 'Exposed NEPSE Sectors',
+              value: affectedSectorsStr,
+              meaning: 'Sectors whose revenue, operational costs, or claim ratios respond directly to this event.'
+            },
+            {
+              label: 'Signal Window',
+              value: ev.effectiveWindow,
+              meaning: 'Active observation or forecast window affecting near-term fundamentals.'
+            }
+          ],
+          causalSteps: [
+            {
+              stepTitle: 'Real-World Physical & Macro Channel',
+              explanation: ev.plainSummary
+            },
+            {
+              stepTitle: 'NEPSE Sector Transmission',
+              explanation: `Impacts cash flows and risk sentiment across ${affectedSectorsStr}${relSymbols.length > 0 ? ` (including ${relSymbols.join(', ')})` : ''}.`
+            }
+          ],
+          evidenceNotes: [
+            `Source: ${ev.sourceName}`,
+            `Region: ${ev.regionOrBasin}`
+          ],
+          watchNext: [
+            'Open Risk OS → Climate & Event Exposure to check exact NPR sensitivity across your portfolio.',
+            'Run the corresponding Climate/Disaster Stress Test to quantify P5 tail drawdown.'
+          ],
+          relatedSymbols: relSymbols,
+          corroboratingSources: [ev.sourceName, 'NEPSE Sector Exposure'],
+          verificationStatus: 'CONFIRMED_OFFICIAL',
+          visualDiagram: {
+            diagramType: 'POLICY_RIPPLE',
+            title: `${ev.regionOrBasin} → NEPSE Sector Transmission`,
+            summaryCaption: `How ${ev.title} connects to listed companies and portfolio risk.`,
+            nodes: [
+              {
+                id: 'exo_driver',
+                label: ev.regionOrBasin.slice(0, 22),
+                roleTag: isDisaster ? 'Hazard Alert' : 'Weather & Macro',
+                metricSubLabel: ev.metricValue.slice(0, 22),
+                tone: ev.directionImpact === 'ADVERSE' ? 'rose' : ev.directionImpact === 'FAVORABLE' ? 'emerald' : 'amber',
+                explanation: ev.plainSummary
+              },
+              {
+                id: 'exo_sector',
+                label: (ev.affectedSectors[0] || 'NEPSE Sectors').slice(0, 22),
+                roleTag: 'Sector Channel',
+                metricSubLabel: affectedSectorsStr.slice(0, 22),
+                tone: 'sky',
+                explanation: ev.whyItMatters
+              },
+              {
+                id: 'exo_tickers',
+                label: relSymbols.slice(0, 3).join(', ') || 'Portfolio',
+                roleTag: 'Affected Tickers',
+                metricSubLabel: `${relSymbols.length || 1} key ticker(s)`,
+                tone: ev.directionImpact === 'FAVORABLE' ? 'emerald' : 'amber',
+                explanation: `Watch trading volume and price stability in ${relSymbols.join(', ') || 'affected sectors'}.`,
+                symbol: relSymbols[0]
+              }
+            ],
+            edges: [
+              { id: 'e1', fromId: 'exo_driver', toId: 'exo_sector', label: 'Direct Impact', highlight: true },
+              { id: 'e2', fromId: 'exo_sector', toId: 'exo_tickers', label: 'Earnings & Risk', highlight: true }
+            ]
+          }
+        }
+      });
+    }
+  }
 
   // 1. Co-moving / Hidden correlation pairs translated into plain English
   for (const corr of params.riskPayload.hiddenCorrelations.slice(0, 4)) {
@@ -2713,6 +2885,31 @@ function buildPlainConnections(params: {
       subtitle: 'Stock Connection · Co-Movement Analysis',
       plainOverview: plainSummary,
       whyItMatters,
+      metricBreakdown: [
+        {
+          label: 'Co-Movement Strength',
+          value: `${pctStrength}%`,
+          meaning: corr.correlation >= 0
+            ? `${pctStrength}% of trading sessions saw ${corr.symbolA} and ${corr.symbolB} move in the same direction.`
+            : `${pctStrength}% inverse directional move helps offset drawdowns between the two tickers.`
+        },
+        ...(combinedWt > 0
+          ? [
+              {
+                label: 'Combined Weight',
+                value: `${combinedWt}% of Portfolio`,
+                meaning: 'Effective single-cluster exposure when both positions respond to the same market driver.'
+              }
+            ]
+          : []),
+        {
+          label: 'Diversification Impact',
+          value: isHigh ? 'High Overlap' : corr.correlation >= 0 ? 'Moderate Overlap' : 'Inverse Hedge',
+          meaning: corr.correlation >= 0
+            ? 'Simultaneous sell-offs amplify daily portfolio drawdowns.'
+            : 'Counter-directional price movement dampens net portfolio volatility.'
+        }
+      ],
       causalSteps: [
         {
           stepTitle: 'Shared Market Drivers',
@@ -2721,15 +2918,10 @@ function buildPlainConnections(params: {
         {
           stepTitle: 'Impact During Sell-Offs',
           explanation: `In stressed NEPSE sessions, stocks with ${pctStrength}% co-movement often hit buyer shortages on the same day, magnifying single-day portfolio swings.`
-        },
-        {
-          stepTitle: 'Practical Portfolio Check',
-          explanation: `Look at their combined weight (${combinedWt > 0 ? `${combinedWt}%` : 'check your holdings'}) as one connected bet rather than two unrelated picks.`
         }
       ],
       evidenceNotes: [
-        corr.warningNote,
-        `Observed price relationship across recent NEPSE trading sessions shows ${pctStrength}% directional similarity.`
+        corr.warningNote
       ],
       watchNext: [
         `Avoid adding both ${corr.symbolA} and ${corr.symbolB} aggressively on the same rally unless you intend high sector exposure.`,
@@ -2783,13 +2975,32 @@ function buildPlainConnections(params: {
             subtitle: 'Stock Connection · Shared Corporate Oversight',
             plainOverview: plainSummary,
             whyItMatters,
+            metricBreakdown: [
+              {
+                label: 'Overlapping Officer',
+                value: person.fullName,
+                meaning: `${pos.symbol} (${person.roleTitle}) linked directly to ${otherSym} (${link.role}).`
+              },
+              ...(person.ownershipPct
+                ? [
+                    {
+                      label: 'Reported Stake',
+                      value: `${person.ownershipPct}%`,
+                      meaning: 'Disclosed ownership concentration tied to board/promoter control.'
+                    }
+                  ]
+                : []),
+              {
+                label: 'Portfolio Overlap',
+                value: bothHeld ? 'Both Tickers Held' : 'Single Ticker Held',
+                meaning: bothHeld
+                  ? 'Governance news or promoter share events can affect multiple positions at once.'
+                  : 'External corporate actions may still influence sector sentiment.'
+              }
+            ],
             causalSteps: [
               {
-                stepTitle: 'Common Decision Makers',
-                explanation: `${person.fullName} sits on leadership oversight for both ${pos.symbol} and ${otherSym}.`
-              },
-              {
-                stepTitle: 'Reputation & Policy Spillover',
+                stepTitle: 'Governance & Policy Spillover',
                 explanation: `Major board announcements, regulatory queries, or promoter share lock-in shifts at one firm often affect investor trust in related group companies.`
               }
             ],
@@ -2833,24 +3044,38 @@ function buildPlainConnections(params: {
         subtitle: `Active Brokerage Activity · Member #${br.brokerNo}`,
         plainOverview: plainSummary,
         whyItMatters,
+        metricBreakdown: [
+          {
+            label: 'Net Desk Flow',
+            value: `रू ${flowCr} Cr`,
+            meaning: `Net rupee balance (${dirLabel}) routed through Broker #${br.brokerNo}.`
+          },
+          {
+            label: 'Accumulation Clusters',
+            value: `${br.accumulationEvents} event(s)`,
+            meaning: 'Distinct multi-ticket buying clusters detected on the unmasked floorsheet.'
+          },
+          {
+            label: '5-Day Follow-Through',
+            value: `${br.hitRatePct}% positive rate`,
+            meaning: 'Historical frequency with which tickers traded higher over the next 5 sessions after accumulation by this desk.'
+          }
+        ],
         causalSteps: [
           {
             stepTitle: 'Supply Absorption on NEPSE Floorsheet',
-            explanation: `Broker #${br.brokerNo} accounted for sustained net buying across ${br.accumulationEvents} recent trade clusters.`
-          },
-          {
-            stepTitle: 'Follow-Through Tendency',
-            explanation: `Historically, stocks where this brokerage accumulated steadily rose in ${br.hitRatePct}% of subsequent 5-session windows.`
+            explanation: `Concentrated tickets from ${br.brokerName} reduce immediate resting sell supply across ${syms.join(', ')}.`
           }
         ],
         evidenceNotes: [
-          `Location: ${br.location}`,
-          `Estimated Net Volume: रू ${flowCr} Cr · Primary Tickers: ${syms.join(', ')}`
+          `Desk Location: ${br.location}`,
+          `Focus Tickers: ${syms.join(', ')}`
         ],
         watchNext: [
           `Check whether Broker #${br.brokerNo} continues holding or begins selling on strength in upcoming daily floorsheets.`
         ],
         relatedSymbols: syms,
+        relatedBrokerNo: br.brokerNo,
         corroboratingSources: ['NEPSE Floorsheet Records'],
         verificationStatus: 'CONFIRMED_OFFICIAL'
       }
@@ -2885,6 +3110,18 @@ function buildPlainConnections(params: {
         subtitle: 'Macro Link · Nepal Rastra Bank Interest-Rate Cycle',
         plainOverview: plainSummary,
         whyItMatters,
+        metricBreakdown: [
+          {
+            label: 'Rate-Sensitive Share',
+            value: `${Math.round(bankingHydroWt)}% of portfolio`,
+            meaning: 'Combined weight across banks, finance firms, and project-leveraged hydropower stocks.'
+          },
+          {
+            label: 'NRB Liquidity Stance',
+            value: rateStance,
+            meaning: 'Drives commercial bank CD ratios, margin loan rates, and competing fixed-deposit yields.'
+          }
+        ],
         causalSteps: [
           {
             stepTitle: 'NRB CD Ratio & Interbank Liquidity',
@@ -2896,8 +3133,7 @@ function buildPlainConnections(params: {
           }
         ],
         evidenceNotes: [
-          `Current Macro Backdrop: ${rateStance}`,
-          `Combined Interest-Sensitive Portfolio Share: ${Math.round(bankingHydroWt)}%`
+          `Monetary Backdrop: ${rateStance}`
         ],
         watchNext: [
           'Monitor Nepal Rastra Bank monthly macro reports and commercial bank base-rate reductions.',
@@ -2937,15 +3173,16 @@ export async function buildProcessedMarketBriefingServer(params?: {
           .filter((p): p is NonNullable<typeof p> => Boolean(p))
       };
 
-  const [ledger, riskPayload, contagion, finderState] = await Promise.all([
+  const [ledger, riskPayload, contagion, finderState, exogenousContext] = await Promise.all([
     getIntelligenceLearningState(horizon),
     computePortfolioFactorRiskServer(defaultPortfolio),
     buildContagionGraphServer(defaultPortfolio, params?.focusSymbol),
-    Promise.resolve(getFinderLedgerState())
+    Promise.resolve(getFinderLedgerState()),
+    getExogenousWorldContext().catch(() => null)
   ]);
 
   const peopleBySym = readCachedKeyPeopleBySymbol();
-  const connections = buildPlainConnections({ riskPayload, contagion, ledger, peopleBySym });
+  const connections = buildPlainConnections({ riskPayload, contagion, ledger, peopleBySym, exogenousContext });
 
   const breadthPct = Math.round(ledger.macroTelemetry.marketBreadthRatio * 100);
   const stance = ledger.macroTelemetry.stance;
@@ -2979,21 +3216,33 @@ export async function buildProcessedMarketBriefingServer(params?: {
       ? 'Tighter banking liquidity and higher funding costs make margin-heavy rallies harder to sustain; cash-rich, low-debt firms hold up best.'
       : 'Central bank liquidity and interest rates are relatively stable, keeping investor attention anchored to quarterly profits, AGM payouts, and sector news.';
 
+  const floodBasinCount = exogenousContext?.basins.filter((b) => b.hydrologyRegime === 'FLOOD_ALERT').length || 0;
+  const droughtBasinCount = exogenousContext?.basins.filter((b) => b.hydrologyRegime === 'DROUGHT_DEFICIT').length || 0;
+  const hasSignificantSeismic = (exogenousContext?.recentSeismicEvents || []).some((e) => e.magnitude >= 4.8);
+
   const suggestedStressPresetId: StressScenarioPresetId =
-    stance === 'TIGHTENING'
+    hasSignificantSeismic
+      ? 'SEISMIC_INFRASTRUCTURE_SHOCK'
+      : floodBasinCount > 0 && riskPayload.sectorAllocations.some((s) => /hydro|insurance/i.test(s.sector))
+      ? 'SEVERE_MONSOON_FLOOD'
+      : stance === 'TIGHTENING'
       ? 'NRB_RATE_HIKE_150BPS'
       : ledger.systemicStressScore >= 65
       ? 'CD_RATIO_CRUNCH_90'
-      : riskPayload.sectorAllocations.some((s) => /hydro/i.test(s.sector) && s.weightPct >= 30)
-      ? 'HYDRO_MONSOON_DEFICIT'
+      : droughtBasinCount > 0 || riskPayload.sectorAllocations.some((s) => /hydro/i.test(s.sector) && s.weightPct >= 30)
+      ? 'DRY_HYDROLOGY_DROUGHT'
       : 'NRB_RATE_HIKE_150BPS';
 
   const suggestedStressReason =
-    suggestedStressPresetId === 'NRB_RATE_HIKE_150BPS'
+    suggestedStressPresetId === 'SEISMIC_INFRASTRUCTURE_SHOCK'
+      ? 'Recent Himalayan seismic alerts make testing Non-Life Insurance and Infrastructure resilience especially timely.'
+      : suggestedStressPresetId === 'SEVERE_MONSOON_FLOOD'
+      ? 'Active river-basin runoff alerts warrant testing Hydropower and Non-Life Insurance against flood disruption.'
+      : suggestedStressPresetId === 'NRB_RATE_HIKE_150BPS'
       ? 'Tests how tighter Nepal Rastra Bank rates would affect bank and rate-sensitive holdings.'
       : suggestedStressPresetId === 'CD_RATIO_CRUNCH_90'
       ? 'Checks downside protection if market turnover dries up during elevated market volatility.'
-      : 'Evaluates your hydropower weighting under dry-season electricity generation or transmission delays.';
+      : 'Evaluates your hydropower weighting under dry-season river discharge shortfalls.';
 
   const stockMap = new Map(snapshot.stocks.map((s) => [s.symbol, s]));
 
@@ -3004,6 +3253,39 @@ export async function buildProcessedMarketBriefingServer(params?: {
     const plainReason = `${sig.name} is showing ${stanceLabel.toLowerCase()} backed by steady buying interest (${sig.smartMoneyScore >= 0 ? 'net accumulation' : 'balanced flow'}) and healthy daily turnover of about रू ${adtvCr} Cr.`;
     const whyItMatters = `Stronger daily rupee liquidity means you can enter or exit more easily, while supportive fundamentals (${stk && stk.eps > 0 ? `EPS रू ${stk.eps.toFixed(1)}` : 'sector positioning'}) help cushion pullbacks.`;
     const watchPriceNote = `Latest: रू ${sig.ltp.toLocaleString('en-NP')} (${sig.changePercent >= 0 ? '+' : ''}${sig.changePercent.toFixed(2)}%)`;
+
+    const metricBreakdown: DeepDiveMetricBreakdownItem[] = [
+      {
+        label: 'LTP & Daily Move',
+        value: `रू ${sig.ltp.toLocaleString('en-NP')} (${sig.changePercent >= 0 ? '+' : ''}${sig.changePercent.toFixed(2)}%)`,
+        meaning: 'Latest session close vs. previous close within NEPSE’s +/-10% daily band.'
+      },
+      {
+        label: '20-Day Avg Daily Turnover',
+        value: `रू ${adtvCr} Cr`,
+        meaning: 'Baseline daily rupee liquidity measuring ease of entry and exit without slippage.'
+      },
+      ...(stk && stk.peRatio > 0
+        ? [
+            {
+              label: 'Valuation & Earnings',
+              value: `P/E ${stk.peRatio.toFixed(1)}x · EPS रू ${stk.eps.toFixed(1)}`,
+              meaning: 'Trailing price-to-earnings ratio alongside per-share profitability.'
+            }
+          ]
+        : [
+            {
+              label: 'Annualized Volatility',
+              value: `${sig.realizedVolAnnualPct.toFixed(1)}%`,
+              meaning: 'Historical annualized return dispersion used to calibrate position size.'
+            }
+          ]),
+      {
+        label: 'Smart Money Score',
+        value: `${sig.smartMoneyScore >= 0 ? '+' : ''}${sig.smartMoneyScore.toFixed(0)}`,
+        meaning: 'Positive readings show net accumulation by top clearing brokers.'
+      }
+    ];
 
     return {
       symbol: sig.symbol,
@@ -3020,22 +3302,17 @@ export async function buildProcessedMarketBriefingServer(params?: {
         subtitle: `${sig.name} · ${sig.sector}`,
         plainOverview: plainReason,
         whyItMatters,
+        metricBreakdown,
         causalSteps: [
           {
-            stepTitle: 'Price & Volume Behaviour',
-            explanation: `${sig.symbol} is trading at रू ${sig.ltp.toLocaleString('en-NP')} with roughly रू ${adtvCr} Cr changing hands per session.`
-          },
-          {
-            stepTitle: 'Broker & Market Support',
+            stepTitle: 'Broker & Order-Book Support',
             explanation: sig.smartMoneyScore >= 15
               ? 'Recent floorsheet activity shows steady demand absorbing available sell orders.'
               : 'Price stability aligns with broader sector participation across NEPSE.'
           }
         ],
         evidenceNotes: [
-          `Current Price: रू ${sig.ltp.toLocaleString('en-NP')} (${sig.changePercent >= 0 ? '+' : ''}${sig.changePercent.toFixed(2)}%)`,
-          `20-Day Average Daily Turnover: रू ${adtvCr} Cr`,
-          stk && stk.peRatio > 0 ? `P/E Ratio: ${stk.peRatio.toFixed(1)}x | EPS: रू ${stk.eps.toFixed(1)}` : `Sector: ${sig.sector}`
+          `Sector Group: ${sig.sector}`
         ],
         watchNext: [
           `Watch if daily turnover stays near or above रू ${adtvCr} Cr on up-days.`,
@@ -3077,19 +3354,31 @@ export async function buildProcessedMarketBriefingServer(params?: {
         subtitle: `${sig.name} · ${sig.sector}`,
         plainOverview: plainReason,
         whyItMatters,
-        causalSteps: [
+        metricBreakdown: [
           {
-            stepTitle: 'Supply vs Buyer Depth',
-            explanation: `Average daily trading is ~रू ${adtvLakh} Lakh, meaning exits may take multiple sessions without moving the price.`
+            label: 'Latest LTP & Move',
+            value: `रू ${sig.ltp.toLocaleString('en-NP')} (${sig.changePercent >= 0 ? '+' : ''}${sig.changePercent.toFixed(2)}%)`,
+            meaning: 'Current price position relative to +/-10% daily circuit limits.'
           },
+          {
+            label: '20-Day Avg Daily Turnover',
+            value: `रू ${adtvLakh} Lakh`,
+            meaning: 'Thin daily liquidity implies multi-session exit risk for larger share blocks.'
+          },
+          {
+            label: 'Annualized Volatility',
+            value: `${sig.realizedVolAnnualPct.toFixed(1)}%`,
+            meaning: 'Measures amplitude of recent daily price swings.'
+          }
+        ],
+        causalSteps: [
           {
             stepTitle: 'Downside Protection Check',
             explanation: 'Wait for clear seller exhaustion and official earnings stabilization before increasing position size.'
           }
         ],
         evidenceNotes: [
-          `Latest Price: रू ${sig.ltp.toLocaleString('en-NP')} (${sig.changePercent >= 0 ? '+' : ''}${sig.changePercent.toFixed(2)}%)`,
-          `20-Day Avg Daily Turnover: रू ${adtvLakh} Lakh`
+          `Risk Trigger: ${cautionLabel}`
         ],
         watchNext: [
           `Use Order Safety Check before placing large trades in ${sig.symbol}.`,
@@ -3119,25 +3408,38 @@ export async function buildProcessedMarketBriefingServer(params?: {
         title: `Broker #${br.brokerNo} — ${br.brokerName}`,
         subtitle: `${br.location} · Floorsheet Activity Summary`,
         plainOverview: plainTakeaway,
-        whyItMatters: `Tracking where major brokerages concentrate buying helps newer investors spot which sectors have sustained demand behind the scenes.`,
-        causalSteps: [
+        whyItMatters: `Concentrated clearing flow indicates where large institutional or HNI orders are absorbing shares or rotating sector exposure.`,
+        metricBreakdown: [
           {
-            stepTitle: 'Sustained Order Flow',
-            explanation: `Recorded ${br.accumulationEvents} sustained buying blocks across ${br.sessionsAnalyzed} unmasked trading sessions.`
+            label: 'Net Desk Volume',
+            value: `रू ${flowCr} Cr`,
+            meaning: `${activityLabel} cleared via Broker #${br.brokerNo} across ${br.sessionsAnalyzed} tracked sessions.`
           },
           {
+            label: 'Buying Events',
+            value: `${br.accumulationEvents} cluster(s)`,
+            meaning: 'Repeated sustained buy-side order blocks detected on the floorsheet.'
+          },
+          {
+            label: '5-Day Follow-Through',
+            value: `${br.hitRatePct}% positive rate`,
+            meaning: 'Historical percentage of instances where accumulated stocks gained over the following 5 sessions.'
+          }
+        ],
+        causalSteps: [
+          {
             stepTitle: 'Post-Buying Follow-Through',
-            explanation: `Stocks with steady buying from this desk finished higher over the following week in ${br.hitRatePct}% of tracked instances.`
+            explanation: `Monitor whether Broker #${br.brokerNo} holds accumulated inventory over the next 2–3 sessions rather than flipping intraday.`
           }
         ],
         evidenceNotes: [
-          `Focus Tickers: ${syms.join(', ') || 'Broad Index'}`,
-          `Tracked Net Flow: रू ${flowCr} Cr`
+          `Focus Tickers: ${syms.join(', ') || 'Broad Index'}`
         ],
         watchNext: [
-          'Remember that a single broker can act for many retail and institutional clients—always pair broker flow with company earnings and valuation.'
+          'Remember that a single broker represents multiple retail and institutional accounts—always pair broker flow with company earnings and valuation.'
         ],
         relatedSymbols: syms,
+        relatedBrokerNo: br.brokerNo,
         corroboratingSources: ['NEPSE Daily Floorsheet'],
         verificationStatus: 'CONFIRMED_OFFICIAL'
       }
@@ -3159,7 +3461,19 @@ export async function buildProcessedMarketBriefingServer(params?: {
     topSetups,
     cautionWatch,
     notableBrokerActivity,
-    connections
+    connections,
+    ...(exogenousContext
+      ? {
+          exogenousHighlights: exogenousContext.events.slice(0, 6),
+          hydrologyOverview: {
+            summaryLabel: exogenousContext.climateHeadline,
+            basinCount: exogenousContext.basins.length,
+            floodAlertCount: floodBasinCount,
+            droughtAlertCount: droughtBasinCount,
+            seismicEventsCount: exogenousContext.recentSeismicEvents.length
+          }
+        }
+      : {})
   };
 }
 
@@ -3219,18 +3533,28 @@ export async function getTickerPulseSummaryServer(symbolRaw: string): Promise<Ti
     subtitle: `${name} · ${sector}`,
     plainOverview: plainSummary,
     whyItMatters,
+    metricBreakdown: [
+      {
+        label: 'LTP & Day Move',
+        value: `रू ${stock?.ltp.toLocaleString('en-NP') || 'N/A'} (${stock && stock.changePercent >= 0 ? '+' : ''}${stock?.changePercent.toFixed(2) || '0.00'}%)`,
+        meaning: 'Current market price relative to previous close.'
+      },
+      {
+        label: '52-Week Trading Band',
+        value: `रू ${stock?.low52w || 'N/A'} – रू ${stock?.high52w || 'N/A'}`,
+        meaning: '1-year price corridor framing current support and resistance.'
+      },
+      ...(stock && stock.eps > 0
+        ? [
+            {
+              label: 'Valuation & Profit',
+              value: `EPS रू ${stock.eps.toFixed(1)} · P/E ${stock.peRatio > 0 ? stock.peRatio.toFixed(1) : (stock.ltp / stock.eps).toFixed(1)}x`,
+              meaning: `Book value stands at रू ${stock.bookValue.toFixed(1)} per share.`
+            }
+          ]
+        : [])
+    ],
     causalSteps: [
-      {
-        stepTitle: 'Current Market Standing',
-        explanation: `${symbol} trades at रू ${stock?.ltp.toLocaleString('en-NP') || 'N/A'} with 52-week range रू ${stock?.low52w || 'N/A'}–${stock?.high52w || 'N/A'}.`
-      },
-      {
-        stepTitle: 'Earnings & Valuation Check',
-        explanation:
-          stock && stock.eps > 0
-            ? `Reported EPS is रू ${stock.eps.toFixed(1)} with P/E around ${stock.peRatio > 0 ? stock.peRatio.toFixed(1) : (stock.ltp / stock.eps).toFixed(1)}x and book value रू ${stock.bookValue.toFixed(1)}.`
-            : `Compare upcoming quarterly results and net profit trends in the Financials tab.`
-      },
       {
         stepTitle: 'Connected Market Forces',
         explanation:
@@ -3239,8 +3563,7 @@ export async function getTickerPulseSummaryServer(symbolRaw: string): Promise<Ti
       }
     ],
     evidenceNotes: [
-      ...finderState.discoveries.slice(0, 3).map((d) => `[${d.corroboratingSources.join(', ')}] ${d.title}`),
-      `Sector: ${sector}`
+      ...finderState.discoveries.slice(0, 3).map((d) => `[${d.corroboratingSources.join(', ')}] ${d.title}`)
     ],
     watchNext: [
       'Check quarterly profit growth and upcoming dividend/AGM dates before sizing up.',
@@ -3311,7 +3634,7 @@ export async function answerMarketGuideQuestionServer(params: {
     .map((d) => `[${d.corroboratingSources.join(', ')}] ${d.title}: ${d.plainSummary}`)
     .join(' | ');
 
-  const prompt = `You are a friendly, clear, expert NEPSE (Nepal Stock Exchange) Market Guide helping everyday investors and portfolio managers understand what is happening in the market and why it matters to their holdings.
+  const prompt = `You are an expert NEPSE (Nepal Stock Exchange) Market Analyst helping investors break down what is moving the market, what each cited figure means, and how it affects their holdings.
 
 USER QUESTION: "${params.query}"
 ${params.focusSymbol ? `FOCUS TICKER: ${params.focusSymbol}` : ''}
@@ -3324,10 +3647,11 @@ CURRENT NEPSE CONTEXT (${briefing.asOfDate}):
 - Key Stock Connections: ${connectionsLine || 'Balanced sector allocation'}
 
 STRICT COMMUNICATION RULES:
-1. Write ONLY in warm, clear, everyday plain English that a newer investor can understand right away. Explain any financial term briefly if used.
-2. NEVER reveal or mention internal backend engine mechanics or statistical jargon such as: calibration, Brier score, Mean IC, walk-forward, Markov, Bayesian, continuous learning, self-learning, prior weights, contagion desk, or Aladdin.
-3. NEVER include website URLs or hyperlinks. Only cite source names like "NEPSE Official", "Nepal Rastra Bank (NRB)", "SEBON", "ShareSansar", etc.
-4. Return ONLY valid JSON matching the schema.`;
+1. Use direct, clear market language—explain technical metrics and exact figures concisely without talking down or using patronizing "beginner" labels.
+2. Provide 2–4 distinct metricBreakdown entries ({ label, value, meaning }) explaining the relevant figures (such as net flow, ADTV, ratios, circuit bands, or sector weights) without repeating the summary paragraph verbatim.
+3. NEVER reveal or mention internal backend engine mechanics or statistical jargon such as: calibration, Brier score, Mean IC, walk-forward, Markov, Bayesian, continuous learning, self-learning, prior weights, contagion desk, or Aladdin.
+4. NEVER include website URLs or hyperlinks. Only cite source names like "NEPSE Official", "Nepal Rastra Bank (NRB)", "SEBON", "ShareSansar", etc.
+5. Return ONLY valid JSON matching the schema.`;
 
   const response = await ai.models.generateContent({
     model: 'gemini-4-hydrogen',
@@ -3340,6 +3664,17 @@ STRICT COMMUNICATION RULES:
           headline: { type: Type.STRING },
           plainAnswer: { type: Type.STRING },
           whyItMatters: { type: Type.STRING },
+          metricBreakdown: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                value: { type: Type.STRING },
+                meaning: { type: Type.STRING }
+              }
+            }
+          },
           stepByStepPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
           actionableNextSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
           referencedSymbols: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -3358,11 +3693,21 @@ STRICT COMMUNICATION RULES:
     if (match) parsed = JSON.parse(match[0]);
   }
 
-  const headline = String(parsed?.headline || 'Market Guide Takeaways');
+  const headline = String(parsed?.headline || 'Market Breakdown');
   const plainAnswer = String(parsed?.plainAnswer || text || 'Here is how this affects your NEPSE holdings.');
   const whyItMatters = String(
-    parsed?.whyItMatters || 'Understanding both sector links and banking liquidity helps avoid overlapping surprises.'
+    parsed?.whyItMatters || 'Evaluating sector links alongside NRB liquidity clarifies near-term risk.'
   );
+  const metricBreakdown: DeepDiveMetricBreakdownItem[] = Array.isArray(parsed?.metricBreakdown)
+    ? parsed.metricBreakdown
+        .slice(0, 5)
+        .map((m: any) => ({
+          label: String(m?.label || '').trim(),
+          value: String(m?.value || '').trim(),
+          meaning: String(m?.meaning || '').trim()
+        }))
+        .filter((m: DeepDiveMetricBreakdownItem) => m.label && m.value && m.meaning)
+    : [];
   const stepByStepPoints: string[] = Array.isArray(parsed?.stepByStepPoints)
     ? parsed.stepByStepPoints.slice(0, 5).map((s: unknown) => String(s))
     : [];
@@ -3386,19 +3731,356 @@ STRICT COMMUNICATION RULES:
     sourcesCited,
     deepDive: {
       title: headline,
-      subtitle: 'Guided Answer · Plain-English Breakdown',
+      subtitle: 'Market Guide · Numbers & Context',
       plainOverview: plainAnswer,
       whyItMatters,
+      ...(metricBreakdown.length > 0 ? { metricBreakdown } : {}),
       causalSteps: stepByStepPoints.map((pt, i) => ({
-        stepTitle: `Point ${i + 1}`,
+        stepTitle: `Signal ${i + 1}`,
         explanation: pt
       })),
-      evidenceNotes: sourcesCited.map((s) => `Verified context from ${s}`),
+      evidenceNotes: sourcesCited.map((s) => `Context from ${s}`),
       watchNext: actionableNextSteps,
       relatedSymbols: referencedSymbols,
       corroboratingSources: sourcesCited,
       verificationStatus: 'MULTI_SOURCE_VERIFIED'
     }
+  };
+}
+
+// --- Aladdin-Inspired Common Data Language & Interactive Risk Copilot ---
+
+export async function computeCommonDataLanguageServer(
+  portfolio: IntelligencePortfolioInput,
+  lookbackDays = 130
+): Promise<CommonDataLanguagePayload> {
+  const [riskPayload, exo] = await Promise.all([
+    computePortfolioFactorRiskServer(portfolio, lookbackDays),
+    getExogenousWorldContext()
+  ]);
+
+  const defaultSectorHazard = {
+    physicalClimateRisk: 24,
+    hydrologyRisk: 18,
+    disasterRisk: 22,
+    transitionPolicyRisk: 42,
+    netClimateBiasScore: 0
+  };
+
+  let weightedPhysical = 0;
+  let weightedTransition = 0;
+  let weightedHydrology = 0;
+  let weightedDisaster = 0;
+  let equityWeightSum = 0;
+  let hydroWeight = 0;
+  let insuranceWeight = 0;
+  let rateTransitionWeight = 0;
+  let climateLossNprTotal = 0;
+
+  const sectorAggMap = new Map<
+    string,
+    {
+      weightPct: number;
+      val: number;
+      physWeighted: number;
+      transWeighted: number;
+      floodLoss: number;
+      droughtLoss: number;
+    }
+  >();
+
+  const assets: CommonRiskAssetRecord[] = riskPayload.positionRisks.map((pos) => {
+    const haz = exo.sectorHazardIndex[pos.sector] || defaultSectorHazard;
+    const secLow = pos.sector.toLowerCase();
+    const tickerEvents = exo.events.filter(
+      (ev) => ev.affectedSymbols.includes(pos.symbol) || ev.affectedSectors.includes(pos.sector)
+    );
+
+    const tickerEventBoost = Math.min(
+      18,
+      tickerEvents.filter((e) => e.directionImpact === 'ADVERSE').length * 5
+    );
+    const phys = clamp(Math.round(haz.physicalClimateRisk + tickerEventBoost * 0.5), 5, 98);
+    const hydro = clamp(Math.round(haz.hydrologyRisk + (secLow.includes('hydro') ? tickerEventBoost * 0.4 : 0)), 5, 98);
+    const dis = clamp(Math.round(haz.disasterRisk + tickerEventBoost * 0.45), 5, 98);
+    const trans = clamp(Math.round(haz.transitionPolicyRisk), 5, 98);
+    const combined = Math.round(phys * 0.55 + trans * 0.45);
+
+    const floodLossFactor = secLow.includes('hydro')
+      ? 0.145
+      : secLow.includes('non-life') || secLow.includes('insurance')
+      ? 0.135
+      : secLow.includes('hotel') || secLow.includes('manufacturing')
+      ? 0.095
+      : 0.055;
+    const droughtLossFactor = secLow.includes('hydro')
+      ? 0.155
+      : secLow.includes('microfinance')
+      ? 0.08
+      : 0.035;
+
+    const adversePct = round2(-clamp(floodLossFactor * 100 * (0.7 + phys / 180) * clamp(pos.betaToNepse, 0.65, 1.5), 3.5, 24));
+    const estFloodLoss = Math.round(pos.marketValueNpr * floodLossFactor * (0.75 + phys / 200));
+    const estDroughtLoss = Math.round(pos.marketValueNpr * droughtLossFactor * (0.75 + hydro / 200));
+    climateLossNprTotal += Math.max(estFloodLoss, estDroughtLoss);
+
+    weightedPhysical += pos.weightPct * phys;
+    weightedTransition += pos.weightPct * trans;
+    weightedHydrology += pos.weightPct * hydro;
+    weightedDisaster += pos.weightPct * dis;
+    equityWeightSum += pos.weightPct;
+
+    if (secLow.includes('hydro')) hydroWeight += pos.weightPct;
+    if (secLow.includes('insurance')) insuranceWeight += pos.weightPct;
+    if (secLow.includes('bank') || secLow.includes('finance') || secLow.includes('hydro')) {
+      rateTransitionWeight += pos.weightPct;
+    }
+
+    const secEntry = sectorAggMap.get(pos.sector) || {
+      weightPct: 0,
+      val: 0,
+      physWeighted: 0,
+      transWeighted: 0,
+      floodLoss: 0,
+      droughtLoss: 0
+    };
+    secEntry.weightPct += pos.weightPct;
+    secEntry.val += pos.marketValueNpr;
+    secEntry.physWeighted += pos.weightPct * phys;
+    secEntry.transWeighted += pos.weightPct * trans;
+    secEntry.floodLoss += estFloodLoss;
+    secEntry.droughtLoss += estDroughtLoss;
+    sectorAggMap.set(pos.sector, secEntry);
+
+    return {
+      symbol: pos.symbol,
+      name: pos.name,
+      sector: pos.sector,
+      ltp: pos.ltp,
+      shares: pos.shares,
+      marketValueNpr: pos.marketValueNpr,
+      weightPct: pos.weightPct,
+      betaToNepse: pos.betaToNepse,
+      annualVolPct: pos.annualVolPct,
+      componentRiskPct: pos.componentRiskPct,
+      adtv20dNpr: pos.adtv20dNpr,
+      daysToLiquidate: pos.daysToLiquidate,
+      liquidityFlag: pos.liquidityFlag,
+      marketStanceLabel: translateRegimeLabelPlain(pos.regimeId),
+      physicalClimateRiskScore: phys,
+      hydrologyVulnerabilityScore: hydro,
+      disasterExposureScore: dis,
+      transitionPolicyRiskScore: trans,
+      combinedClimateScore: combined,
+      estimatedClimateStressLossPct: adversePct,
+      activeDrivers: tickerEvents.slice(0, 3).map((e) => e.title)
+    };
+  });
+
+  const denom = Math.max(1, equityWeightSum);
+  const pPhys = Math.round(weightedPhysical / denom);
+  const pTrans = Math.round(weightedTransition / denom);
+  const pHydro = Math.round(weightedHydrology / denom);
+  const pDis = Math.round(weightedDisaster / denom);
+  const compositeScore = Math.round(pPhys * 0.55 + pTrans * 0.45);
+  const grade: ClimateRiskExposureSummary['overallClimateRiskGrade'] =
+    compositeScore >= 68 ? 'HIGH' : compositeScore >= 50 ? 'ELEVATED' : compositeScore >= 32 ? 'MODERATE' : 'LOW';
+
+  const dominantDriver =
+    pHydro >= pTrans && hydroWeight >= 18
+      ? `Hydropower & River-Basin Weather Sensitivity (${round2(hydroWeight)}% weight)`
+      : pDis >= 55 && insuranceWeight >= 12
+      ? `Physical Flood / Seismic Insurance Loss Exposure (${round2(insuranceWeight)}% weight)`
+      : `NRB Rate & Liquidity Transition Sensitivity (${round2(rateTransitionWeight)}% weight)`;
+
+  const climateVarAtRiskPct =
+    riskPayload.totalPortfolioValueNpr > 0
+      ? round2((climateLossNprTotal / riskPayload.totalPortfolioValueNpr) * 100)
+      : 0;
+
+  const climateSummary: ClimateRiskExposureSummary = {
+    asOfDate: riskPayload.asOfDate,
+    portfolioPhysicalRiskScore: pPhys,
+    portfolioTransitionRiskScore: pTrans,
+    portfolioHydrologyRiskScore: pHydro,
+    portfolioDisasterRiskScore: pDis,
+    overallClimateRiskGrade: grade,
+    climateVarAtRiskNpr: Math.round(climateLossNprTotal),
+    climateVarAtRiskPct,
+    hydrologyExposedWeightPct: round2(hydroWeight),
+    insuranceClaimExposedWeightPct: round2(insuranceWeight),
+    rateTransitionExposedWeightPct: round2(rateTransitionWeight),
+    dominantRiskDriver: dominantDriver,
+    recommendedStressPresetId: exo.recommendedClimatePreset,
+    activeBasinAlerts: exo.basins,
+    activeWorldEvents: exo.events.slice(0, 8),
+    sectorExposureBreakdown: Array.from(sectorAggMap.entries())
+      .map(([sector, d]) => ({
+        sector,
+        weightPct: round2(d.weightPct),
+        marketValueNpr: Math.round(d.val),
+        physicalRiskScore: d.weightPct > 0 ? Math.round(d.physWeighted / d.weightPct) : 25,
+        transitionRiskScore: d.weightPct > 0 ? Math.round(d.transWeighted / d.weightPct) : 35,
+        estimatedFloodLossNpr: Math.round(d.floodLoss),
+        estimatedDroughtLossNpr: Math.round(d.droughtLoss)
+      }))
+      .sort((a, b) => b.marketValueNpr - a.marketValueNpr)
+  };
+
+  return {
+    computedAt: new Date().toISOString(),
+    asOfDate: riskPayload.asOfDate,
+    portfolioId: portfolio.id,
+    portfolioName: portfolio.name,
+    portfolioSource: portfolio.source,
+    totalPortfolioValueNpr: riskPayload.totalPortfolioValueNpr,
+    investedValueNpr: riskPayload.investedValueNpr,
+    cashNpr: riskPayload.cashNpr,
+    cashWeightPct: riskPayload.cashWeightPct,
+    totalAnnualVolPct: riskPayload.totalAnnualVolPct,
+    portfolioBetaToNepse: riskPayload.portfolioBetaToNepse,
+    var95DailyNpr: riskPayload.var95DailyNpr,
+    var95DailyPct: riskPayload.var95DailyPct,
+    cvar99DailyNpr: riskPayload.cvar99DailyNpr,
+    cvar99DailyPct: riskPayload.cvar99DailyPct,
+    daysToLiquidate90Pct: riskPayload.daysToLiquidate90Pct,
+    diversificationRatio: riskPayload.diversificationRatio,
+    climateSummary,
+    assets
+  };
+}
+
+export async function askRiskCopilotServer(params: {
+  query: string;
+  portfolio: IntelligencePortfolioInput;
+  focusSymbol?: string;
+  activeStressResult?: StressSimulationResult | null;
+}): Promise<RiskCopilotResponse> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+
+  const cdl = await computeCommonDataLanguageServer(params.portfolio);
+  const ai = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
+
+  const holdingsSummary = cdl.assets
+    .slice(0, 12)
+    .map(
+      (a) =>
+        `${a.symbol} (${a.sector}): Wt ${a.weightPct}%, Val NPR ${a.marketValueNpr.toLocaleString('en-US')}, Beta ${a.betaToNepse}, RiskShare ${a.componentRiskPct}%, PhysClimate ${a.physicalClimateRiskScore}/100, TransPolicy ${a.transitionPolicyRiskScore}/100, Exit ${a.daysToLiquidate}d (${a.liquidityFlag})`
+    )
+    .join(' | ');
+
+  const basinLine = cdl.climateSummary.activeBasinAlerts
+    .map((b) => `${b.basinName}: ${b.hydrologyRegime} (${b.riverDischargeM3s} m3/s, ${b.dischargeAnomalyPct >= 0 ? '+' : ''}${b.dischargeAnomalyPct}% vs 30D avg, ${b.rain7dForecastMm}mm 7D rain)`)
+    .join(' | ');
+
+  const worldEventsLine = cdl.climateSummary.activeWorldEvents
+    .slice(0, 6)
+    .map((e) => `[${e.category}/${e.severity}] ${e.title}: ${e.metricValue}`)
+    .join(' | ');
+
+  const stressLine = params.activeStressResult
+    ? `ACTIVE STRESS RUN (${params.activeStressResult.scenario.title}, ${params.activeStressResult.horizonDays}D): P5 Tail Loss NPR ${(params.activeStressResult.shockedP5NavNpr - params.activeStressResult.startingNavNpr).toLocaleString('en-US')} (-${params.activeStressResult.var95HorizonPct}%), CVaR99 -${params.activeStressResult.cvar99HorizonPct}%, Circuit Lock Freq ${params.activeStressResult.circuitLockFrequencyPct}% (${params.activeStressResult.circuitLockedSymbols.join(', ') || 'None'})`
+    : 'No active stress scenario attached; cite portfolio baseline VaR & Climate Exposure.';
+
+  const prompt = `You are the institutional Risk Copilot inside Risk OS for a NEPSE (Nepal Stock Exchange) portfolio.
+Answer the user's risk question strictly grounded in the unified Common Data Language snapshot, Nepal weather/hydrology/disaster telemetry, and stress results below.
+
+USER QUESTION: "${params.query}"
+${params.focusSymbol ? `FOCUS TICKER: ${params.focusSymbol}` : ''}
+
+COMMON DATA LANGUAGE SNAPSHOT (${cdl.portfolioName}, as of ${cdl.asOfDate}):
+- Total NAV: NPR ${cdl.totalPortfolioValueNpr.toLocaleString('en-US')} (Invested ${Math.round(100 - cdl.cashWeightPct)}%, Cash ${cdl.cashWeightPct}%)
+- Daily 95% VaR: NPR ${cdl.var95DailyNpr.toLocaleString('en-US')} (${cdl.var95DailyPct}%) | Daily 99% CVaR: NPR ${cdl.cvar99DailyNpr.toLocaleString('en-US')} (${cdl.cvar99DailyPct}%)
+- Portfolio Beta: ${cdl.portfolioBetaToNepse} | Annual Vol: ${cdl.totalAnnualVolPct}% | Diversification Ratio: ${cdl.diversificationRatio}x | 90% Exit Horizon: ${cdl.daysToLiquidate90Pct} days
+- Climate & Event Exposure Grade: ${cdl.climateSummary.overallClimateRiskGrade} (Physical ${cdl.climateSummary.portfolioPhysicalRiskScore}/100, Hydrology ${cdl.climateSummary.portfolioHydrologyRiskScore}/100, Disaster ${cdl.climateSummary.portfolioDisasterRiskScore}/100, Transition/Rate ${cdl.climateSummary.portfolioTransitionRiskScore}/100)
+- Climate Scenario Value at Risk: NPR ${cdl.climateSummary.climateVarAtRiskNpr.toLocaleString('en-US')} (${cdl.climateSummary.climateVarAtRiskPct}% of NAV) | Dominant Driver: ${cdl.climateSummary.dominantRiskDriver}
+- Holdings: ${holdingsSummary || 'Cash-only portfolio'}
+- Live Nepal River Basins: ${basinLine}
+- Active Nepal Events: ${worldEventsLine}
+- Stress State: ${stressLine}
+
+RULES:
+1. Cite exact NPR amounts, weights, days-to-liquidate, hydrology/climate scores, and ticker symbols from above.
+2. Provide educational risk analysis (concentration, drawdown containment, liquidity buffers, stress scenario suggestions) — never promise returns or issue regulated personal buy/sell guarantees.
+3. Recommend one of these scenario IDs when relevant: NRB_RATE_HIKE_150BPS, CD_RATIO_CRUNCH_90, SEVERE_MONSOON_FLOOD, DRY_HYDROLOGY_DROUGHT, SEISMIC_INFRASTRUCTURE_SHOCK, NEPSE_2021_UNWIND_REPLAY, BROKER_SYNDICATE_FREEZE.
+4. Return ONLY valid JSON.`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          headline: { type: Type.STRING },
+          answer: { type: Type.STRING },
+          keyMetrics: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                value: { type: Type.STRING },
+                tone: { type: Type.STRING, enum: ['neutral', 'emerald', 'amber', 'rose', 'sky'] }
+              }
+            }
+          },
+          riskDrivers: { type: Type.ARRAY, items: { type: Type.STRING } },
+          actionableSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+          recommendedScenarioPreset: { type: Type.STRING },
+          referencedSymbols: { type: Type.ARRAY, items: { type: Type.STRING } }
+        }
+      }
+    }
+  });
+
+  const text = (response.text ?? '{}').trim();
+  let parsed: any = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) parsed = JSON.parse(match[0]);
+  }
+
+  const validPreset =
+    parsed?.recommendedScenarioPreset && STRESS_SCENARIOS[parsed.recommendedScenarioPreset as StressScenarioPresetId]
+      ? (parsed.recommendedScenarioPreset as StressScenarioPresetId)
+      : cdl.climateSummary.recommendedStressPresetId;
+
+  return {
+    computedAt: new Date().toISOString(),
+    headline: String(parsed?.headline || 'Portfolio Risk & Climate Diagnostic'),
+    answer: String(parsed?.answer || text || 'Risk synthesis completed for active book.'),
+    keyMetrics: Array.isArray(parsed?.keyMetrics)
+      ? parsed.keyMetrics.slice(0, 4).map((m: any) => ({
+          label: String(m?.label || 'Metric'),
+          value: String(m?.value || '—'),
+          tone:
+            m?.tone === 'emerald' || m?.tone === 'amber' || m?.tone === 'rose' || m?.tone === 'sky'
+              ? m.tone
+              : 'neutral'
+        }))
+      : [
+          { label: 'Daily 95% VaR', value: `NPR ${cdl.var95DailyNpr.toLocaleString('en-US')}`, tone: 'rose' },
+          { label: 'Physical Climate Score', value: `${cdl.climateSummary.portfolioPhysicalRiskScore}/100`, tone: 'amber' }
+        ],
+    riskDrivers: Array.isArray(parsed?.riskDrivers) ? parsed.riskDrivers.slice(0, 5).map(String) : [],
+    actionableSteps: Array.isArray(parsed?.actionableSteps) ? parsed.actionableSteps.slice(0, 5).map(String) : [],
+    recommendedScenarioPreset: validPreset,
+    referencedSymbols: Array.isArray(parsed?.referencedSymbols)
+      ? parsed.referencedSymbols.slice(0, 10).map((s: unknown) => String(s).toUpperCase())
+      : []
   };
 }
 

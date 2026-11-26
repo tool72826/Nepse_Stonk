@@ -9,7 +9,8 @@ import {
   Activity,
   ExternalLink,
   RefreshCw,
-  ArrowUpRight
+  ArrowUpRight,
+  GitBranch
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import {
@@ -19,6 +20,7 @@ import {
 } from '../../services/marketDataService';
 import { computeStockVolatility } from '../terminal/VolatilityVoltmeter';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 interface MarketAlertsModalProps {
   isOpen: boolean;
@@ -58,6 +60,7 @@ export const MarketAlertsModal: React.FC<MarketAlertsModalProps> = ({
   const [category, setCategory] = useState<AlertCategory>('ALL');
   const { trades, brokers } = useFloorsheetData();
   const { syncStatus } = useMarketSnapshot();
+  const { openMarketAlertDeepDive } = useDeepDive();
 
   useEscapeToClose(isOpen, onClose);
 
@@ -322,6 +325,26 @@ export const MarketAlertsModal: React.FC<MarketAlertsModalProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openMarketAlertDeepDive({
+                          category: alert.category,
+                          symbol: alert.symbol,
+                          title: alert.title,
+                          detail: alert.detail,
+                          time: alert.time,
+                          metricBadge: alert.metricBadge,
+                          isPositive: alert.isPositive
+                        });
+                      }}
+                      className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 font-semibold text-[11px] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Open visual Deep-Dive explanation"
+                    >
+                      <GitBranch className="w-3 h-3" />
+                      <span>Explain</span>
+                    </button>
                     <span
                       className={`px-2 py-0.5 rounded font-bold text-[11px] tabular-nums border ${
                         alert.category === 'REGULATORY'

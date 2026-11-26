@@ -35,9 +35,14 @@ import {
   Bookmark,
   Briefcase,
   NotebookPen,
-  Trash2
+  Trash2,
+  Compass,
+  BookOpen
 } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
+import { fetchTickerPulseSummary } from '../../services/intelligenceCoreService';
+import type { TickerPulseSummaryPayload } from '../../types/intelligenceCore';
+import { useDeepDive } from '../../context/DeepDiveContext';
 import { NepseStock, NEPSE_SECTORS } from '../../data/nepseData';
 import { classifyNepseSecurity } from '../../utils/securityClassifier';
 import { buildStockFullHistoryFromReal, CorporateAction, StockFullHistory } from '../../data/nepseHistoryData';
@@ -175,6 +180,9 @@ export const StockDetailDrawer: React.FC<Props> = ({
   const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [researchNote, setResearchNote] = useState<string>(() => readStockResearchNote(stock.symbol).text);
   const [noteSavedAt, setNoteSavedAt] = useState<string>(() => readStockResearchNote(stock.symbol).updatedAt);
+  const { openDeepDive } = useDeepDive();
+  const [tickerPulse, setTickerPulse] = useState<TickerPulseSummaryPayload | null>(null);
+  const [isLoadingPulse, setIsLoadingPulse] = useState(false);
 
   useEffect(() => {
     const loaded = readStockResearchNote(stock.symbol);
@@ -182,6 +190,23 @@ export const StockDetailDrawer: React.FC<Props> = ({
     setNoteSavedAt(loaded.updatedAt);
     setContextMenuPos(null);
     setAudioError(null);
+
+    let cancelled = false;
+    setIsLoadingPulse(true);
+    void fetchTickerPulseSummary(stock.symbol)
+      .then((res) => {
+        if (!cancelled) setTickerPulse(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTickerPulse(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPulse(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [stock.symbol]);
 
   useEffect(() => {
@@ -914,6 +939,52 @@ export const StockDetailDrawer: React.FC<Props> = ({
                     <Layers className="w-3.5 h-3.5" />
                     <span className="truncate">Broker Flow</span>
                   </button>
+                )}
+              </div>
+            )}
+
+            {/* Market Pulse & Verified Updates Plain-English Card */}
+            {(tickerPulse || isLoadingPulse) && (
+              <div className="bg-stone-900/70 border border-stone-800 rounded-xl p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                    <Compass className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Market Pulse &amp; Verified Updates</span>
+                  </div>
+                  {tickerPulse && (
+                    <span className="text-[11px] font-mono font-semibold text-sky-300">
+                      {tickerPulse.stanceLabel}
+                    </span>
+                  )}
+                </div>
+
+                {tickerPulse ? (
+                  <>
+                    <p className="text-xs text-stone-200 leading-relaxed">{tickerPulse.plainSummary}</p>
+                    <p className="text-[11px] text-stone-400 leading-relaxed">
+                      <span className="text-emerald-300 font-semibold">Why it matters: </span>
+                      {tickerPulse.whyItMatters}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] font-mono text-stone-400">
+                        {tickerPulse.recentDiscoveries.length > 0
+                          ? `${tickerPulse.recentDiscoveries.length} verified update(s) linked`
+                          : `${tickerPulse.connections.length} connection highlight(s)`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openDeepDive(tickerPulse.deepDive)}
+                        className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        <span>Open Deep-Dive</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[11px] font-mono text-stone-400">
+                    Checking verified news and key connections for {pulsedActiveStock.symbol}...
+                  </div>
                 )}
               </div>
             )}

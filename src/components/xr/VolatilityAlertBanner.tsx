@@ -9,11 +9,13 @@ import {
   SlidersHorizontal,
   TrendingUp,
   TrendingDown,
-  CheckCircle2
+  CheckCircle2,
+  GitBranch
 } from 'lucide-react';
 import { NepseStock } from '../../data/nepseData';
 import { useMarketSnapshot } from '../../services/marketDataService';
 import { spatialAudio } from '../../utils/spatialAudio';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 export const DEFAULT_INTRADAY_VOLATILITY_THRESHOLD = 3.0; // % intraday swing / move threshold
 const THRESHOLD_PRESETS = [1.5, 2.0, 3.0, 5.0, 7.5];
@@ -38,6 +40,7 @@ interface Props {
 
 export const VolatilityAlertBanner: React.FC<Props> = ({ stock }) => {
   const { stocks: snapshotStocks, asOfDate, isCurrentSession } = useMarketSnapshot();
+  const { openVolatilityAlertDeepDive } = useDeepDive();
 
   const [threshold, setThreshold] = useState<number>(DEFAULT_INTRADAY_VOLATILITY_THRESHOLD);
   const [showThresholdConfig, setShowThresholdConfig] = useState(false);
@@ -211,6 +214,27 @@ export const VolatilityAlertBanner: React.FC<Props> = ({ stock }) => {
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  openVolatilityAlertDeepDive({
+                    symbol: activeStock.symbol,
+                    name: activeStock.name,
+                    sector: activeStock.sector,
+                    ltp: activeStock.ltp,
+                    changePercent: activeStock.changePercent,
+                    low: activeStock.low,
+                    high: activeStock.high,
+                    volatilityPercent: volatilityMetrics.effectiveVolatilityPct,
+                    thresholdPercent: threshold
+                  })
+                }
+                className="px-2 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 text-[10px] font-mono font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                title="Explain intraday swing risk in plain English"
+              >
+                <GitBranch className="w-3 h-3" />
+                <span>Explain</span>
+              </button>
               <button
                 onClick={() => setShowThresholdConfig((v) => !v)}
                 className="p-1 rounded-md text-stone-400 hover:text-white hover:bg-stone-800/70 transition-colors cursor-pointer"

@@ -15,6 +15,9 @@ export type StressScenarioPresetId =
   | 'NRB_RATE_HIKE_150BPS'
   | 'CD_RATIO_CRUNCH_90'
   | 'HYDRO_MONSOON_DEFICIT'
+  | 'SEVERE_MONSOON_FLOOD'
+  | 'DRY_HYDROLOGY_DROUGHT'
+  | 'SEISMIC_INFRASTRUCTURE_SHOCK'
   | 'NEPSE_2021_UNWIND_REPLAY'
   | 'BROKER_SYNDICATE_FREEZE'
   | 'CUSTOM';
@@ -242,7 +245,14 @@ export interface StressPositionImpact {
 export interface StressScenarioMeta {
   id: StressScenarioPresetId;
   title: string;
-  category: 'NRB_POLICY' | 'LIQUIDITY_SHOCK' | 'SECTOR_EVENT' | 'HISTORICAL_REPLAY' | 'CUSTOM';
+  category:
+    | 'NRB_POLICY'
+    | 'LIQUIDITY_SHOCK'
+    | 'SECTOR_EVENT'
+    | 'CLIMATE_PHYSICAL'
+    | 'DISASTER_EVENT'
+    | 'HISTORICAL_REPLAY'
+    | 'CUSTOM';
   description: string;
   marketShockPct: number;
   rateShockBps: number;
@@ -499,9 +509,52 @@ export type DiscoveryCategory =
   | 'OWNERSHIP_BROKER'
   | 'MARKET_TREND';
 
+export type DeepDiveDiagramType =
+  | 'CROSS_MATCH'
+  | 'BROKER_CLUSTER'
+  | 'POLICY_RIPPLE'
+  | 'ECOSYSTEM_LINK';
+
+export type DeepDiveDiagramNodeTone = 'sky' | 'emerald' | 'amber' | 'rose' | 'neutral';
+
+export interface DeepDiveDiagramNode {
+  id: string;
+  label: string;
+  roleTag: string;
+  metricSubLabel?: string;
+  tone: DeepDiveDiagramNodeTone;
+  explanation: string;
+  symbol?: string;
+  brokerNo?: number;
+}
+
+export interface DeepDiveDiagramEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  label: string;
+  highlight?: boolean;
+  dashed?: boolean;
+}
+
+export interface DeepDiveVisualDiagram {
+  diagramType: DeepDiveDiagramType;
+  title: string;
+  summaryCaption: string;
+  legendNote?: string;
+  nodes: DeepDiveDiagramNode[];
+  edges: DeepDiveDiagramEdge[];
+}
+
 export interface DeepDiveCausalStep {
   stepTitle: string;
   explanation: string;
+}
+
+export interface DeepDiveMetricBreakdownItem {
+  label: string;
+  value: string;
+  meaning: string;
 }
 
 export interface DeepDiveContent {
@@ -509,14 +562,17 @@ export interface DeepDiveContent {
   subtitle: string;
   plainOverview: string;
   whyItMatters: string;
+  metricBreakdown?: DeepDiveMetricBreakdownItem[];
   causalSteps: DeepDiveCausalStep[];
   evidenceNotes: string[];
   watchNext: string[];
   relatedSymbols: string[];
+  relatedBrokerNo?: number;
   corroboratingSources: string[];
   verificationStatus?: VerificationBadgeStatus;
   noveltyStatus?: DiscoveryNoveltyStatus;
   discoveredAt?: string;
+  visualDiagram?: DeepDiveVisualDiagram;
 }
 
 export interface VerifiedMarketDiscovery {
@@ -547,7 +603,9 @@ export interface PlainConnectionItem {
     | 'MOVING_TOGETHER'
     | 'BROKER_ACTIVITY'
     | 'POLICY_SENSITIVITY'
-    | 'SECTOR_EXPOSURE';
+    | 'SECTOR_EXPOSURE'
+    | 'WEATHER_HYDRO_IMPACT'
+    | 'DISASTER_RISK_LINK';
   headline: string;
   plainSummary: string;
   whyItMatters: string;
@@ -620,6 +678,14 @@ export interface ProcessedMarketBriefingPayload {
   cautionWatch: ProcessedCautionItem[];
   notableBrokerActivity: ProcessedBrokerHighlight[];
   connections: PlainConnectionItem[];
+  exogenousHighlights?: ExogenousWorldEvent[];
+  hydrologyOverview?: {
+    summaryLabel: string;
+    basinCount: number;
+    floodAlertCount: number;
+    droughtAlertCount: number;
+    seismicEventsCount: number;
+  };
 }
 
 export interface TickerPulseSummaryPayload {
@@ -643,5 +709,190 @@ export interface MarketGuideAnswerPayload {
   referencedSymbols: string[];
   sourcesCited: string[];
   deepDive: DeepDiveContent;
+}
+
+// --- Exogenous World-Context Feeds (Nepal Weather, River Hydrology, Disasters & Calendar) ---
+
+export type ExogenousEventCategory =
+  | 'WEATHER_HYDROLOGY'
+  | 'SEISMIC_DISASTER'
+  | 'FLOOD_LANDSLIDE'
+  | 'MACRO_POLICY'
+  | 'CORPORATE_CALENDAR';
+
+export type ExogenousSeverity = 'LOW' | 'MODERATE' | 'HIGH' | 'SEVERE';
+
+export interface RiverBasinHydrologyReading {
+  basinId: string;
+  basinName: string;
+  regionLabel: string;
+  latitude: number;
+  longitude: number;
+  riverDischargeM3s: number;
+  baselineDischargeM3s: number;
+  dischargeAnomalyPct: number;
+  rain7dForecastMm: number;
+  maxDailyRainMm: number;
+  tempMaxC: number;
+  hydrologyRegime: 'DROUGHT_DEFICIT' | 'NORMAL_FLOW' | 'SURPLUS_GENERATION' | 'FLOOD_ALERT';
+  affectedSectors: string[];
+  representativeSymbols: string[];
+  summaryNote: string;
+}
+
+export interface SeismicEventReading {
+  id: string;
+  title: string;
+  place: string;
+  magnitude: number;
+  depthKm: number;
+  latitude: number;
+  longitude: number;
+  occurredAt: string;
+  severity: ExogenousSeverity;
+}
+
+export interface ExogenousWorldEvent {
+  id: string;
+  category: ExogenousEventCategory;
+  title: string;
+  regionOrBasin: string;
+  severity: ExogenousSeverity;
+  normalizedShockScore: number; // -100 adverse to +100 favorable
+  directionImpact: 'ADVERSE' | 'FAVORABLE' | 'WATCH';
+  effectiveWindow: string;
+  sourceName: string;
+  affectedSectors: string[];
+  affectedSymbols: string[];
+  plainSummary: string;
+  whyItMatters: string;
+  metricLabel: string;
+  metricValue: string;
+  publishedAt: string;
+}
+
+export interface ExogenousWorldContextPayload {
+  fetchedAt: string;
+  isStaleFallback: boolean;
+  feedHealth: {
+    openMeteoWeatherOk: boolean;
+    openMeteoFloodOk: boolean;
+    usgsSeismicOk: boolean;
+    nasaEonetOk: boolean;
+    reliefWebOk: boolean;
+    nrbCalendarOk: boolean;
+  };
+  basins: RiverBasinHydrologyReading[];
+  recentSeismicEvents: SeismicEventReading[];
+  events: ExogenousWorldEvent[];
+  sectorHazardIndex: Record<
+    string,
+    {
+      physicalClimateRisk: number; // 0-100
+      hydrologyRisk: number; // 0-100
+      disasterRisk: number; // 0-100
+      transitionPolicyRisk: number; // 0-100
+      netClimateBiasScore: number; // -100 adverse to +100 favorable
+    }
+  >;
+  recommendedClimatePreset: StressScenarioPresetId;
+  climateHeadline: string;
+}
+
+// --- Aladdin-Inspired Common Data Language & Risk Copilot ---
+
+export interface CommonRiskAssetRecord {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  shares: number;
+  marketValueNpr: number;
+  weightPct: number;
+  betaToNepse: number;
+  annualVolPct: number;
+  componentRiskPct: number;
+  adtv20dNpr: number;
+  daysToLiquidate: number;
+  liquidityFlag: 'LIQUID' | 'TIGHT' | 'ILLIQUID';
+  marketStanceLabel: string;
+  physicalClimateRiskScore: number; // 0-100
+  hydrologyVulnerabilityScore: number; // 0-100
+  disasterExposureScore: number; // 0-100
+  transitionPolicyRiskScore: number; // 0-100
+  combinedClimateScore: number; // 0-100
+  estimatedClimateStressLossPct: number; // negative % under adverse physical scenario
+  activeDrivers: string[];
+}
+
+export interface ClimateRiskExposureSummary {
+  asOfDate: string;
+  portfolioPhysicalRiskScore: number; // 0-100
+  portfolioTransitionRiskScore: number; // 0-100
+  portfolioHydrologyRiskScore: number; // 0-100
+  portfolioDisasterRiskScore: number; // 0-100
+  overallClimateRiskGrade: 'LOW' | 'MODERATE' | 'ELEVATED' | 'HIGH';
+  climateVarAtRiskNpr: number;
+  climateVarAtRiskPct: number;
+  hydrologyExposedWeightPct: number;
+  insuranceClaimExposedWeightPct: number;
+  rateTransitionExposedWeightPct: number;
+  dominantRiskDriver: string;
+  recommendedStressPresetId: StressScenarioPresetId;
+  activeBasinAlerts: RiverBasinHydrologyReading[];
+  activeWorldEvents: ExogenousWorldEvent[];
+  sectorExposureBreakdown: Array<{
+    sector: string;
+    weightPct: number;
+    marketValueNpr: number;
+    physicalRiskScore: number;
+    transitionRiskScore: number;
+    estimatedFloodLossNpr: number;
+    estimatedDroughtLossNpr: number;
+  }>;
+}
+
+export interface CommonDataLanguagePayload {
+  computedAt: string;
+  asOfDate: string;
+  portfolioId: string;
+  portfolioName: string;
+  portfolioSource: 'DEMAT' | 'WATCHLIST' | 'CUSTOM';
+  totalPortfolioValueNpr: number;
+  investedValueNpr: number;
+  cashNpr: number;
+  cashWeightPct: number;
+  totalAnnualVolPct: number;
+  portfolioBetaToNepse: number;
+  var95DailyNpr: number;
+  var95DailyPct: number;
+  cvar99DailyNpr: number;
+  cvar99DailyPct: number;
+  daysToLiquidate90Pct: number;
+  diversificationRatio: number;
+  climateSummary: ClimateRiskExposureSummary;
+  assets: CommonRiskAssetRecord[];
+}
+
+export interface RiskCopilotRequest {
+  query: string;
+  portfolio: IntelligencePortfolioInput;
+  focusSymbol?: string;
+  activeStressResult?: StressSimulationResult | null;
+}
+
+export interface RiskCopilotResponse {
+  computedAt: string;
+  headline: string;
+  answer: string;
+  keyMetrics: Array<{
+    label: string;
+    value: string;
+    tone: 'neutral' | 'emerald' | 'amber' | 'rose' | 'sky';
+  }>;
+  riskDrivers: string[];
+  actionableSteps: string[];
+  recommendedScenarioPreset?: StressScenarioPresetId;
+  referencedSymbols: string[];
 }
 

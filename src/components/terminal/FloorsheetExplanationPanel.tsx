@@ -10,13 +10,15 @@ import {
   RefreshCw,
   ArrowRight,
   Scale,
-  BarChart2
+  BarChart2,
+  GitBranch
 } from 'lucide-react';
 import {
   FloorsheetAnalysisPayload,
   BrokerStreakItem,
   marketDataService
 } from '../../services/marketDataService';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 interface Props {
   date?: string;
@@ -104,6 +106,7 @@ export const FloorsheetExplanationPanel: React.FC<Props> = ({
   const [customOrderBookSymbol, setCustomOrderBookSymbol] = useState<string>('');
   const [analysis, setAnalysis] = useState<FloorsheetAnalysisPayload | null>(null);
   const [loading, setLoading] = useState(false);
+  const { openBrokerClusterDeepDive, openFloorAlertDeepDive } = useDeepDive();
 
   const normalizedSymbol = symbolFilter.trim().toUpperCase();
   const effectiveFocusSymbol = normalizedSymbol || customOrderBookSymbol;
@@ -173,6 +176,25 @@ export const FloorsheetExplanationPanel: React.FC<Props> = ({
                   / {item.symbol}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() =>
+                  openBrokerClusterDeepDive({
+                    brokerNo: item.brokerNo,
+                    brokerName: item.brokerName,
+                    netTurnoverLakhs: item.streakNetAmount / 100_000,
+                    topBoughtSymbols: isAcc && item.symbol !== 'MARKET' ? [item.symbol] : [],
+                    topSoldSymbols: !isAcc && item.symbol !== 'MARKET' ? [item.symbol] : [],
+                    focusSymbol: item.symbol !== 'MARKET' ? item.symbol : undefined,
+                    streakDays: item.streakDays
+                  })
+                }
+                className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                title={`Explain Broker #${item.brokerNo}'s multi-day streak visually`}
+              >
+                <GitBranch className="w-2.5 h-2.5" />
+                <span>Explain</span>
+              </button>
             </div>
             <div className="text-[11px] text-stone-400 mt-0.5 flex items-center gap-2 flex-wrap font-mono tabular-nums">
               <span className={isAcc ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
@@ -409,7 +431,35 @@ export const FloorsheetExplanationPanel: React.FC<Props> = ({
                   </div>
 
                   <div>
-                    <div className="text-[11px] text-stone-400">Cross / Match</div>
+                    <div className="text-[11px] text-stone-400 flex items-center gap-1.5">
+                      <span>Cross / Match</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openFloorAlertDeepDive({
+                            type: 'CROSS_TRADE',
+                            brokerNo: analysis.topAccumulators[0]?.brokerNo || 58,
+                            counterBrokerNo:
+                              analysis.topDistributors[0]?.brokerNo ||
+                              analysis.topAccumulators[0]?.brokerNo ||
+                              58,
+                            symbol:
+                              normalizedSymbol ||
+                              analysis.scope.symbol ||
+                              analysis.topActiveSymbolsInSession[0]?.symbol ||
+                              'NEPSE',
+                            quantity: analysis.microstructure.crossTradesCount * 100 || 500,
+                            rate: analysis.microstructure.vwap || 500,
+                            amountLakhs:
+                              Math.round((analysis.microstructure.avgTicketAmount / 100_000) * 10) /
+                                10 || 5
+                          })
+                        }
+                        className="text-[10px] font-mono text-sky-300 hover:text-sky-200 underline cursor-pointer whitespace-nowrap"
+                      >
+                        Explain
+                      </button>
+                    </div>
                     <div className="text-sm font-bold text-amber-300 mt-0.5">
                       {analysis.microstructure.crossTradesCount.toLocaleString()}
                     </div>

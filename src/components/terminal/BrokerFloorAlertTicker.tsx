@@ -17,11 +17,13 @@ import {
   Trash2,
   Settings,
   Search,
-  CheckCircle2
+  CheckCircle2,
+  GitBranch
 } from 'lucide-react';
 import { useFloorsheetData, useMarketSnapshot } from '../../services/marketDataService';
 import { InstitutionalTradeAlertMenu } from './InstitutionalTradeAlertMenu';
 import { useEscapeToClose } from '../../hooks/useOverlayDismiss';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 export interface BrokerAlert {
   id: string;
@@ -49,6 +51,7 @@ export interface AlertRule {
 export const BrokerFloorAlertTicker: React.FC = () => {
   const { trades, brokers } = useFloorsheetData();
   const { stocks } = useMarketSnapshot();
+  const { openFloorAlertDeepDive } = useDeepDive();
 
   const [alerts, setAlerts] = useState<BrokerAlert[]>([]);
   const [activeAlertIndex, setActiveAlertIndex] = useState(0);
@@ -275,6 +278,31 @@ export const BrokerFloorAlertTicker: React.FC = () => {
               <span className="text-[10px] text-stone-500 group-hover:text-sky-400 underline shrink-0 hidden lg:inline">
                 View Log
               </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openFloorAlertDeepDive({
+                    type: currentAlert.type,
+                    brokerNo: currentAlert.brokerNo,
+                    brokerName: currentAlert.brokerName,
+                    counterBrokerNo: currentAlert.counterBrokerNo,
+                    counterBrokerName: currentAlert.counterBrokerNo
+                      ? brokers[currentAlert.counterBrokerNo]?.name
+                      : undefined,
+                    symbol: currentAlert.symbol,
+                    quantity: currentAlert.quantity,
+                    rate: currentAlert.rate,
+                    amountLakhs: currentAlert.amountLakhs,
+                    time: currentAlert.time
+                  });
+                }}
+                className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Explain this alert visually in plain English"
+              >
+                <GitBranch className="w-3 h-3" />
+                <span>Explain</span>
+              </button>
             </div>
           ) : (
             <span className="text-stone-500">Connecting to NEPSE floor sheet real-time prober...</span>
@@ -539,6 +567,29 @@ export const BrokerFloorAlertTicker: React.FC = () => {
                       </span>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openFloorAlertDeepDive({
+                            type: a.type,
+                            brokerNo: a.brokerNo,
+                            brokerName: a.brokerName,
+                            counterBrokerNo: a.counterBrokerNo,
+                            counterBrokerName: a.counterBrokerNo
+                              ? brokers[a.counterBrokerNo]?.name
+                              : undefined,
+                            symbol: a.symbol,
+                            quantity: a.quantity,
+                            rate: a.rate,
+                            amountLakhs: a.amountLakhs,
+                            time: a.time
+                          })
+                        }
+                        className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-semibold text-[11px] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <GitBranch className="w-3 h-3" />
+                        <span>Explain</span>
+                      </button>
                       <span className="px-1.5 py-0.5 rounded bg-stone-800 text-white font-bold text-[11px]">
                         {a.symbol}
                       </span>

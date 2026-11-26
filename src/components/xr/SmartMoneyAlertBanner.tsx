@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Zap, X, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { Zap, X, ArrowUpRight, ArrowDownRight, GitBranch } from 'lucide-react';
 import {
   StockSmartMoneyProfile,
   SymbolFloorsheetFlowMetric
 } from '../../services/institutionalSmartMoney';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 interface Props {
   symbol: string;
@@ -19,6 +20,7 @@ export const SmartMoneyAlertBanner: React.FC<Props> = ({
   onOpenBrokerFlow
 }) => {
   const [dismissedSymbol, setDismissedSymbol] = useState<string | null>(null);
+  const { openSmartMoneyDeepDive } = useDeepDive();
 
   const isTriggered = Boolean(
     flowMetric?.isSmartMoneyAlert ||
@@ -94,6 +96,33 @@ export const SmartMoneyAlertBanner: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              openSmartMoneyDeepDive({
+                symbol,
+                direction: direction === 'DISTRIBUTION' ? 'DISTRIBUTION' : 'ACCUMULATION',
+                netLakhs,
+                smartMoneyRatio: smartMoneyProfile.smartMoneyRatio,
+                blockTradesCount: smartMoneyProfile.blockTrades.length,
+                topBuyers: smartMoneyProfile.topAccumulatingBrokers.map((b) => ({
+                  brokerNo: b.brokerNo,
+                  name: b.name,
+                  netLakhs: Math.round((b.netAmount / 100000) * 10) / 10
+                })),
+                topSellers: smartMoneyProfile.topDistributingBrokers.map((b) => ({
+                  brokerNo: b.brokerNo,
+                  name: b.name,
+                  netLakhs: Math.round((b.netAmount / 100000) * 10) / 10
+                }))
+              })
+            }
+            className="px-2 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 text-[11px] font-mono font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            title="Explain Smart Money concentration visually"
+          >
+            <GitBranch className="w-3 h-3" />
+            <span>Explain</span>
+          </button>
           {onOpenBrokerFlow && (
             <button
               type="button"

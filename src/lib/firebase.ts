@@ -1401,27 +1401,59 @@ export async function syncVerifiedMarketBriefingsToCloud(discoveries: VerifiedMa
   const user = auth.currentUser;
   if (!user || !user.emailVerified || discoveries.length === 0) return;
 
+  const validCategories = new Set([
+    'POLICY_MACRO', 'DIVIDEND_AGM', 'EARNINGS', 'PROJECT_EXPANSION',
+    'IPO_RIGHTS', 'OWNERSHIP_BROKER', 'MARKET_TREND'
+  ]);
+  const validNovelty = new Set(['NEW_EVENT', 'MATERIAL_UPDATE', 'CORROBORATED_UPDATE']);
+  const validVerification = new Set([
+    'CONFIRMED_OFFICIAL', 'MULTI_SOURCE_VERIFIED', 'SINGLE_SOURCE', 'NEEDS_CAUTION'
+  ]);
+  const validSentiment = new Set(['BULLISH', 'BEARISH', 'NEUTRAL']);
+  const validImpact = new Set(['HIGH', 'MODERATE', 'LOW']);
+
   for (const item of discoveries.slice(0, 8)) {
     const discId = sanitizeDocId(item.id, `disc_${Date.now()}`);
     const docPath = `verifiedMarketBriefings/${discId}`;
     const ref = doc(db, 'verifiedMarketBriefings', discId);
+    const rawFingerprint = String(item.fingerprint || discId).trim().slice(0, 64);
+    const safeFingerprint = rawFingerprint.length >= 4 ? rawFingerprint : `${rawFingerprint}_nepse`.slice(0, 64);
+    const safeTitle = String(item.title || 'NEPSE Market Update').trim().slice(0, 240);
+    const safeSector = String(item.sector || 'NEPSE Broad Market').trim().slice(0, 80) || 'NEPSE Broad Market';
+    const safeSummary = String(item.plainSummary || safeTitle || 'NEPSE market update').trim().slice(0, 1600);
+    const safeWhy = String(item.whyItMatters || 'Key market development tracked on NEPSE.').trim().slice(0, 1000);
+    const safePublishedAt = String(item.publishedAt || new Date().toISOString().slice(0, 10)).trim().slice(0, 48);
+    const safeDiscoveredAt = String(item.discoveredAt || new Date().toISOString()).trim().slice(0, 64);
+    let safeDeepDive: Record<string, unknown> = {};
+    try {
+      safeDeepDive = item.deepDive ? JSON.parse(JSON.stringify(item.deepDive)) : {};
+    } catch {
+      safeDeepDive = {};
+    }
+
     const base = {
       discoveryId: discId,
-      fingerprint: String(item.fingerprint || discId).slice(0, 64),
-      title: String(item.title || 'NEPSE Update').slice(0, 240),
-      category: item.category,
-      noveltyStatus: item.noveltyStatus,
-      verificationStatus: item.verificationStatus,
-      sentiment: item.sentiment,
-      impactLevel: item.impactLevel,
-      corroboratingSources: (item.corroboratingSources || []).map((s) => String(s).slice(0, 100)).slice(0, 10),
-      symbols: (item.symbols || []).map((s) => String(s).toUpperCase().slice(0, 20)).slice(0, 12),
-      sector: String(item.sector || 'NEPSE Broad Market').slice(0, 80),
-      plainSummary: String(item.plainSummary || '').slice(0, 1600),
-      whyItMatters: String(item.whyItMatters || '').slice(0, 1000),
-      publishedAt: String(item.publishedAt || '').slice(0, 48),
-      discoveredAt: String(item.discoveredAt || new Date().toISOString()).slice(0, 64),
-      deepDive: item.deepDive || {},
+      fingerprint: safeFingerprint,
+      title: safeTitle.length >= 2 ? safeTitle : 'NEPSE Update',
+      category: validCategories.has(item.category) ? item.category : 'MARKET_TREND',
+      noveltyStatus: validNovelty.has(item.noveltyStatus) ? item.noveltyStatus : 'NEW_EVENT',
+      verificationStatus: validVerification.has(item.verificationStatus) ? item.verificationStatus : 'SINGLE_SOURCE',
+      sentiment: validSentiment.has(item.sentiment) ? item.sentiment : 'NEUTRAL',
+      impactLevel: validImpact.has(item.impactLevel) ? item.impactLevel : 'MODERATE',
+      corroboratingSources: (item.corroboratingSources || [])
+        .map((s) => String(s || '').trim().slice(0, 100))
+        .filter(Boolean)
+        .slice(0, 10),
+      symbols: (item.symbols || [])
+        .map((s) => String(s || '').trim().toUpperCase().slice(0, 20))
+        .filter(Boolean)
+        .slice(0, 12),
+      sector: safeSector,
+      plainSummary: safeSummary.length >= 2 ? safeSummary : 'NEPSE market update.',
+      whyItMatters: safeWhy.length >= 2 ? safeWhy : 'Key market development tracked on NEPSE.',
+      publishedAt: safePublishedAt.length >= 2 ? safePublishedAt : 'Recent',
+      discoveredAt: safeDiscoveredAt.length >= 4 ? safeDiscoveredAt : new Date().toISOString(),
+      deepDive: safeDeepDive,
       visibility: 'public',
       updatedBy: user.uid
     };

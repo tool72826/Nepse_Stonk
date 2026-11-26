@@ -277,7 +277,7 @@ function validateAgainstLiveMarket(params: {
 
   const hasOfficial = params.sources.some((s) => KNOWN_AUTHORITATIVE_OUTLETS.has(s));
   const credibleCount = params.sources.filter(
-    (s) => KNOWN_AUTHORITATIVE_OUTLETS.has(s) || KNOWN_CREDIBLE_OUTLETS.has(s) || classifyChannelTier(s) !== 'Community / Independent'
+    (s) => KNOWN_AUTHORITATIVE_OUTLETS.has(s) || KNOWN_CREDIBLE_OUTLETS.has(s) || classifyChannelTier(s) !== 'Independent Analyst'
   ).length;
 
   // Cross-check numeric stock quote mentions if a single ticker is cited with a specific price
@@ -497,7 +497,7 @@ function upsertCandidateIntoLedger(
     summary: cleanSummary
   });
 
-  // Check existing record by fingerprint OR high text+symbol similarity
+  // Check existing record by fingerprint OR high title + content similarity
   let existingIdx = ledger.records.findIndex((r) => r.fingerprint === fingerprint);
   if (existingIdx < 0) {
     existingIdx = ledger.records.findIndex((r) => {
@@ -506,7 +506,12 @@ function upsertCandidateIntoLedger(
         (finalSymbols.length === 0 && r.symbols.length === 0) ||
         finalSymbols.some((s) => r.symbols.includes(s));
       if (!sameTicker) return false;
-      return computeSimilarityScore(`${r.title} ${r.plainSummary}`, `${cleanTitle} ${cleanSummary}`) >= 0.56;
+      const titleSim = computeSimilarityScore(r.title, cleanTitle);
+      const bodySim = computeSimilarityScore(`${r.title} ${r.plainSummary}`, `${cleanTitle} ${cleanSummary}`);
+      if (finalSymbols.length === 0) {
+        return titleSim >= 0.72 && bodySim >= 0.64;
+      }
+      return titleSim >= 0.55 && bodySim >= 0.58;
     });
   }
 
@@ -524,9 +529,14 @@ function upsertCandidateIntoLedger(
     const newNums = extractNumericTokens(`${cleanTitle} ${cleanSummary}`).join(',');
     const isMaterialChange = newNums !== prevNums && newNums.length > 0;
 
+    const nextTitle = isMaterialChange ? cleanTitle : prev.title;
+    const nextSummary =
+      isMaterialChange && cleanSummary.length >= prev.plainSummary.length ? cleanSummary : prev.plainSummary;
+    const nextWhy = isMaterialChange ? whyItMatters : prev.whyItMatters;
+
     const validation = validateAgainstLiveMarket({
-      title: isMaterialChange ? cleanTitle : prev.title,
-      summary: isMaterialChange ? cleanSummary : prev.plainSummary,
+      title: nextTitle,
+      summary: nextSummary,
       symbols: mergedSymbols,
       sources: mergedSources,
       stocks
@@ -540,9 +550,9 @@ function upsertCandidateIntoLedger(
 
     const updatedRecord: VerifiedMarketDiscovery = {
       ...prev,
-      title: isMaterialChange ? cleanTitle : prev.title,
-      plainSummary: isMaterialChange && cleanSummary.length >= prev.plainSummary.length ? cleanSummary : prev.plainSummary,
-      whyItMatters: isMaterialChange ? whyItMatters : prev.whyItMatters,
+      title: nextTitle,
+      plainSummary: nextSummary,
+      whyItMatters: nextWhy,
       symbols: mergedSymbols,
       corroboratingSources: mergedSources,
       corroborationCount: mergedSources.length,
@@ -551,6 +561,10 @@ function upsertCandidateIntoLedger(
       discoveredAt: isMaterialChange || mergedSources.length > prev.corroboratingSources.length ? nowIso : prev.discoveredAt,
       deepDive: {
         ...prev.deepDive,
+        title: nextTitle,
+        plainOverview: nextSummary,
+        whyItMatters: nextWhy,
+        relatedSymbols: mergedSymbols,
         corroboratingSources: mergedSources,
         evidenceNotes: validation.evidenceNotes,
         verificationStatus: validation.status,

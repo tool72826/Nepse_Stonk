@@ -639,7 +639,7 @@ service cloud.firestore {
 
     // --- Collection Rules: UserWorkspace ---
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(userId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if false;
       allow create: if isVerified()
         && isValidId(userId)
@@ -663,7 +663,7 @@ service cloud.firestore {
 
       // --- Subcollection: Watchlists ---
       match /watchlists/{watchlistId} {
-        allow get: if isValidId(userId) && isValidId(watchlistId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(watchlistId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -694,7 +694,7 @@ service cloud.firestore {
 
       // --- Subcollection: Simulated DEMAT Sandbox ---
       match /sandbox/{accountId} {
-        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -725,7 +725,7 @@ service cloud.firestore {
 
       // --- Subcollection: Strategy Lab Blueprints ---
       match /strategies/{strategyId} {
-        allow get: if isValidId(userId) && isValidId(strategyId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(strategyId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -759,7 +759,7 @@ service cloud.firestore {
 
       // --- Subcollection: Backtest & Walk-Forward Runs ---
       match /backtestRuns/{runId} {
-        allow get: if isValidId(userId) && isValidId(runId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(runId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -793,7 +793,7 @@ service cloud.firestore {
 
       // --- Subcollection: Intelligence Core Portfolios ---
       match /portfolios/{portfolioId} {
-        allow get: if isValidId(userId) && isValidId(portfolioId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(portfolioId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -824,7 +824,7 @@ service cloud.firestore {
 
       // --- Subcollection: Pre-Trade Compliance Risk Mandates ---
       match /riskMandates/{mandateId} {
-        allow get: if isValidId(userId) && isValidId(mandateId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(mandateId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -858,7 +858,7 @@ service cloud.firestore {
 
       // --- Subcollection: Risk OS Monte Carlo Simulation Snapshots ---
       match /riskSimulations/{simulationId} {
-        allow get: if isValidId(userId) && isValidId(simulationId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(simulationId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
@@ -890,7 +890,7 @@ service cloud.firestore {
 
     // --- Collection Rules: Public Non-PII Company Dossier Cache ---
     match /tickerDossiers/{symbol} {
-      allow get: if isValidId(symbol) && existing().visibility == 'public';
+      allow get: if isValidId(symbol) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerified()
         && isValidId(symbol)
@@ -914,7 +914,7 @@ service cloud.firestore {
 
     // --- Collection Rules: Public Non-PII Market News Cache ---
     match /marketNews/{articleId} {
-      allow get: if isValidId(articleId) && existing().visibility == 'public';
+      allow get: if isValidId(articleId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerified()
         && isValidId(articleId)
@@ -937,7 +937,7 @@ service cloud.firestore {
 
     // --- Collection Rules: Public Non-PII Vetted Media & Notice Cache ---
     match /vettedMedia/{mediaId} {
-      allow get: if isValidId(mediaId) && existing().visibility == 'public';
+      allow get: if isValidId(mediaId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerified()
         && isValidId(mediaId)
@@ -960,7 +960,7 @@ service cloud.firestore {
 
     // --- Collection Rules: Non-Anonymous Public Community Uploads ---
     match /communityVideos/{uploadId} {
-      allow get: if isValidId(uploadId) && existing().visibility == 'public';
+      allow get: if isValidId(uploadId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerified()
         && isValidId(uploadId)
@@ -1032,7 +1032,7 @@ service cloud.firestore {
 
     // --- Collection Rules: Public Non-PII Verified Market Discoveries ---
     match /verifiedMarketBriefings/{discoveryId} {
-      allow get: if isValidId(discoveryId) && existing().visibility == 'public';
+      allow get: if isValidId(discoveryId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
       allow create: if isVerified()
         && isValidId(discoveryId)

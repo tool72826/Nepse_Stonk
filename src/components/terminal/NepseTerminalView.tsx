@@ -31,7 +31,8 @@ import {
   CandlestickChart,
   ArrowUpRight,
   ArrowDownRight,
-  Minus
+  Minus,
+  GitBranch
 } from 'lucide-react';
 import { AppNavSection } from '../xr/TopMarketBar';
 import { TechnicalChartWorkspace } from './TechnicalChartWorkspace';
@@ -58,7 +59,6 @@ import { SectorCorrelationMatrix } from '../brain/SectorCorrelationMatrix';
 import { BrokerFloorAlertTicker } from './BrokerFloorAlertTicker';
 import { NepseBrokerIntelligence } from './NepseBrokerIntelligence';
 import { NepseOrderBook } from './NepseOrderBook';
-import { NepseHistoryTimeline } from './NepseHistoryTimeline';
 import { NepseStockHistoryModal } from './NepseStockHistoryModal';
 import { SeasonalEarningsHeatmap } from './SeasonalEarningsHeatmap';
 import { VolatilityVoltmeter, computeStockVolatility } from './VolatilityVoltmeter';
@@ -76,10 +76,12 @@ import {
   SymbolFloorsheetFlowMetric
 } from '../../services/institutionalSmartMoney';
 import { NepseNewsWorkspace } from '../news/NepseNewsWorkspace';
+import { BroadcastWatchPortal } from '../news/BroadcastWatchPortal';
 import { StrategyLabWorkspace } from '../strategy/StrategyLabWorkspace';
 import { IntelligenceCoreWorkspace } from '../intelligence/IntelligenceCoreWorkspace';
 import { OneClickTradeModal } from './OneClickTradeModal';
 import { StockContextMenu } from './StockContextMenu';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 interface Props {
   stocks: NepseStock[];
@@ -89,7 +91,7 @@ interface Props {
   onSelectSection: (section: AppNavSection) => void;
   chartTargetSymbol?: string | null;
   onSelectChartSymbol?: (symbol: string) => void;
-  brokerJumpRequest?: { symbol?: string; ts: number } | null;
+  brokerJumpRequest?: { symbol?: string; brokerNo?: number; ts: number } | null;
   onSelectStock: (stock: NepseStock) => void;
   activeDrawerSymbol?: string | null;
   watchlistSymbols: string[];
@@ -123,6 +125,7 @@ export const NepseTerminalView: React.FC<Props> = ({
   onClearWatchlist,
   onViewReport,
 }) => {
+  const { openBrokerClusterDeepDive, openFloorAlertDeepDive } = useDeepDive();
   const [brokerSubTab, setBrokerSubTab] = useState<BrokerSubTab>('floorsheet');
   const [tradeModalStock, setTradeModalStock] = useState<NepseStock | null>(null);
   const [inspectorContextMenu, setInspectorContextMenu] = useState<{ x: number; y: number } | null>(null);
@@ -226,7 +229,11 @@ export const NepseTerminalView: React.FC<Props> = ({
     setBrokerSubTab('floorsheet');
     const clean = brokerJumpRequest.symbol?.trim().toUpperCase() || '';
     setFsSymbolFilter(clean);
-    setFsBrokerFilter('ALL');
+    if (typeof brokerJumpRequest.brokerNo === 'number' && brokerJumpRequest.brokerNo > 0) {
+      setFsBrokerFilter(String(brokerJumpRequest.brokerNo));
+    } else {
+      setFsBrokerFilter('ALL');
+    }
   }, [brokerJumpRequest]);
 
   React.useEffect(() => {
@@ -811,21 +818,6 @@ export const NepseTerminalView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* HISTORY SECTION HEADER */}
-        {activeSection === 'history' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3 mb-4">
-            <div>
-              <h1 className="text-sm font-bold text-white tracking-wide flex items-center gap-2">
-                <History className="w-4 h-4 text-amber-400" />
-                <span>NEPSE All-Time Historical Archive (33 Years)</span>
-              </h1>
-              <p className="text-[11px] font-mono text-stone-400">
-                Historical NEPSE benchmark bull &amp; bear cycles, macro shifts &amp; annual market milestones
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* HOME: 100+ STOCK SCREENER WITH WATCHLIST TRAY & BROKER FLOOR ACTIVITY SIDE-PANEL */}
         {activeSection === 'home' && (
           <div className="space-y-3">
@@ -839,6 +831,29 @@ export const NepseTerminalView: React.FC<Props> = ({
               onClearWatchlist={onClearWatchlist}
               onFocusInspector={handleFocusInspector}
               onInspectDrawer={handleInspectDrawer}
+            />
+
+            {/* Integrated NEPSE Market Pulse Narrative Story Strip on Main App View */}
+            <IntelligenceCoreWorkspace
+              compact
+              stocks={stocks}
+              watchlistSymbols={watchlistSymbols}
+              onInspectTicker={(sym) => {
+                const found = stocks.find((s) => s.symbol === sym);
+                if (found) handleInspectDrawer(found);
+              }}
+              onOpenChart={(sym) => {
+                if (onSelectChartSymbol) onSelectChartSymbol(sym);
+                onSelectSection('technical_chart');
+              }}
+              onOpenBroker={(brokerNo) => {
+                setBrokerSubTab('floorsheet');
+                setFsSymbolFilter('');
+                setFsBrokerFilter(String(brokerNo));
+                onSelectSection('brokers');
+              }}
+              onOpenRiskOs={() => onSelectSection('risk_os')}
+              onOpenFullPulse={() => onSelectSection('intelligence')}
             />
 
             {/* Asset Class Partition Tabs (Equities vs Mutual Funds vs Debentures) */}
@@ -1561,9 +1576,29 @@ export const NepseTerminalView: React.FC<Props> = ({
                                   key={b.brokerNo}
                                   className="p-2 bg-stone-900/40 rounded border border-stone-800/60 text-xs font-mono space-y-1"
                                 >
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-bold text-emerald-400">Broker #{b.brokerNo}</span>
-                                    <span className="text-stone-300">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-bold text-emerald-400">Broker #{b.brokerNo}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openBrokerClusterDeepDive({
+                                            brokerNo: b.brokerNo,
+                                            brokerName: b.name,
+                                            netTurnoverLakhs: b.amount / 100000,
+                                            buyTurnoverLakhs: b.amount / 100000,
+                                            topBoughtSymbols: selectedPanelStock ? [selectedPanelStock.symbol] : [],
+                                            focusSymbol: selectedPanelStock?.symbol
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[9px] font-semibold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer"
+                                        title={`Explain Broker #${b.brokerNo} cluster`}
+                                      >
+                                        <GitBranch className="w-2.5 h-2.5" />
+                                        <span>Explain</span>
+                                      </button>
+                                    </div>
+                                    <span className="text-stone-300 tabular-nums shrink-0">
                                       रू {(b.amount / 100000).toFixed(1)} L ({b.shares.toLocaleString()} sh)
                                     </span>
                                   </div>
@@ -1599,9 +1634,29 @@ export const NepseTerminalView: React.FC<Props> = ({
                                   key={b.brokerNo}
                                   className="p-2 bg-stone-900/40 rounded border border-stone-800/60 text-xs font-mono space-y-1"
                                 >
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-bold text-rose-400">Broker #{b.brokerNo}</span>
-                                    <span className="text-stone-300">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-bold text-rose-400">Broker #{b.brokerNo}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openBrokerClusterDeepDive({
+                                            brokerNo: b.brokerNo,
+                                            brokerName: b.name,
+                                            netTurnoverLakhs: -(b.amount / 100000),
+                                            sellTurnoverLakhs: b.amount / 100000,
+                                            topSoldSymbols: selectedPanelStock ? [selectedPanelStock.symbol] : [],
+                                            focusSymbol: selectedPanelStock?.symbol
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[9px] font-semibold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer"
+                                        title={`Explain Broker #${b.brokerNo} cluster`}
+                                      >
+                                        <GitBranch className="w-2.5 h-2.5" />
+                                        <span>Explain</span>
+                                      </button>
+                                    </div>
+                                    <span className="text-stone-300 tabular-nums shrink-0">
                                       रू {(b.amount / 100000).toFixed(1)} L ({b.shares.toLocaleString()} sh)
                                     </span>
                                   </div>
@@ -1632,7 +1687,7 @@ export const NepseTerminalView: React.FC<Props> = ({
                             {stockBrokerActivity.matchedDirectTrades.map((t) => (
                               <div
                                 key={t.tradeId}
-                                className="p-1.5 bg-stone-900/30 rounded border border-stone-800/60 flex items-center justify-between text-[11px]"
+                                className="p-1.5 bg-stone-900/30 rounded border border-stone-800/60 flex items-center justify-between gap-2 text-[11px]"
                               >
                                 <span className="text-stone-400">{t.time}</span>
                                 <span>
@@ -1645,9 +1700,29 @@ export const NepseTerminalView: React.FC<Props> = ({
                                     <span className="text-amber-300 font-bold">LIVE MATCH</span>
                                   )}
                                 </span>
-                                <span className="text-stone-200">
+                                <span className="text-stone-200 tabular-nums">
                                   {t.quantity.toLocaleString()} @ {t.rate.toFixed(1)}
                                 </span>
+                                {t.buyerBroker > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openFloorAlertDeepDive({
+                                        type: t.buyerBroker === t.sellerBroker ? 'CROSS_TRADE' : 'BUY_BLOCK',
+                                        brokerNo: t.buyerBroker,
+                                        counterBrokerNo: t.sellerBroker,
+                                        symbol: selectedPanelStock?.symbol || t.symbol,
+                                        quantity: t.quantity,
+                                        rate: t.rate,
+                                        amountLakhs: Math.round(((t.amount || t.quantity * t.rate) / 100000) * 10) / 10,
+                                        time: t.time
+                                      })
+                                    }
+                                    className="text-[10px] text-sky-300 hover:text-sky-200 underline cursor-pointer shrink-0"
+                                  >
+                                    Explain
+                                  </button>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -1892,7 +1967,32 @@ export const NepseTerminalView: React.FC<Props> = ({
                               {t.rate.toFixed(1)}
                             </td>
                             <td className="py-2 px-3 text-right text-sky-300 font-bold">
-                              रू {t.amount.toLocaleString()}
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <span>रू {t.amount.toLocaleString()}</span>
+                                {t.buyerBroker > 0 && t.buyerBroker === t.sellerBroker && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openFloorAlertDeepDive({
+                                        type: 'CROSS_TRADE',
+                                        brokerNo: t.buyerBroker,
+                                        brokerName: buyer?.name,
+                                        counterBrokerNo: t.sellerBroker,
+                                        counterBrokerName: seller?.name,
+                                        symbol: t.symbol,
+                                        quantity: t.quantity,
+                                        rate: t.rate,
+                                        amountLakhs: Math.round((t.amount / 100000) * 10) / 10,
+                                        time: t.time
+                                      })
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                    title="Explain this same-broker cross-match"
+                                  >
+                                    Cross?
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -2203,9 +2303,6 @@ export const NepseTerminalView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* HISTORY SECTION: NEPSE 33-YEAR BENCHMARK HISTORY */}
-        {activeSection === 'history' && <NepseHistoryTimeline />}
-
         {/* NEWS SECTION: IN-APP FINANCIAL NEWSROOM */}
         {activeSection === 'news' && (
           <NepseNewsWorkspace
@@ -2219,6 +2316,23 @@ export const NepseTerminalView: React.FC<Props> = ({
               onSelectSection('technical_chart');
             }}
           />
+        )}
+
+        {/* AI VIDEO NEWS BROADCAST WATCH PORTAL */}
+        {activeSection === 'video_news' && (
+          <div className="max-w-[1600px] mx-auto px-4 py-5 font-sans">
+            <BroadcastWatchPortal
+              stocks={stocks}
+              onInspectTicker={(sym) => {
+                const found = stocks.find((s) => s.symbol === sym);
+                if (found) handleInspectDrawer(found);
+              }}
+              onOpenChart={(sym) => {
+                if (onSelectChartSymbol) onSelectChartSymbol(sym);
+                onSelectSection('technical_chart');
+              }}
+            />
+          </div>
         )}
 
         {/* STRATEGY LAB SECTION: BLUEPRINT BACKTEST & WALK-FORWARD ENGINE */}

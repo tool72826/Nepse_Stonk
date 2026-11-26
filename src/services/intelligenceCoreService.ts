@@ -1,8 +1,10 @@
 import type { NepseStock } from '../data/nepseData';
 import { loadTmsSimulationState } from './tmsTradeSimulator';
 import type {
+  CommonDataLanguagePayload,
   ContagionGraphPayload,
   DataFinderSummaryStats,
+  ExogenousWorldContextPayload,
   FactorRiskDecompositionPayload,
   IntelligenceBrainQueryResponse,
   IntelligencePortfolioInput,
@@ -12,6 +14,8 @@ import type {
   PreTradeCheckRequest,
   PreTradeComplianceResult,
   ProcessedMarketBriefingPayload,
+  RiskCopilotRequest,
+  RiskCopilotResponse,
   RiskMandatePolicy,
   ShockSensitivityMatrixPayload,
   ShockSensitivityMatrixRequest,
@@ -368,4 +372,35 @@ export function formatNprCompact(value: number): string {
   if (abs >= 1e7) return `${sign}रू ${(abs / 1e7).toFixed(2)} Cr`;
   if (abs >= 1e5) return `${sign}रू ${(abs / 1e5).toFixed(2)} L`;
   return `${sign}रू ${Math.round(abs).toLocaleString('en-NP')}`;
+}
+
+export async function fetchExogenousWorldContext(): Promise<ExogenousWorldContextPayload> {
+  const res = await fetch('/api/exogenous/context');
+  return parseApiJson<ExogenousWorldContextPayload>(res, 'Failed to load Nepal weather & disaster context');
+}
+
+export async function refreshExogenousWorldContextClient(): Promise<ExogenousWorldContextPayload> {
+  const res = await fetch('/api/exogenous/refresh', { method: 'POST' });
+  return parseApiJson<ExogenousWorldContextPayload>(res, 'Failed to refresh Nepal weather & disaster feeds');
+}
+
+export async function fetchCommonDataLanguage(
+  portfolio: IntelligencePortfolioInput,
+  lookbackDays = 130
+): Promise<CommonDataLanguagePayload> {
+  const res = await fetch('/api/risk/common-language', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ portfolio, lookbackDays })
+  });
+  return parseApiJson<CommonDataLanguagePayload>(res, 'Failed to compute Common Data Language model');
+}
+
+export async function askRiskCopilot(payload: RiskCopilotRequest): Promise<RiskCopilotResponse> {
+  const res = await fetch('/api/risk/copilot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return parseApiJson<RiskCopilotResponse>(res, 'Risk Copilot failed to respond');
 }

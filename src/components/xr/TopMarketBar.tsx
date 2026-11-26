@@ -10,12 +10,12 @@ import {
   Home,
   CandlestickChart,
   Layers,
-  History,
   Newspaper,
   GitBranch,
   Compass,
   ShieldAlert,
-  Settings
+  Settings,
+  Video
 } from 'lucide-react';
 import { MarketSummary, NepseStock, getNepseScheduleNpt } from '../../data/nepseData';
 import { MacroRegulatoryPayload, SyncStatus } from '../../services/marketDataService';
@@ -27,10 +27,10 @@ export type AppNavSection =
   | 'brokers'
   | 'analytics'
   | 'news'
+  | 'video_news'
   | 'strategy_lab'
   | 'intelligence'
   | 'risk_os'
-  | 'history'
   | 'report';
 
 interface Props {
@@ -158,6 +158,13 @@ export const TopMarketBar: React.FC<Props> = ({
       icon: Newspaper
     },
     {
+      id: 'video_news',
+      label: 'Broadcast',
+      tooltipTitle: 'Daily Video Broadcast',
+      description: 'Watch Automated Daily NEPSE Market Video Reports & Briefings',
+      icon: Video
+    },
+    {
       id: 'strategy_lab',
       label: 'Strategy',
       tooltipTitle: 'Strategy Lab',
@@ -168,7 +175,7 @@ export const TopMarketBar: React.FC<Props> = ({
       id: 'intelligence',
       label: 'Pulse',
       tooltipTitle: 'Market Pulse',
-      description: 'Market Briefings, Portfolio Checkup, Stress Lab & Guided Deep-Dives',
+      description: 'Narrative NEPSE Ecosystem Stories, Broker Clusters & Guided Deep-Dives',
       icon: Compass
     },
     {
@@ -177,13 +184,6 @@ export const TopMarketBar: React.FC<Props> = ({
       tooltipTitle: 'Risk OS',
       description: 'Multi-Factor Portfolio Risk, Shock Heatmap & Monte Carlo Stress',
       icon: ShieldAlert
-    },
-    {
-      id: 'history',
-      label: 'History',
-      tooltipTitle: 'History',
-      description: '33-Year NEPSE All-Time Benchmark Archive',
-      icon: History
     }
   ];
 

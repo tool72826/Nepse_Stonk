@@ -17,7 +17,10 @@ import {
   Sparkles,
   Headphones,
   UserCheck,
-  Upload
+  Upload,
+  Compass,
+  BookOpen,
+  GitBranch
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
@@ -55,8 +58,18 @@ import {
   VettedYouTubeReader
 } from './MediaIntelligenceReader';
 import { CommunityVideoUploadPanel } from './CommunityVideoUploadPanel';
+import { BroadcastWatchPortal } from './BroadcastWatchPortal';
 import { TickerSentimentSparkline } from './TickerSentimentSparkline';
 import { TrendingTopicsSidebar } from './TrendingTopicsSidebar';
+import {
+  fetchVerifiedDiscoveries,
+  triggerDataFinderSweep
+} from '../../services/intelligenceCoreService';
+import type {
+  DataFinderSummaryStats,
+  VerifiedMarketDiscovery
+} from '../../types/intelligenceCore';
+import { useDeepDive } from '../../context/DeepDiveContext';
 
 interface Props {
   stocks: NepseStock[];
@@ -128,6 +141,7 @@ type UnifiedFeedItem =
 
 const CATEGORY_TABS = [
   { id: 'ALL', label: 'All Coverage' },
+  { id: 'AI_VIDEO_NEWS', label: 'AI Video News' },
   { id: 'AGM_VIDEOS', label: 'AGM Videos & Summaries' },
   { id: 'MARKET_VIDEOS', label: 'Verified Market Videos' },
   { id: 'PODCASTS_AUDIO', label: 'Podcasts & Audio' },
@@ -170,6 +184,9 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
   const [verifiedOnlyFilter, setVerifiedOnlyFilter] = useState(false);
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [finderSummary, setFinderSummary] = useState<DataFinderSummaryStats | null>(null);
+  const [verifiedDiscoveries, setVerifiedDiscoveries] = useState<VerifiedMarketDiscovery[]>([]);
+  const { openDeepDive, openNewsItemDeepDive } = useDeepDive();
 
   useEffect(() => {
     return subscribeAuthUser((user) => {
@@ -199,12 +216,17 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
     setErrorMsg(null);
 
     try {
-      const [data, uploads] = await Promise.all([
+      const [data, uploads, finderRes] = await Promise.all([
         fetchMarketNewsFeed({ forceRefresh }),
-        readCommunityVideosFromCloud()
+        readCommunityVideosFromCloud(),
+        fetchVerifiedDiscoveries().catch(() => null)
       ]);
       applyFeedPayload(data);
       setCommunityUploads(uploads);
+      if (finderRes) {
+        setFinderSummary(finderRes.summary);
+        setVerifiedDiscoveries(finderRes.discoveries || []);
+      }
     } catch (e: any) {
       setErrorMsg(e?.message || 'Unable to fetch financial news, video & podcast feed.');
     } finally {
@@ -218,15 +240,24 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
     setErrorMsg(null);
     setVetStatusBanner(null);
     try {
-      const [{ status, feed }, uploads] = await Promise.all([
+      const [{ status, feed }, uploads, finderSweepRes] = await Promise.all([
         triggerMediaEngineSweep(),
-        readCommunityVideosFromCloud()
+        readCommunityVideosFromCloud(),
+        triggerDataFinderSweep({ includeWebSearch: true }).catch(() => null)
       ]);
       applyFeedPayload(feed);
       setEngineStatus(status);
       setCommunityUploads(uploads);
+      if (finderSweepRes) {
+        setFinderSummary(finderSweepRes.summary);
+        setVerifiedDiscoveries(finderSweepRes.discoveries || []);
+      }
       if (status.lastCycle) {
-        setVetStatusBanner(status.lastCycle.note);
+        setVetStatusBanner(
+          finderSweepRes
+            ? `${status.lastCycle.note} · ${finderSweepRes.summary.lastSweepNote}`
+            : status.lastCycle.note
+        );
       }
     } catch (e: any) {
       setErrorMsg(e?.message || 'Unable to execute discovery & verification sweep.');
@@ -584,11 +615,27 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
               {engineStatus?.lastCycle
                 ? ` · ${engineStatus.lastCycle.financeItemsAccepted} Items · ${engineStatus.lastCycle.tickersTaggedCount} Tickers Tagged`
                 : ''}
+              {finderSummary
+                ? ` · ${finderSummary.newTodayCount} New · ${finderSummary.updatedTodayCount} Updated · ${finderSummary.corroboratedCount} Multi-Source Verified`
+                : ''}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('AI_VIDEO_NEWS')}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              selectedCategory === 'AI_VIDEO_NEWS'
+                ? 'bg-sky-500/20 border-sky-400/60 text-sky-300'
+                : 'bg-stone-900 hover:bg-stone-800 border-stone-700 text-stone-200'
+            }`}
+          >
+            <Video className="w-3.5 h-3.5 text-sky-400" />
+            <span>AI Video Broadcast</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setSelectedCategory('COMMUNITY_UPLOADS')}
@@ -750,6 +797,78 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
         />
       )}
 
+      {/* AI Video & Audio Broadcast Watch View */}
+      {selectedCategory === 'AI_VIDEO_NEWS' ? (
+        <BroadcastWatchPortal
+          stocks={stocks}
+          onInspectTicker={onInspectTicker}
+          onOpenChart={onOpenChart}
+        />
+      ) : (
+      <>
+      {/* Newly Verified Web Discoveries Ribbon */}
+      {verifiedDiscoveries.length > 0 && (
+        <div className="p-3 rounded-xl bg-stone-950/85 border border-stone-800 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div className="flex items-center gap-1.5 text-sky-300 font-semibold">
+              <Compass className="w-3.5 h-3.5" />
+              <span>Verified Market Discoveries &amp; Guided Breakdowns</span>
+            </div>
+            {finderSummary && (
+              <span className="text-[11px] text-stone-400 tabular-nums">
+                {finderSummary.newTodayCount} New Discovery · {finderSummary.updatedTodayCount} Updated · {finderSummary.corroboratedCount} Verified Across Sources
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {verifiedDiscoveries.slice(0, 3).map((disc) => (
+              <div
+                key={disc.id}
+                className="bg-stone-900/70 border border-stone-800/80 rounded-lg p-2.5 flex flex-col justify-between gap-2"
+              >
+                <div className="space-y-1">
+                  <div className="text-[10px] font-mono text-stone-400 flex items-center gap-1.5">
+                    <span
+                      className={
+                        disc.noveltyStatus === 'NEW_EVENT'
+                          ? 'text-emerald-300 font-semibold'
+                          : disc.noveltyStatus === 'MATERIAL_UPDATE'
+                          ? 'text-amber-300 font-semibold'
+                          : 'text-sky-300 font-semibold'
+                      }
+                    >
+                      {disc.noveltyStatus === 'NEW_EVENT'
+                        ? 'New Discovery'
+                        : disc.noveltyStatus === 'MATERIAL_UPDATE'
+                        ? 'Material Update'
+                        : 'Verified Across Sources'}
+                    </span>
+                    <span>·</span>
+                    <span className="truncate">{disc.corroboratingSources[0] || disc.sector}</span>
+                  </div>
+                  <div className="text-xs font-semibold text-white line-clamp-2 leading-snug">
+                    {disc.title}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[10px] font-mono text-stone-400 truncate">
+                    {disc.symbols.slice(0, 3).join(' · ') || disc.sector}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openDeepDive(disc.deepDive)}
+                    className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    <span>Open Deep-Dive</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main Split Reader Layout */}
       {isLoading ? (
         <div className="py-20 rounded-xl border border-stone-800 bg-stone-950/70 flex flex-col items-center justify-center gap-3 text-xs font-mono text-stone-400">
@@ -900,11 +1019,42 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                     tickerSentimentTrends['NEPSE'] ||
                     null;
 
+                  const itemTakeaways =
+                    item.kind === 'ARTICLE'
+                      ? item.article.takeaways
+                      : item.kind === 'AGM_VIDEO'
+                      ? item.agm.keyResolutions
+                      : item.kind === 'VETTED_YOUTUBE'
+                      ? item.video.claimChecks?.map((c) => c.claim)
+                      : item.kind === 'PODCAST'
+                      ? item.podcast.keyTopics
+                      : item.kind === 'PUBLICATION'
+                      ? item.publication.bulletPoints
+                      : undefined;
+
+                  const itemSentiment =
+                    item.kind === 'ARTICLE'
+                      ? item.article.sentiment
+                      : item.kind === 'AGM_VIDEO'
+                      ? item.agm.verdict === 'VERIFIED'
+                        ? 'BULLISH'
+                        : item.agm.verdict === 'NEEDS_CAUTION'
+                        ? 'BEARISH'
+                        : undefined
+                      : undefined;
+
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setSelectedItemId(item.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedItemId(item.id);
+                        }
+                      }}
                       className={`w-full text-left p-3.5 space-y-1.5 transition-colors cursor-pointer block ${
                         isSelected ? 'bg-sky-500/10' : 'hover:bg-stone-900/70'
                       }`}
@@ -936,11 +1086,35 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                           <p className="text-xs text-stone-400 line-clamp-2 leading-relaxed">
                             {item.summary}
                           </p>
-                          {item.symbols.length > 0 && (
-                            <div className="text-[11px] font-mono text-stone-400 truncate">
-                              {item.symbols.slice(0, 5).join(' · ')}
-                            </div>
-                          )}
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            {item.symbols.length > 0 ? (
+                              <div className="text-[11px] font-mono text-stone-400 truncate">
+                                {item.symbols.slice(0, 5).join(' · ')}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] font-mono text-stone-500">Market Overview</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openNewsItemDeepDive({
+                                  kind: item.kind,
+                                  title: item.title,
+                                  summary: item.summary,
+                                  sourceLabel: item.sourceLabel,
+                                  dateLabel: item.dateLabel,
+                                  sentiment: itemSentiment,
+                                  symbols: item.symbols,
+                                  takeaways: itemTakeaways
+                                });
+                              }}
+                              className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <GitBranch className="w-2.5 h-2.5" />
+                              <span>Explain</span>
+                            </button>
+                          </div>
                         </div>
 
                         <TickerSentimentSparkline
@@ -948,7 +1122,7 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
                           fallbackSymbol={primarySymbol}
                         />
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -957,6 +1131,52 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
 
           {/* Center Full In-App Reader & Embedded Player */}
           <div className="lg:col-span-7 xl:col-span-5 rounded-xl border border-stone-800 bg-stone-950/90 min-h-[540px] max-h-[840px] overflow-y-auto p-4 sm:p-6 no-scrollbar">
+            {activeItem && (
+              <div className="mb-4 pb-3 border-b border-stone-800/80 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-stone-400">
+                  New to this topic? View how it connects to NEPSE sectors and your watchlist
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openNewsItemDeepDive({
+                      kind: activeItem.kind,
+                      title: activeItem.title,
+                      summary: activeItem.summary,
+                      sourceLabel: activeItem.sourceLabel,
+                      dateLabel: activeItem.dateLabel,
+                      sentiment:
+                        activeItem.kind === 'ARTICLE'
+                          ? activeItem.article.sentiment
+                          : activeItem.kind === 'AGM_VIDEO'
+                          ? activeItem.agm.verdict === 'VERIFIED'
+                            ? 'BULLISH'
+                            : activeItem.agm.verdict === 'NEEDS_CAUTION'
+                            ? 'BEARISH'
+                            : undefined
+                          : undefined,
+                      symbols: activeItem.symbols,
+                      takeaways:
+                        activeItem.kind === 'ARTICLE'
+                          ? activeItem.article.takeaways
+                          : activeItem.kind === 'AGM_VIDEO'
+                          ? activeItem.agm.keyResolutions
+                          : activeItem.kind === 'VETTED_YOUTUBE'
+                          ? activeItem.video.claimChecks?.map((c) => c.claim)
+                          : activeItem.kind === 'PODCAST'
+                          ? activeItem.podcast.keyTopics
+                          : activeItem.kind === 'PUBLICATION'
+                          ? activeItem.publication.bulletPoints
+                          : undefined
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 font-mono text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  <span>Open Visual Deep-Dive</span>
+                </button>
+              </div>
+            )}
             {!activeItem ? (
               <div className="py-24 text-center text-xs font-mono text-stone-500">
                 Select any briefing on the left to watch verified videos, listen to podcasts, inspect community uploads, or read official notices in-app.
@@ -1019,6 +1239,8 @@ export const NepseNewsWorkspace: React.FC<Props> = ({
             />
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );
