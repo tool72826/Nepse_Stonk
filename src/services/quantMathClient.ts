@@ -7,7 +7,8 @@ import type {
   StrategyBlueprint,
   BacktestResultPayload,
   WalkForwardConfig,
-  WalkForwardResultPayload
+  WalkForwardResultPayload,
+  InstitutionalStrategyDeskPayload
 } from '../types/researchAndStrategy';
 
 export type TechnicalTimeFrame = '5M' | '1H' | '4H' | '1D' | '1W' | '1M_MONTH';
@@ -156,3 +157,21 @@ export async function fetchBackendTechnicalSeries(
   }
   return res.json();
 }
+
+export async function fetchInstitutionalPlaybooks(
+  watchlistSymbols: string[] = [],
+  signal?: AbortSignal
+): Promise<InstitutionalStrategyDeskPayload> {
+  const res = await fetch('/api/strategy/playbooks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ watchlistSymbols }),
+    signal
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error || `Failed to load Strategy Desk playbooks (${res.status})`);
+  }
+  return res.json();
+}
+

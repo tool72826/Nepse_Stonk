@@ -10,7 +10,7 @@ import {
   Activity
 } from 'lucide-react';
 import type {
-  CommonDataLanguagePayload,
+  FactorRiskDecompositionPayload,
   IntelligencePortfolioInput,
   RiskCopilotResponse,
   StressScenarioPresetId,
@@ -20,7 +20,7 @@ import { askRiskCopilot, formatNprCompact } from '../../services/intelligenceCor
 
 interface Props {
   portfolio: IntelligencePortfolioInput;
-  commonData: CommonDataLanguagePayload | null;
+  baselineRisk: FactorRiskDecompositionPayload | null;
   activeStressResult: StressSimulationResult | null;
   onApplyScenarioPreset: (presetId: StressScenarioPresetId) => void;
   onInspectTicker: (symbol: string) => void;
@@ -28,15 +28,15 @@ interface Props {
 }
 
 const QUICK_RISK_PROMPTS = [
-  'Which holding drives the largest share of my portfolio climate and tail risk?',
-  'How vulnerable are my hydropower and insurance positions to monsoon flood or dry-flow shocks?',
-  'What changes if Nepal Rastra Bank raises policy rates by +150 bps?',
-  'Where can I reduce hidden correlation overlap and exit liquidity bottlenecks?'
+  'Which holding drives the largest share of my portfolio tail risk and volatility?',
+  'What happens to my positions if Nepal Rastra Bank raises policy rates by +150 bps?',
+  'Where can I reduce hidden correlation overlap across my portfolio holdings?',
+  'Which stocks face liquidity bottlenecks or -10% circuit-lock risk in a market freeze?'
 ];
 
 export const RiskCopilotPanel: React.FC<Props> = ({
   portfolio,
-  commonData,
+  baselineRisk,
   activeStressResult,
   onApplyScenarioPreset,
   onInspectTicker,
@@ -77,20 +77,20 @@ export const RiskCopilotPanel: React.FC<Props> = ({
             <div>
               <h3 className="text-sm font-semibold text-white">Risk OS Copilot</h3>
               <p className="text-xs text-stone-400">
-                Ask questions grounded in your active Common Data Language exposures, Monte Carlo tail metrics, and Nepal hazard feeds
+                Ask questions grounded in your active factor attribution, correlation overlap, exit liquidity, and Monte Carlo tail metrics
               </p>
             </div>
           </div>
 
-          {commonData && (
+          {baselineRisk && (
             <div className="text-[11px] font-mono text-stone-300 tabular-nums">
-              {commonData.portfolioName} · NAV {formatNprCompact(commonData.totalPortfolioValueNpr)} · VaR95{' '}
-              <span className="text-rose-400">-{commonData.var95DailyPct.toFixed(2)}%</span>
+              {portfolio.name} · NAV {formatNprCompact(baselineRisk.totalPortfolioValueNpr)} · VaR95{' '}
+              <span className="text-rose-400">-{baselineRisk.var95DailyPct.toFixed(2)}%</span>
             </div>
           )}
         </div>
 
-        {/* Starter Question Pills */}
+        {/* Starter Question Prompts */}
         <div className="flex flex-wrap gap-1.5">
           {QUICK_RISK_PROMPTS.map((prompt) => (
             <button
@@ -117,7 +117,7 @@ export const RiskCopilotPanel: React.FC<Props> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask about your VaR, climate/flood exposure, NRB rate shock, or exit liquidity..."
+            placeholder="Ask about portfolio VaR, factor concentration, NRB rate shock, or exit liquidity..."
             disabled={isLoading}
             className="flex-1 bg-stone-950 border border-stone-800 focus:border-sky-500 rounded-md px-3 py-2 text-xs font-mono text-white placeholder-stone-500 outline-none"
           />

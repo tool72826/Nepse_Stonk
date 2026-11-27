@@ -6,7 +6,6 @@ import {
   ArrowUpRight,
   Bot,
   CandlestickChart,
-  CloudRain,
   GitCompareArrows,
   Layers,
   ShieldAlert,
@@ -14,7 +13,6 @@ import {
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
-  CommonDataLanguagePayload,
   FactorRiskDecompositionPayload,
   IntelligencePortfolioInput,
   LookbackWindowDays,
@@ -26,21 +24,14 @@ import type {
 import { formatNprCompact } from '../../services/intelligenceCoreService';
 import { ShockSensitivityHeatmap } from './ShockSensitivityHeatmap';
 import { WatchlistCorrelationMatrix } from './WatchlistCorrelationMatrix';
-import { ClimateAndEventRiskPanel } from './ClimateAndEventRiskPanel';
 import { RiskCopilotPanel } from './RiskCopilotPanel';
 
-export type RiskOsStageTab = 'RISK_STRESS' | 'CLIMATE_EXPOSURE' | 'CORRELATION_MATRIX' | 'RISK_COPILOT';
+export type RiskOsStageTab = 'RISK_STRESS' | 'CORRELATION_MATRIX' | 'RISK_COPILOT';
 
 interface Props {
   activeStageTab: RiskOsStageTab;
   onSelectStageTab: (tab: RiskOsStageTab) => void;
   activePortfolio: IntelligencePortfolioInput;
-  commonData: CommonDataLanguagePayload | null;
-  isLoadingCommonData: boolean;
-  commonDataError: string | null;
-  onRetryCommonData: () => void;
-  onRefreshExogenous?: () => void;
-  isRefreshingExogenous?: boolean;
   risk: FactorRiskDecompositionPayload | null;
   isLoadingRisk: boolean;
   riskError: string | null;
@@ -84,12 +75,6 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
   activeStageTab,
   onSelectStageTab,
   activePortfolio,
-  commonData,
-  isLoadingCommonData,
-  commonDataError,
-  onRetryCommonData,
-  onRefreshExogenous,
-  isRefreshingExogenous = false,
   risk,
   isLoadingRisk,
   riskError,
@@ -245,18 +230,6 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
         </button>
         <button
           type="button"
-          onClick={() => onSelectStageTab('CLIMATE_EXPOSURE')}
-          className={`px-3.5 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-            activeStageTab === 'CLIMATE_EXPOSURE'
-              ? 'bg-sky-500 text-black font-semibold'
-              : 'bg-stone-950 text-stone-300 hover:text-white border border-stone-800'
-          }`}
-        >
-          <CloudRain className="w-3.5 h-3.5" />
-          <span>Climate &amp; Event Risk</span>
-        </button>
-        <button
-          type="button"
           onClick={() => onSelectStageTab('CORRELATION_MATRIX')}
           className={`px-3.5 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
             activeStageTab === 'CORRELATION_MATRIX'
@@ -283,8 +256,6 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
       <div className="text-[11px] font-mono text-stone-400 px-2 tabular-nums">
         {activeStageTab === 'CORRELATION_MATRIX'
           ? `Watchlist ${watchlistSymbols.length} tickers · ${lookbackDays}D historical lookback`
-          : activeStageTab === 'CLIMATE_EXPOSURE'
-          ? `Common Data Language · ${commonData?.climateSummary.overallClimateRiskGrade || 'ACTIVE'} Climate Profile`
           : activeStageTab === 'RISK_COPILOT'
           ? `Grounded Q&A · ${activePortfolio.positions.length} active positions`
           : `Active Lookback ${lookbackDays}D · Student-t ν=${stress?.studentTDof ?? 5}`}
@@ -292,35 +263,13 @@ export const RiskOsAnalyticsStage: React.FC<Props> = ({
     </div>
   );
 
-  if (activeStageTab === 'CLIMATE_EXPOSURE') {
-    return (
-      <div className="space-y-4">
-        {tabNavigation}
-        <ClimateAndEventRiskPanel
-          commonData={commonData}
-          isLoading={isLoadingCommonData}
-          error={commonDataError}
-          onRetry={onRetryCommonData}
-          onRefreshExogenous={onRefreshExogenous}
-          isRefreshingExogenous={isRefreshingExogenous}
-          onRunClimateStress={(presetId) => {
-            onSelectScenarioColumn?.(presetId);
-            onSelectStageTab('RISK_STRESS');
-          }}
-          onInspectTicker={onInspectTicker}
-          onOpenChart={onOpenChart}
-        />
-      </div>
-    );
-  }
-
   if (activeStageTab === 'RISK_COPILOT') {
     return (
       <div className="space-y-4">
         {tabNavigation}
         <RiskCopilotPanel
           portfolio={activePortfolio}
-          commonData={commonData}
+          baselineRisk={risk}
           activeStressResult={stress}
           onApplyScenarioPreset={(presetId) => {
             onSelectScenarioColumn?.(presetId);

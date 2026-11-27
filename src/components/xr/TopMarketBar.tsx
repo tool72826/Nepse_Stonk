@@ -4,11 +4,9 @@ import {
   TrendingUp,
   TrendingDown,
   FileText,
-  BarChart3,
   RefreshCw,
   X,
   Home,
-  CandlestickChart,
   Layers,
   Newspaper,
   GitBranch,
@@ -23,9 +21,7 @@ import { useClickOutside, useEscapeToClose } from '../../hooks/useOverlayDismiss
 
 export type AppNavSection =
   | 'home'
-  | 'technical_chart'
   | 'brokers'
-  | 'analytics'
   | 'news'
   | 'video_news'
   | 'strategy_lab'
@@ -125,16 +121,9 @@ export const TopMarketBar: React.FC<Props> = ({
     {
       id: 'home',
       label: 'Market',
-      tooltipTitle: 'Home · Market',
-      description: 'Stock Screener, Watchlist & Single-Stock Inspector',
+      tooltipTitle: 'Market · Screener & Heatmap',
+      description: 'Stock Screener, Market Heatmap, Watchlist & Slide-Over Chart Drawer',
       icon: Home
-    },
-    {
-      id: 'technical_chart',
-      label: 'Terminal',
-      tooltipTitle: 'Terminal · Charts',
-      description: 'TradingView Interactive Technical Charting Desk',
-      icon: CandlestickChart
     },
     {
       id: 'brokers',
@@ -142,13 +131,6 @@ export const TopMarketBar: React.FC<Props> = ({
       tooltipTitle: 'Brokers · Floor Sheet',
       description: 'Live Floor Sheet & Broker Money Flow Analytics',
       icon: Layers
-    },
-    {
-      id: 'analytics',
-      label: 'Analytics',
-      tooltipTitle: 'Analytics',
-      description: 'Heatmap, Correlation, Volatility, Rotation & Movers',
-      icon: BarChart3
     },
     {
       id: 'news',
@@ -167,15 +149,15 @@ export const TopMarketBar: React.FC<Props> = ({
     {
       id: 'strategy_lab',
       label: 'Strategy',
-      tooltipTitle: 'Strategy Lab',
-      description: 'Blueprint Strategy Compiler, Backtest & Walk-Forward Engine',
+      tooltipTitle: 'Institutional Strategy Desk',
+      description: 'Audited NEPSE Quant Playbooks, Benchmarks & Live Allocations',
       icon: GitBranch
     },
     {
       id: 'intelligence',
       label: 'Pulse',
       tooltipTitle: 'Market Pulse',
-      description: 'Narrative NEPSE Ecosystem Stories, Broker Clusters & Guided Deep-Dives',
+      description: 'Zero-Parameter Predicted Movers, Sector Rotation & Watchlist Alerts',
       icon: Compass
     },
     {

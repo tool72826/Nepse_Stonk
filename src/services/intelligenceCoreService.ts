@@ -154,6 +154,7 @@ export async function fetchProcessedMarketBriefing(params?: {
   portfolio?: IntelligencePortfolioInput;
   focusSymbol?: string;
   horizon?: LearningHorizon;
+  watchlistSymbols?: string[];
 }): Promise<ProcessedMarketBriefingPayload> {
   const res = await fetch('/api/pulse/briefing', {
     method: 'POST',

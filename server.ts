@@ -37,6 +37,7 @@ import {
   runBacktestServer,
   runWalkForwardServer
 } from "./server/services/backtestEngine.ts";
+import { generateInstitutionalPlaybooksServer } from "./server/services/institutionalStrategyEngine.ts";
 import type { PriceAdjustmentMode } from "./src/utils/priceAdjuster.ts";
 import {
   getIntelligenceLearningState,
@@ -877,11 +878,27 @@ Return ONLY valid JSON.`;
       const focusSymbol = req.body?.focusSymbol ? String(req.body.focusSymbol).trim().toUpperCase() : undefined;
       const rawH = String(req.body?.horizon || "5D").toUpperCase();
       const horizon = rawH === "1D" || rawH === "20D" ? rawH : "5D";
-      const payload = await buildProcessedMarketBriefingServer({ portfolio, focusSymbol, horizon });
+      const watchlistSymbols = Array.isArray(req.body?.watchlistSymbols)
+        ? req.body.watchlistSymbols.map((s: unknown) => String(s).trim().toUpperCase()).filter(Boolean)
+        : undefined;
+      const payload = await buildProcessedMarketBriefingServer({ portfolio, focusSymbol, horizon, watchlistSymbols });
       res.json(payload);
     } catch (e: any) {
       console.error("[MarketPulse API] briefing error:", e);
       res.status(500).json({ error: e?.message || "Failed to load market pulse briefing." });
+    }
+  });
+
+  app.post("/api/strategy/playbooks", async (req, res) => {
+    try {
+      const watchlistSymbols = Array.isArray(req.body?.watchlistSymbols)
+        ? req.body.watchlistSymbols.map((s: unknown) => String(s).trim().toUpperCase()).filter(Boolean)
+        : [];
+      const payload = await generateInstitutionalPlaybooksServer(watchlistSymbols);
+      res.json(payload);
+    } catch (e: any) {
+      console.error("[StrategyDesk API] playbooks error:", e);
+      res.status(500).json({ error: e?.message || "Failed to compute Institutional Strategy Desk playbooks." });
     }
   });
 

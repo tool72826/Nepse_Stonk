@@ -505,3 +505,75 @@ export interface WalkForwardResultPayload {
     foldIndex: number;
   }>;
 }
+
+export type InstitutionalPlaybookStatus = 'ACTIVE_FIT' | 'SELECTIVE' | 'STANDBY';
+
+export interface PlaybookAllocationRow {
+  symbol: string;
+  name: string;
+  sector: string;
+  targetWeightPct: number;
+  ltp: number;
+  changePercent: number;
+  actionBias: 'BUY' | 'ACCUMULATE' | 'HOLD';
+  entryBandLabel: string;
+  invalidationLevelNpr: number;
+  targetHorizonLabel: string;
+  convictionPct: number;
+  adtv20dNpr: number;
+  catalystSummary: string;
+}
+
+export interface PlaybookEquityPoint {
+  date: string;
+  strategyEquity: number;
+  benchmarkEquity: number;
+  drawdownPct: number;
+}
+
+export interface PlaybookRebalanceTrade {
+  id: string;
+  date: string;
+  symbol: string;
+  action: 'ENTRY' | 'REBALANCE' | 'EXIT';
+  priceNpr: number;
+  netReturnPct: number | null;
+  feesNpr: number;
+  note: string;
+}
+
+export interface InstitutionalPlaybookPayload {
+  id: string;
+  title: string;
+  categoryLabel: string;
+  thesis: string;
+  regimeFitStatus: InstitutionalPlaybookStatus;
+  regimeFitReason: string;
+  horizonLabel: string;
+  capacityLabel: string;
+  riskBudgetLabel: string;
+  metrics: {
+    netCagrPct: number;
+    netReturn1yPct: number;
+    benchmarkReturn1yPct: number;
+    sharpeRatio: number;
+    sortinoRatio: number;
+    calmarRatio: number;
+    maxDrawdownPct: number;
+    winRatePct: number;
+    profitFactor: number;
+    annualTurnoverPct: number;
+    costDragPct: number;
+  };
+  allocations: PlaybookAllocationRow[];
+  equityCurve: PlaybookEquityPoint[];
+  recentTrades: PlaybookRebalanceTrade[];
+}
+
+export interface InstitutionalStrategyDeskPayload {
+  computedAt: string;
+  asOfDate: string;
+  marketRegimeLabel: string;
+  playbooks: InstitutionalPlaybookPayload[];
+}
+

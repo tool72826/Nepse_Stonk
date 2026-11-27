@@ -1,37 +1,38 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Compass,
-  Globe,
+  RefreshCw,
   Search,
-  ChevronDown,
-  ChevronUp,
-  BookOpen,
-  CandlestickChart,
-  Building2,
-  ShieldCheck,
-  AlertTriangle,
-  HelpCircle,
   Send,
+  TrendingUp,
+  TrendingDown,
+  ShieldAlert,
+  Sparkles,
+  CandlestickChart,
+  Layers,
+  Building2,
+  ArrowRight,
+  HelpCircle,
   Loader2,
-  Landmark,
-  GitBranch
+  Globe,
+  Star,
+  Activity
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
-  DeepDiveContent,
+  DiscoveryCategory,
   MarketGuideAnswerPayload,
+  PredictedMoverSignal,
   ProcessedMarketBriefingPayload
 } from '../../types/intelligenceCore';
 import {
-  askMarketGuide,
   buildWatchlistPortfolioInput,
   fetchProcessedMarketBriefing,
+  askMarketGuide,
   loadDematPortfolioInput,
   triggerDataFinderSweep
 } from '../../services/intelligenceCoreService';
-import { auth, syncVerifiedMarketBriefingsToCloud } from '../../lib/firebase';
 import { useDeepDive } from '../../context/DeepDiveContext';
-import { buildDeepDiveForBrokerCluster } from '../../utils/deepDiveSynthesizer';
 
 interface Props {
   stocks: NepseStock[];
@@ -44,46 +45,28 @@ interface Props {
   onOpenFullPulse?: () => void;
 }
 
-type StoryThemeId =
-  | 'ALL'
-  | 'WORLD_EVENT'
-  | 'ECOSYSTEM_MOVE'
-  | 'BROKER_CLUSTER'
-  | 'VERIFIED_DISCOVERY'
-  | 'SECTOR_LINK';
+type PulseSectionTab = 'MOVERS' | 'SECTOR_FLOW' | 'WATCHLIST_NEWS';
+type NewsCategoryFilter = 'ALL' | DiscoveryCategory;
 
-interface NarrativeStoryCardData {
-  id: string;
-  theme: Exclude<StoryThemeId, 'ALL'>;
-  themeLabel: string;
-  verificationText: string;
-  verificationTone: 'emerald' | 'sky' | 'amber' | 'neutral';
-  dateLabel: string;
-  headline: string;
-  leadSummary: string;
-  whyItMatters: string;
-  expandedDetails: string[];
-  symbols: string[];
-  brokerNo?: number;
-  brokerNetFlowCrores?: number;
-  sources: string[];
-  deepDive: DeepDiveContent;
+const NEWS_FILTERS: Array<{ id: NewsCategoryFilter; label: string }> = [
+  { id: 'ALL', label: 'All Updates' },
+  { id: 'DIVIDEND_AGM', label: 'Dividends & AGM' },
+  { id: 'EARNINGS', label: 'Quarterly Profit' },
+  { id: 'POLICY_MACRO', label: 'NRB & Policy' },
+  { id: 'IPO_RIGHTS', label: 'IPO, Rights & Notices' },
+  { id: 'PROJECT_EXPANSION', label: 'Sector & Projects' }
+];
+
+const STARTER_QUESTIONS = [
+  'Which sectors are seeing the strongest smart-money rotation this week?',
+  'Which stocks in my watchlist look extended or carry thin liquidity risk?',
+  'How does current NRB bank liquidity affect Commercial Banks vs Hydropower?'
+];
+
+function formatAdtvCompact(adtvNpr: number): string {
+  if (adtvNpr >= 10_000_000) return `रू ${(adtvNpr / 10_000_000).toFixed(2)} Cr`;
+  return `रू ${(adtvNpr / 100_000).toFixed(1)} L`;
 }
-
-const THEME_TABS: Array<{ id: StoryThemeId; label: string }> = [
-  { id: 'ALL', label: 'All Stories' },
-  { id: 'WORLD_EVENT', label: 'Weather & Events' },
-  { id: 'ECOSYSTEM_MOVE', label: 'Ecosystem Moves' },
-  { id: 'BROKER_CLUSTER', label: 'Broker Clusters' },
-  { id: 'VERIFIED_DISCOVERY', label: 'Verified News' },
-  { id: 'SECTOR_LINK', label: 'Market Connections' }
-];
-
-const STARTER_GUIDE_QUESTIONS = [
-  'Why do large brokers cross-match trades on the NEPSE floorsheet?',
-  'How do Nepal Rastra Bank interest rates move banks and hydro stocks?',
-  'Which stocks in my watchlist show steady demand without thin-liquidity risk?'
-];
 
 export const MarketPulse: React.FC<Props> = ({
   stocks,
@@ -91,26 +74,25 @@ export const MarketPulse: React.FC<Props> = ({
   onInspectTicker,
   onOpenChart,
   onOpenBroker,
+  onOpenRiskOs,
   compact = false,
   onOpenFullPulse
 }) => {
   const { openDeepDive } = useDeepDive();
 
   const [briefing, setBriefing] = useState<ProcessedMarketBriefingPayload | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
   const [isSweepingWeb, setIsSweepingWeb] = useState(false);
-  const [sweepNotice, setSweepNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const [activeTheme, setActiveTheme] = useState<StoryThemeId>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [compactCollapsed, setCompactCollapsed] = useState(false);
+  const [activeTab, setActiveTab] = useState<PulseSectionTab>('MOVERS');
+  const [newsFilter, setNewsFilter] = useState<NewsCategoryFilter>('ALL');
+  const [searchText, setSearchText] = useState('');
 
-  // Plain-English Market Guide state
-  const [guideQuestion, setGuideQuestion] = useState('');
+  // Market Guide interactive Q&A
+  const [question, setQuestion] = useState('');
+  const [isAsking, setIsAsking] = useState(false);
   const [guideAnswer, setGuideAnswer] = useState<MarketGuideAnswerPayload | null>(null);
-  const [isAskingGuide, setIsAskingGuide] = useState(false);
   const [guideError, setGuideError] = useState<string | null>(null);
 
   const activePortfolio = useMemo(() => {
@@ -119,946 +101,949 @@ export const MarketPulse: React.FC<Props> = ({
     return buildWatchlistPortfolioInput(watchlistSymbols, stocks, 1_000_000);
   }, [stocks, watchlistSymbols]);
 
+  const watchlistSig = useMemo(
+    () => watchlistSymbols.map((s) => s.trim().toUpperCase()).sort().join(','),
+    [watchlistSymbols]
+  );
+
   const loadBriefing = useCallback(async () => {
     setIsLoading(true);
-    setErrorMsg(null);
+    setError(null);
     try {
       const payload = await fetchProcessedMarketBriefing({
         portfolio: activePortfolio,
-        horizon: '5D'
+        horizon: '5D',
+        watchlistSymbols
       });
       setBriefing(payload);
-      if (auth.currentUser?.emailVerified && payload.discoveries?.length > 0) {
-        void syncVerifiedMarketBriefingsToCloud(payload.discoveries).catch(() => {});
-      }
     } catch (e: any) {
-      setErrorMsg(e?.message || 'Unable to load Market Pulse briefings right now.');
+      setError(e?.message || 'Unable to load Market Pulse.');
     } finally {
       setIsLoading(false);
     }
-  }, [activePortfolio]);
+  }, [activePortfolio, watchlistSymbols, watchlistSig]);
 
   useEffect(() => {
     void loadBriefing();
   }, [loadBriefing]);
 
-  const handleRunWebSweep = async () => {
+  const handleRefreshWebFinder = async () => {
     setIsSweepingWeb(true);
-    setSweepNotice(null);
     try {
-      const sweepRes = await triggerDataFinderSweep({
-        query: searchQuery.trim() || undefined,
-        includeWebSearch: true
-      });
-      const updated = await fetchProcessedMarketBriefing({
-        portfolio: activePortfolio,
-        horizon: '5D'
-      });
-      setBriefing(updated);
-      setSweepNotice(sweepRes.summary.lastSweepNote || 'Checked latest NEPSE notices and market updates.');
-      if (auth.currentUser?.emailVerified && updated.discoveries?.length > 0) {
-        void syncVerifiedMarketBriefingsToCloud(updated.discoveries).catch(() => {});
-      }
+      await triggerDataFinderSweep({ includeWebSearch: true });
+      await loadBriefing();
     } catch (e: any) {
-      setSweepNotice(e?.message || 'Unable to scan live web sources right now.');
+      setError(e?.message || 'Unable to refresh market updates.');
     } finally {
       setIsSweepingWeb(false);
     }
   };
 
-  const handleAskGuide = async (rawQuery: string) => {
-    const q = rawQuery.trim();
-    if (!q) return;
-    setGuideQuestion(q);
-    setIsAskingGuide(true);
+  const handleAskGuide = async (customQuery?: string) => {
+    const q = (customQuery ?? question).trim();
+    if (!q || isAsking) return;
+    setIsAsking(true);
     setGuideError(null);
     try {
-      const answer = await askMarketGuide({
-        query: q,
-        portfolio: activePortfolio
-      });
-      setGuideAnswer(answer);
+      const res = await askMarketGuide({ query: q, portfolio: activePortfolio });
+      setGuideAnswer(res);
+      if (!customQuery) setQuestion('');
     } catch (e: any) {
-      setGuideError(e?.message || 'Market Guide could not answer right now.');
+      setGuideError(e?.message || 'Unable to answer right now.');
     } finally {
-      setIsAskingGuide(false);
+      setIsAsking(false);
     }
   };
 
-  const stories = useMemo<NarrativeStoryCardData[]>(() => {
+  const filteredDiscoveries = useMemo(() => {
     if (!briefing) return [];
-    const list: NarrativeStoryCardData[] = [];
-
-    // 1. Verified Discoveries -> VERIFIED_DISCOVERY stories
-    for (const disc of briefing.discoveries.slice(0, 8)) {
-      const vTone =
-        disc.verificationStatus === 'NEEDS_CAUTION'
-          ? 'amber'
-          : disc.verificationStatus === 'CONFIRMED_OFFICIAL'
-          ? 'emerald'
-          : 'sky';
-      const vText =
-        disc.verificationStatus === 'CONFIRMED_OFFICIAL'
-          ? 'Confirmed Official Notice'
-          : disc.verificationStatus === 'MULTI_SOURCE_VERIFIED'
-          ? 'Verified Across Sources'
-          : disc.verificationStatus === 'NEEDS_CAUTION'
-          ? 'Developing · Use Caution'
-          : 'Single Source Report';
-
-      list.push({
-        id: `disc_${disc.id}`,
-        theme: 'VERIFIED_DISCOVERY',
-        themeLabel: 'Verified News',
-        verificationText: vText,
-        verificationTone: vTone,
-        dateLabel: disc.publishedAt || briefing.asOfDate,
-        headline: disc.title,
-        leadSummary: disc.plainSummary,
-        whyItMatters: disc.whyItMatters,
-        expandedDetails: disc.deepDive?.causalSteps?.map((s) => `${s.stepTitle}: ${s.explanation}`) || [],
-        symbols: disc.symbols || [],
-        sources: disc.corroboratingSources || ['NEPSE Feed'],
-        deepDive: disc.deepDive
-      });
-    }
-
-    // 2. Notable Broker Activity -> BROKER_CLUSTER stories
-    for (const br of briefing.notableBrokerActivity.slice(0, 5)) {
-      const flowCr = Math.abs(br.netFlowCrores).toFixed(2);
-      const isBuy = br.netFlowCrores >= 0;
-      const clusterDive = buildDeepDiveForBrokerCluster({
-        brokerNo: br.brokerNo,
-        brokerName: br.brokerName,
-        location: br.location,
-        netTurnoverLakhs: br.netFlowCrores * 100,
-        topBoughtSymbols: br.topSymbols,
-        focusSymbol: br.topSymbols[0]
-      });
-
-      list.push({
-        id: `broker_${br.brokerNo}`,
-        theme: 'BROKER_CLUSTER',
-        themeLabel: 'Broker Cluster',
-        verificationText: 'Floorsheet Confirmed',
-        verificationTone: isBuy ? 'emerald' : 'amber',
-        dateLabel: briefing.asOfDate,
-        headline: `Broker #${br.brokerNo} (${br.brokerName}) ${isBuy ? 'built net buying' : 'led active turnover'} across ${br.topSymbols.slice(0, 3).join(', ') || 'NEPSE leaders'}`,
-        leadSummary: br.plainTakeaway,
-        whyItMatters: `Concentrated desk activity (रू ${flowCr} Cr net) shows where large client orders are absorbing shares or rotating sector capital.`,
-        expandedDetails: clusterDive.causalSteps.map((s) => `${s.stepTitle}: ${s.explanation}`),
-        symbols: br.topSymbols || [],
-        brokerNo: br.brokerNo,
-        brokerNetFlowCrores: br.netFlowCrores,
-        sources: ['NEPSE Floorsheet Summary'],
-        deepDive: clusterDive
-      });
-    }
-
-    // 3. Ecosystem Moves (Strongest Setups + Caution Watch woven into stories)
-    for (const setup of briefing.topSetups.slice(0, 4)) {
-      list.push({
-        id: `setup_${setup.symbol}`,
-        theme: 'ECOSYSTEM_MOVE',
-        themeLabel: 'Healthy Demand',
-        verificationText: setup.stanceLabel,
-        verificationTone: 'emerald',
-        dateLabel: setup.watchPriceNote,
-        headline: `${setup.symbol} (${setup.name}) shows steady buyer participation in ${setup.sector}`,
-        leadSummary: setup.plainReason,
-        whyItMatters: setup.whyItMatters,
-        expandedDetails: setup.deepDive?.causalSteps?.map((s) => `${s.stepTitle}: ${s.explanation}`) || [],
-        symbols: [setup.symbol],
-        sources: ['NEPSE Live Market Feed', 'Floorsheet Depth'],
-        deepDive: setup.deepDive
-      });
-    }
-
-    for (const warn of briefing.cautionWatch.slice(0, 3)) {
-      list.push({
-        id: `caution_${warn.symbol}`,
-        theme: 'ECOSYSTEM_MOVE',
-        themeLabel: 'Liquidity Watch',
-        verificationText: warn.cautionLabel,
-        verificationTone: 'amber',
-        dateLabel: `रू ${warn.ltp.toFixed(1)} (${warn.changePercent >= 0 ? '+' : ''}${warn.changePercent.toFixed(2)}%)`,
-        headline: `${warn.symbol} requires extra patience amid ${warn.cautionLabel.toLowerCase()}`,
-        leadSummary: warn.plainReason,
-        whyItMatters: warn.whyItMatters,
-        expandedDetails: warn.deepDive?.causalSteps?.map((s) => `${s.stepTitle}: ${s.explanation}`) || [],
-        symbols: [warn.symbol],
-        sources: ['NEPSE Live Market Feed'],
-        deepDive: warn.deepDive
-      });
-    }
-
-    // 4. Plain Connections -> SECTOR_LINK stories
-    for (const conn of briefing.connections.slice(0, 6)) {
-      const isWeatherOrDisaster =
-        conn.connectionKind === 'WEATHER_HYDRO_IMPACT' || conn.connectionKind === 'DISASTER_RISK_LINK';
-      list.push({
-        id: `conn_${conn.id}`,
-        theme: isWeatherOrDisaster ? 'WORLD_EVENT' : 'SECTOR_LINK',
-        themeLabel:
-          conn.connectionKind === 'DISASTER_RISK_LINK'
-            ? 'Hazard & Insurance'
-            : conn.connectionKind === 'WEATHER_HYDRO_IMPACT'
-            ? 'Weather & Hydrology'
-            : 'Market Connection',
-        verificationText: conn.impactLevel === 'HIGH' ? 'High Relevance' : 'Ecosystem Link',
-        verificationTone: conn.connectionKind === 'DISASTER_RISK_LINK' ? 'amber' : 'sky',
-        dateLabel: briefing.asOfDate,
-        headline: conn.headline,
-        leadSummary: conn.plainSummary,
-        whyItMatters: conn.whyItMatters,
-        expandedDetails: conn.deepDive?.causalSteps?.map((s) => `${s.stepTitle}: ${s.explanation}`) || [],
-        symbols: conn.relatedSymbols || [],
-        brokerNo: conn.relatedBrokerNo,
-        sources: conn.deepDive?.corroboratingSources || ['NEPSE Market Ecosystem'],
-        deepDive: conn.deepDive
-      });
-    }
-
-    // 5. Additional Exogenous Highlights (Macro calendar, hydrology, seismic not already in connections)
-    for (const ev of (briefing.exogenousHighlights || []).slice(0, 5)) {
-      const alreadyAdded = list.some((item) => item.headline === ev.title);
-      if (alreadyAdded) continue;
-      const relSymbols = ev.affectedSymbols || [];
-      const sectorsText = ev.affectedSectors.slice(0, 3).join(', ') || 'NEPSE Broad Index';
-      const tone: NarrativeStoryCardData['verificationTone'] =
-        ev.directionImpact === 'ADVERSE'
-          ? 'amber'
-          : ev.directionImpact === 'FAVORABLE'
-          ? 'emerald'
-          : 'sky';
-
-      list.push({
-        id: `exo_${ev.id}`,
-        theme: 'WORLD_EVENT',
-        themeLabel:
-          ev.category === 'WEATHER_HYDROLOGY'
-            ? 'Hydrology & Weather'
-            : ev.category === 'SEISMIC_DISASTER' || ev.category === 'FLOOD_LANDSLIDE'
-            ? 'Disaster Alert'
-            : ev.category === 'MACRO_POLICY'
-            ? 'NRB Policy'
-            : 'Corporate Calendar',
-        verificationText: `${ev.severity} · ${ev.effectiveWindow}`,
-        verificationTone: tone,
-        dateLabel: ev.publishedAt.slice(0, 10),
-        headline: ev.title,
-        leadSummary: ev.plainSummary,
-        whyItMatters: ev.whyItMatters,
-        expandedDetails: [
-          `${ev.metricLabel}: ${ev.metricValue}`,
-          `Exposed Sectors: ${sectorsText}`
-        ],
-        symbols: relSymbols,
-        sources: [ev.sourceName],
-        deepDive: {
-          title: ev.title,
-          subtitle: `${ev.regionOrBasin} · ${ev.sourceName}`,
-          plainOverview: ev.plainSummary,
-          whyItMatters: ev.whyItMatters,
-          metricBreakdown: [
-            {
-              label: ev.metricLabel,
-              value: ev.metricValue,
-              meaning: `Observed real-world indicator reported via ${ev.sourceName}.`
-            },
-            {
-              label: 'Exposed NEPSE Sectors',
-              value: sectorsText,
-              meaning: 'Sectors directly sensitive to this hydrological, hazard, or policy shift.'
-            }
-          ],
-          causalSteps: [
-            {
-              stepTitle: 'Event Driver',
-              explanation: ev.plainSummary
-            },
-            {
-              stepTitle: 'Market Impact',
-              explanation: ev.whyItMatters
-            }
-          ],
-          evidenceNotes: [`Source: ${ev.sourceName}`, `Region: ${ev.regionOrBasin}`],
-          watchNext: [
-            'Check Risk OS → Climate & Event Risk for exact rupee sensitivity on your holdings.'
-          ],
-          relatedSymbols: relSymbols,
-          corroboratingSources: [ev.sourceName],
-          verificationStatus: 'CONFIRMED_OFFICIAL',
-          visualDiagram: {
-            diagramType: 'POLICY_RIPPLE',
-            title: `${ev.regionOrBasin} → Listed NEPSE Impact`,
-            summaryCaption: `Direct link from ${ev.title} to listed NEPSE sectors and tickers.`,
-            nodes: [
-              {
-                id: 'ex_1',
-                label: ev.regionOrBasin.slice(0, 22),
-                roleTag: ev.sourceName.slice(0, 18),
-                metricSubLabel: ev.metricValue.slice(0, 22),
-                tone: ev.directionImpact === 'ADVERSE' ? 'rose' : ev.directionImpact === 'FAVORABLE' ? 'emerald' : 'amber',
-                explanation: ev.plainSummary
-              },
-              {
-                id: 'ex_2',
-                label: (ev.affectedSectors[0] || 'NEPSE Sectors').slice(0, 22),
-                roleTag: 'Sector Transmission',
-                metricSubLabel: sectorsText.slice(0, 22),
-                tone: 'sky',
-                explanation: ev.whyItMatters
-              },
-              {
-                id: 'ex_3',
-                label: relSymbols.slice(0, 3).join(', ') || 'Portfolio',
-                roleTag: 'Key Tickers',
-                metricSubLabel: `${relSymbols.length || 1} related ticker(s)`,
-                tone: ev.directionImpact === 'FAVORABLE' ? 'emerald' : 'amber',
-                explanation: `Watch ${relSymbols.join(', ') || 'sector peers'} for price and volume follow-through.`,
-                symbol: relSymbols[0]
-              }
-            ],
-            edges: [
-              { id: 'ee1', fromId: 'ex_1', toId: 'ex_2', label: 'Physical / Policy Link', highlight: true },
-              { id: 'ee2', fromId: 'ex_2', toId: 'ex_3', label: 'Earnings & Risk', highlight: true }
-            ]
-          }
-        }
-      });
-    }
-
-    return list;
-  }, [briefing]);
-
-  const filteredStories = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return stories.filter((story) => {
-      if (activeTheme !== 'ALL' && story.theme !== activeTheme) return false;
+    const q = searchText.trim().toLowerCase();
+    return briefing.discoveries.filter((d) => {
+      if (newsFilter !== 'ALL' && d.category !== newsFilter) return false;
       if (!q) return true;
       return (
-        story.headline.toLowerCase().includes(q) ||
-        story.leadSummary.toLowerCase().includes(q) ||
-        story.whyItMatters.toLowerCase().includes(q) ||
-        story.symbols.some((s) => s.toLowerCase().includes(q)) ||
-        (story.brokerNo && String(story.brokerNo).includes(q))
+        d.title.toLowerCase().includes(q) ||
+        d.plainSummary.toLowerCase().includes(q) ||
+        d.sector.toLowerCase().includes(q) ||
+        d.symbols.some((s) => s.toLowerCase().includes(q))
       );
     });
-  }, [stories, activeTheme, searchQuery]);
+  }, [briefing, newsFilter, searchText]);
 
-  const compactSpotlightStories = useMemo(() => {
-    const picked: NarrativeStoryCardData[] = [];
-    const pickTheme = (t: Exclude<StoryThemeId, 'ALL'>) =>
-      stories.find((s) => s.theme === t && !picked.some((p) => p.id === s.id));
-    const eco = pickTheme('ECOSYSTEM_MOVE');
-    const brk = pickTheme('BROKER_CLUSTER');
-    const news = pickTheme('VERIFIED_DISCOVERY');
-    if (eco) picked.push(eco);
-    if (brk) picked.push(brk);
-    if (news) picked.push(news);
-    for (const s of stories) {
-      if (picked.length >= 3) break;
-      if (!picked.some((p) => p.id === s.id)) picked.push(s);
-    }
-    return picked;
-  }, [stories]);
-
-  // Expand the top story automatically once stories arrive for immediate storytelling clarity
-  useEffect(() => {
-    if (stories.length > 0 && Object.keys(expandedIds).length === 0) {
-      setExpandedIds({ [stories[0].id]: true });
-    }
-  }, [stories, expandedIds]);
-
-  const toggleExpanded = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  if (compact) {
-    if (isLoading && !briefing) {
-      return (
-        <section
-          aria-label="NEPSE Market Pulse Highlights"
-          className="bg-stone-900/60 border border-stone-800 rounded-lg p-3.5 animate-pulse space-y-2.5"
-        >
-          <div className="h-4 w-56 bg-stone-800 rounded" />
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-24 bg-stone-950/60 border border-stone-800/80 rounded-lg" />
-            ))}
-          </div>
-        </section>
+  const filterMoverList = useCallback(
+    (items: PredictedMoverSignal[]) => {
+      const q = searchText.trim().toLowerCase();
+      if (!q) return items;
+      return items.filter(
+        (m) =>
+          m.symbol.toLowerCase().includes(q) ||
+          m.name.toLowerCase().includes(q) ||
+          m.sector.toLowerCase().includes(q) ||
+          m.primaryCatalyst.toLowerCase().includes(q)
       );
-    }
+    },
+    [searchText]
+  );
 
-    if (!briefing || compactSpotlightStories.length === 0) return null;
-
+  // COMPACT INLINE STRIP ON MAIN MARKET VIEW
+  if (compact) {
+    const picks = briefing?.dailyTopPicks?.slice(0, 3) || [];
     return (
       <section
-        aria-label="NEPSE Market Pulse"
-        className="bg-stone-900/65 border border-stone-800 rounded-lg p-3.5 space-y-3"
+        aria-label="NEPSE Market Pulse Top Signals"
+        className="bg-stone-900/65 border border-stone-800 rounded-lg px-3.5 py-2.5 space-y-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h2 className="text-xs font-display font-bold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0">
-              <Compass className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+              <Compass className="w-3.5 h-3.5 text-sky-400" />
               <span>Market Pulse</span>
-            </h2>
-            <span className="text-stone-600 hidden sm:inline" aria-hidden="true">·</span>
-            <span className="text-xs font-mono text-sky-300 font-semibold whitespace-nowrap">
-              {briefing.marketDirectionLabel}
             </span>
-            <span className="text-stone-600 hidden md:inline" aria-hidden="true">·</span>
-            <span className="text-xs text-stone-300 truncate max-w-xl hidden md:inline">
-              {briefing.marketHeadline}
-            </span>
+            <span className="text-stone-600">·</span>
+            {briefing ? (
+              <span className="text-xs text-stone-200 truncate max-w-[680px]">
+                {briefing.marketDirectionLabel} · NRB Policy{' '}
+                <strong
+                  className={
+                    briefing.policyBackdropLabel === 'SUPPORTIVE'
+                      ? 'text-emerald-400'
+                      : briefing.policyBackdropLabel === 'TIGHTENING'
+                      ? 'text-rose-400'
+                      : 'text-amber-300'
+                  }
+                >
+                  {briefing.policyBackdropLabel}
+                </strong>
+              </span>
+            ) : (
+              <span className="text-xs text-stone-400">
+                {isLoading ? 'Generating automated market signals...' : 'Zero-parameter market intelligence'}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCompactCollapsed((v) => !v)}
-              aria-expanded={!compactCollapsed}
-              className="px-2.5 py-1 rounded bg-stone-950 hover:bg-stone-800 border border-stone-800 text-stone-300 hover:text-white text-[11px] font-mono inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>{compactCollapsed ? 'Show Stories' : 'Hide Stories'}</span>
-              {compactCollapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
-            </button>
+            {onOpenRiskOs && (
+              <button
+                type="button"
+                onClick={onOpenRiskOs}
+                className="px-2 py-1 rounded bg-stone-950 hover:bg-stone-800 border border-stone-800 text-[11px] font-mono text-stone-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ShieldAlert className="w-3 h-3 text-rose-400" />
+                <span>Risk OS</span>
+              </button>
+            )}
             {onOpenFullPulse && (
               <button
                 type="button"
                 onClick={onOpenFullPulse}
-                className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 text-[11px] font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-[11px] font-mono font-semibold text-sky-300 inline-flex items-center gap-1 cursor-pointer"
               >
-                Full Market Pulse →
+                <span>Open Full Pulse</span>
+                <ArrowRight className="w-3 h-3" />
               </button>
             )}
           </div>
         </div>
 
-        {!compactCollapsed && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
-            {compactSpotlightStories.map((story) => {
-              const isExpanded = Boolean(expandedIds[story.id]);
-              const toneClass =
-                story.verificationTone === 'emerald'
-                  ? 'text-emerald-400'
-                  : story.verificationTone === 'amber'
-                  ? 'text-amber-300'
-                  : 'text-sky-300';
-
-              return (
-                <article
-                  key={story.id}
-                  className="bg-stone-950/75 border border-stone-800/90 rounded-lg p-3.5 space-y-2 hover:border-stone-700 transition-colors"
+        {picks.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {picks.map((pick) => (
+              <div
+                key={pick.symbol}
+                className="bg-stone-950/85 hover:bg-stone-950 border border-stone-800/90 hover:border-stone-700 rounded-md px-3 py-2 flex items-center justify-between gap-2 transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() => openDeepDive(pick.deepDive)}
+                  className="text-left min-w-0 flex-1 cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-stone-400">
-                    <div className="flex items-center gap-1.5 min-w-0 truncate">
-                      <span className="text-stone-200 font-semibold">{story.themeLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className={`font-semibold truncate ${toneClass}`}>{story.verificationText}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleExpanded(story.id)}
-                      aria-expanded={isExpanded}
-                      className="text-sky-300 hover:text-sky-200 inline-flex items-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <span>{isExpanded ? 'Less' : 'Details'}</span>
-                      {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                    </button>
+                  <div className="flex items-center gap-1.5 text-xs font-mono">
+                    <span className="font-bold text-white">{pick.symbol}</span>
+                    <span className="text-stone-600">·</span>
+                    <span className="text-emerald-400 font-semibold tabular-nums">
+                      {pick.convictionScore}% conv
+                    </span>
+                    <span className="text-stone-600">·</span>
+                    <span className="text-stone-400 tabular-nums">{pick.expectedMoveRangePct}</span>
                   </div>
-
-                  <h3 className="text-[13px] font-display font-bold text-white leading-snug line-clamp-2">
-                    {story.headline}
-                  </h3>
-                  <p className="text-xs text-stone-300 leading-relaxed line-clamp-2">
-                    {story.leadSummary}
+                  <p className="text-[11px] text-stone-400 truncate mt-0.5">
+                    {pick.primaryCatalyst}
                   </p>
-
-                  {isExpanded && (
-                    <div className="pt-2 border-t border-stone-800/80 space-y-1.5 text-[11px] text-stone-300 leading-relaxed">
-                      <p>
-                        <span className="font-mono text-emerald-300 font-semibold">Why It Matters: </span>
-                        {story.whyItMatters}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="pt-2 border-t border-stone-800/60 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 min-w-0 overflow-hidden text-[10px] font-mono">
-                      {story.symbols.slice(0, 2).map((sym) => (
-                        <button
-                          key={sym}
-                          type="button"
-                          onClick={() => onInspectTicker(sym)}
-                          className="px-1.5 py-0.5 rounded bg-stone-900 hover:bg-stone-800 border border-stone-800 text-sky-300 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {sym}
-                        </button>
-                      ))}
-                      {typeof story.brokerNo === 'number' && story.brokerNo > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenBroker(story.brokerNo!)}
-                          className="px-1.5 py-0.5 rounded bg-stone-900 hover:bg-stone-800 border border-stone-800 text-amber-300 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          #{story.brokerNo}
-                        </button>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => openDeepDive(story.deepDive)}
-                      className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 font-mono text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <GitBranch className="w-3 h-3" />
-                      <span>Explain Visually</span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
+                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenChart(pick.symbol)}
+                    title={`Open Chart Drawer for ${pick.symbol}`}
+                    className="p-1.5 rounded bg-stone-900 hover:bg-stone-800 border border-stone-800 text-sky-300 cursor-pointer"
+                  >
+                    <CandlestickChart className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>
     );
   }
 
-  if (isLoading && !briefing) {
-    return (
-      <div className="space-y-4 pb-10">
-        <div className="bg-stone-900/70 border border-stone-800 rounded-lg p-6 animate-pulse space-y-3">
-          <div className="h-4 w-48 bg-stone-800 rounded" />
-          <div className="h-6 w-3/4 bg-stone-800 rounded" />
-          <div className="h-4 w-full bg-stone-800 rounded" />
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="bg-stone-900/70 border border-stone-800 rounded-lg p-5 animate-pulse space-y-3">
-              <div className="h-3 w-40 bg-stone-800 rounded" />
-              <div className="h-5 w-5/6 bg-stone-800 rounded" />
-              <div className="h-4 w-full bg-stone-800 rounded" />
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  if (errorMsg && !briefing) {
-    return (
-      <div className="bg-stone-900/70 border border-stone-800 rounded-lg p-8 text-center space-y-3">
-        <p className="text-sm font-medium text-stone-200">{errorMsg}</p>
-        <button
-          type="button"
-          onClick={() => void loadBriefing()}
-          className="px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 text-black text-xs font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Retry Market Pulse
-        </button>
-      </div>
-    );
-  }
-
-  const policyTone =
-    briefing?.policyBackdropLabel === 'SUPPORTIVE'
-      ? 'text-emerald-400'
-      : briefing?.policyBackdropLabel === 'TIGHTENING'
-      ? 'text-rose-400'
-      : 'text-amber-300';
+  // FULL MARKET PULSE VIEW
+  const bullishMovers = filterMoverList(briefing?.predictedMovers || []);
+  const bearishMovers = filterMoverList(briefing?.cautionMovers || []);
+  const dailyPicks = filterMoverList(briefing?.dailyTopPicks || []);
 
   return (
-    <div className="space-y-5 pb-12">
+    <div className="space-y-4">
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3.5">
-        <div className="space-y-1">
-          <h1 className="text-lg font-display font-bold text-white flex items-center gap-2">
-            <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3">
+        <div>
+          <h1 className="text-sm font-bold text-white tracking-wide flex items-center gap-2">
+            <Compass className="w-4 h-4 text-sky-400" />
             <span>NEPSE Market Pulse</span>
           </h1>
-          <p className="text-xs text-stone-400">
-            Clear everyday stories explaining what is moving NEPSE, broker flow clusters, and verified market news
+          <p className="text-[11px] text-stone-400 mt-0.5">
+            Automated stock movement forecasts, sector money rotation &amp; watchlist alerts — zero manual configuration required
           </p>
         </div>
 
-        <div className="flex items-center gap-3 text-xs font-mono text-stone-300 flex-wrap">
-          {briefing && (
-            <div className="flex items-center gap-2 tabular-nums">
-              <span className="text-sky-300 font-semibold">{briefing.marketDirectionLabel}</span>
-              <span className="text-stone-600" aria-hidden="true">·</span>
-              <span className="text-stone-400">As of {briefing.asOfDate}</span>
-            </div>
-          )}
-
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void handleRunWebSweep()}
-            disabled={isSweepingWeb}
-            className="px-3 py-1.5 rounded-md bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-black font-mono font-semibold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            onClick={() => void handleRefreshWebFinder()}
+            disabled={isSweepingWeb || isLoading}
+            className="px-2.5 py-1.5 rounded bg-stone-900 hover:bg-stone-800 disabled:opacity-50 border border-stone-700 text-xs font-mono text-sky-300 inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Globe className={`w-3.5 h-3.5 ${isSweepingWeb ? 'animate-spin' : ''}`} />
-            <span>{isSweepingWeb ? 'Checking Updates...' : 'Refresh Web Briefs'}</span>
+            {isSweepingWeb ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Globe className="w-3.5 h-3.5" />
+            )}
+            <span>{isSweepingWeb ? 'Scanning Market...' : 'Refresh Signals'}</span>
           </button>
+
+          {onOpenRiskOs && (
+            <button
+              type="button"
+              onClick={onOpenRiskOs}
+              className="px-2.5 py-1.5 rounded bg-stone-900 hover:bg-stone-800 border border-stone-700 text-xs font-mono text-stone-200 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+              <span>Open Risk OS</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {sweepNotice && (
-        <div className="px-3.5 py-2 rounded-md bg-stone-900/70 border border-stone-800 text-xs font-mono text-sky-300">
-          {sweepNotice}
+      {error && (
+        <div className="px-3.5 py-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-xs font-mono text-rose-200 flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadBriefing()}
+            className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 cursor-pointer"
+          >
+            Retry
+          </button>
         </div>
       )}
 
-      {/* Top Narrative Brief Split */}
+      {/* Market & Policy Overview Strip */}
       {briefing && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-          <div className="xl:col-span-7 bg-stone-900/70 border border-stone-800 rounded-lg p-5 space-y-3 flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 text-xs font-mono text-stone-400">
-                <span>Today&apos;s Ecosystem Read</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-sky-300 font-semibold">{briefing.marketDirectionLabel}</span>
-              </div>
-
-              <h2 className="text-xl font-display font-bold text-white leading-snug max-w-2xl">
-                {briefing.marketHeadline}
-              </h2>
-
-              <p className="text-sm text-stone-300 leading-relaxed max-w-2xl">
-                {briefing.marketPlainSummary}
-              </p>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <div className="lg:col-span-2 bg-stone-900/75 border border-stone-800 rounded-lg p-4 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-stone-400">
+              <span className="text-sky-300 font-semibold">{briefing.marketDirectionLabel}</span>
+              <span className="text-stone-600">·</span>
+              <span className="tabular-nums">Session {briefing.asOfDate}</span>
             </div>
-
-            <div className="pt-3 border-t border-stone-800/80 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-stone-400 tabular-nums">
-              <span>
-                <strong className="text-emerald-300">{briefing.finderSummary.newTodayCount}</strong> New Today
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong className="text-amber-300">{briefing.finderSummary.updatedTodayCount}</strong> Updated
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                <strong className="text-sky-300">{briefing.finderSummary.corroboratedCount}</strong> Verified Across Outlets
-              </span>
-              {briefing.hydrologyOverview && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-stone-300">
-                    <strong className="text-sky-300">{briefing.hydrologyOverview.basinCount}</strong> Basins Tracked
-                    {briefing.hydrologyOverview.floodAlertCount > 0
-                      ? ` (${briefing.hydrologyOverview.floodAlertCount} flood alert)`
-                      : briefing.hydrologyOverview.droughtAlertCount > 0
-                      ? ` (${briefing.hydrologyOverview.droughtAlertCount} low-flow)`
-                      : ''}
-                  </span>
-                </>
-              )}
-            </div>
+            <h2 className="text-base font-bold text-white leading-snug">{briefing.marketHeadline}</h2>
+            <p className="text-xs text-stone-300 leading-relaxed">{briefing.marketPlainSummary}</p>
           </div>
 
-          <div className="xl:col-span-5 bg-stone-900/70 border border-stone-800 rounded-lg p-5 space-y-3 flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-xs font-mono">
-                <span className="text-stone-400 inline-flex items-center gap-1.5">
-                  <Landmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>NRB Liquidity &amp; Rates Backdrop</span>
-                </span>
-                <span className={`font-semibold ${policyTone}`}>{briefing.policyBackdropLabel}</span>
+          <div className="bg-stone-900/75 border border-stone-800 rounded-lg p-4 flex flex-col justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-[11px] font-mono text-stone-400">
+                <span>NRB Liquidity Stance</span>
+                <span className="text-stone-600">·</span>
+                <strong
+                  className={
+                    briefing.policyBackdropLabel === 'SUPPORTIVE'
+                      ? 'text-emerald-400'
+                      : briefing.policyBackdropLabel === 'TIGHTENING'
+                      ? 'text-rose-400'
+                      : 'text-amber-300'
+                  }
+                >
+                  {briefing.policyBackdropLabel}
+                </strong>
               </div>
-
-              <p className="text-sm text-stone-200 leading-relaxed">{briefing.policyPlainSummary}</p>
+              <p className="text-xs text-stone-200 mt-1.5 leading-relaxed">{briefing.policyPlainSummary}</p>
             </div>
-
-            <div className="pt-3 border-t border-stone-800/80 text-xs text-stone-300 leading-relaxed">
-              <span className="font-mono font-semibold text-amber-300">Investor Takeaway: </span>
+            <div className="text-[11px] font-mono text-stone-400 pt-2 border-t border-stone-800/80">
               {briefing.suggestedStressReason}
             </div>
           </div>
         </div>
       )}
 
-      {/* Filter Tabs & Search Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {THEME_TABS.map((tab) => {
-            const active = activeTheme === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTheme(tab.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-mono border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-sky-500/20 border-sky-400/60 text-sky-200 font-semibold'
-                    : 'bg-stone-900/70 border-stone-800 text-stone-400 hover:text-stone-200 hover:border-stone-700'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="relative w-full sm:w-72">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search stock, broker #, or topic..."
-            className="w-full bg-stone-900/70 border border-stone-800 focus:border-sky-500 rounded-md pl-8 pr-3 py-1.5 text-xs font-mono text-white placeholder-stone-500 outline-none"
-          />
-        </div>
-      </div>
-
-      {/* Expandable Narrative Story Cards Grid */}
-      {filteredStories.length === 0 ? (
-        <div className="bg-stone-900/70 border border-stone-800 rounded-lg p-8 text-center space-y-3">
-          <p className="text-xs font-mono text-stone-400">
-            No ecosystem stories matched your current theme or search query.
-          </p>
+      {/* Ask Market Guide Bar */}
+      <div className="bg-stone-900/75 border border-stone-800 rounded-lg p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[240px]">
+            <Search className="w-3.5 h-3.5 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleAskGuide();
+              }}
+              placeholder="Ask why a stock or sector is moving (e.g., 'What is driving Hydropower and Commercial Banks today?')"
+              className="w-full pl-9 pr-3 py-2 rounded-md bg-stone-950 border border-stone-800 focus:border-sky-500 text-xs text-white placeholder-stone-500 outline-none"
+            />
+          </div>
           <button
             type="button"
-            onClick={() => {
-              setActiveTheme('ALL');
-              setSearchQuery('');
-            }}
-            className="px-3 py-1.5 rounded-md bg-stone-800 hover:bg-stone-700 text-sky-300 text-xs font-mono cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => void handleAskGuide()}
+            disabled={isAsking || !question.trim()}
+            className="px-3.5 py-2 rounded-md bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-black text-xs font-mono font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
           >
-            Show All Stories
+            {isAsking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+            <span>{isAsking ? 'Analyzing...' : 'Ask Market Guide'}</span>
           </button>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {filteredStories.map((story) => {
-            const isExpanded = Boolean(expandedIds[story.id]);
-            const toneClass =
-              story.verificationTone === 'emerald'
-                ? 'text-emerald-400'
-                : story.verificationTone === 'amber'
-                ? 'text-amber-300'
-                : story.verificationTone === 'sky'
-                ? 'text-sky-300'
-                : 'text-stone-400';
 
-            return (
-              <article
-                key={story.id}
-                className="bg-stone-900/70 border border-stone-800 rounded-lg p-4 sm:p-5 space-y-3 transition-colors hover:border-stone-700"
-              >
-                {/* Zero-Pill Unboxed Typographic Metadata */}
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                  <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-stone-400">
-                    <span className="text-stone-200 font-semibold">{story.themeLabel}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className={`inline-flex items-center gap-1 font-semibold ${toneClass}`}>
-                      {story.verificationTone === 'amber' ? (
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                      ) : (
-                        <ShieldCheck className="w-3 h-3 shrink-0" />
-                      )}
-                      <span>{story.verificationText}</span>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{story.dateLabel}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => toggleExpanded(story.id)}
-                    aria-expanded={isExpanded}
-                    className="text-sky-300 hover:text-sky-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <span>{isExpanded ? 'Less' : 'Expand Details'}</span>
-                    {isExpanded ? (
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-
-                {/* Story Headline & Lead Plain-English Prose */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleExpanded(story.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      toggleExpanded(story.id);
-                    }
-                  }}
-                  className="space-y-1.5 cursor-pointer text-left focus-visible:outline-none"
-                >
-                  <h3 className="text-base font-display font-bold text-white leading-snug max-w-2xl">
-                    {story.headline}
-                  </h3>
-                  <p className="text-xs sm:text-[13px] text-stone-300 leading-relaxed">
-                    {story.leadSummary}
-                  </p>
-                </div>
-
-                {/* Inline Expandable Deep Narrative Section */}
-                {isExpanded && (
-                  <div className="pt-3 border-t border-stone-800/80 space-y-3">
-                    <div className="text-xs text-stone-200 leading-relaxed">
-                      <span className="font-mono text-[11px] font-semibold text-emerald-300">
-                        Why This Matters:{' '}
-                      </span>
-                      <span>{story.whyItMatters}</span>
-                    </div>
-
-                    {story.expandedDetails.length > 0 && (
-                      <ul className="space-y-1.5 text-xs text-stone-300 list-disc pl-4">
-                        {story.expandedDetails.slice(0, 3).map((detail, idx) => (
-                          <li key={idx} className="leading-relaxed">
-                            {detail}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-
-                    <div className="text-[11px] font-mono text-stone-400">
-                      <span>Sources checked: </span>
-                      <span className="text-stone-200">{story.sources.join(' · ')}</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Story Card Footer Actions */}
-                <div className="pt-2 border-t border-stone-800/60 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center flex-wrap gap-1.5 text-[11px] font-mono">
-                    {story.symbols.slice(0, 4).map((sym) => (
-                      <button
-                        key={sym}
-                        type="button"
-                        onClick={() => onInspectTicker(sym)}
-                        className="px-2 py-0.5 rounded bg-stone-950 hover:bg-stone-800 border border-stone-800 text-sky-300 font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                      >
-                        {sym}
-                      </button>
-                    ))}
-                    {typeof story.brokerNo === 'number' && story.brokerNo > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenBroker(story.brokerNo!)}
-                        className="px-2 py-0.5 rounded bg-stone-950 hover:bg-stone-800 border border-stone-800 text-amber-300 font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                      >
-                        <Building2 className="w-3 h-3" />
-                        <span>Broker #{story.brokerNo}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {story.symbols[0] && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenChart(story.symbols[0])}
-                        className="px-2.5 py-1 rounded bg-stone-950 hover:bg-stone-800 border border-stone-800 text-stone-300 hover:text-white font-mono text-[11px] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <CandlestickChart className="w-3 h-3 text-sky-400" />
-                        <span>Chart</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openDeepDive(story.deepDive)}
-                      className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 font-mono text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                    >
-                      <GitBranch className="w-3 h-3" />
-                      <span>Explain Visually</span>
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Ask the Market Guide (Plain-English Q&A + Visual Deep-Dive) */}
-      <section className="bg-stone-900/70 border border-stone-800 rounded-lg p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <HelpCircle className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>Ask About Any NEPSE Move</span>
-            </h3>
-            <p className="text-xs text-stone-400">
-              Get a clear, beginner-friendly answer grounded in today&apos;s verified NEPSE announcements and broker activity
-            </p>
-          </div>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleAskGuide(guideQuestion);
-          }}
-          className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-        >
-          <input
-            type="text"
-            value={guideQuestion}
-            onChange={(e) => setGuideQuestion(e.target.value)}
-            placeholder="e.g. What happens when the same broker cross-matches shares?"
-            className="flex-1 bg-stone-950 border border-stone-800 focus:border-sky-500 rounded-md px-3 py-2 text-xs font-mono text-white placeholder-stone-500 outline-none"
-          />
-          <button
-            type="submit"
-            disabled={isAskingGuide || !guideQuestion.trim()}
-            className="px-4 py-2 rounded-md bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-black font-mono font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {isAskingGuide ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-            <span>{isAskingGuide ? 'Explaining...' : 'Explain Question'}</span>
-          </button>
-        </form>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {STARTER_GUIDE_QUESTIONS.map((sample) => (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400">
+          <span className="font-mono text-stone-500">Quick prompts:</span>
+          {STARTER_QUESTIONS.map((q) => (
             <button
-              key={sample}
+              key={q}
               type="button"
-              onClick={() => void handleAskGuide(sample)}
-              className="text-left px-2.5 py-1 rounded bg-stone-950 hover:bg-stone-800 border border-stone-800 text-[11px] font-mono text-stone-300 hover:text-sky-300 transition-colors cursor-pointer"
+              onClick={() => void handleAskGuide(q)}
+              className="text-left text-sky-300/90 hover:text-sky-200 underline decoration-sky-500/40 underline-offset-2 cursor-pointer"
             >
-              {sample}
+              {q}
             </button>
           ))}
         </div>
 
         {guideError && (
-          <div className="text-xs font-mono text-rose-300 bg-rose-950/30 border border-rose-500/30 rounded px-3 py-2">
-            {guideError}
-          </div>
+          <div className="text-xs font-mono text-rose-400">{guideError}</div>
         )}
 
         {guideAnswer && (
-          <div className="pt-3 border-t border-stone-800 space-y-2.5">
+          <div className="mt-2 pt-3 border-t border-stone-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-display font-bold text-white">{guideAnswer.headline}</h4>
+              <h3 className="text-sm font-semibold text-white">{guideAnswer.headline}</h3>
               <button
                 type="button"
                 onClick={() => openDeepDive(guideAnswer.deepDive)}
-                className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/45 text-sky-300 font-mono text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-xs font-mono text-sky-300 hover:text-sky-200 inline-flex items-center gap-1 cursor-pointer"
               >
-                <BookOpen className="w-3 h-3" />
-                <span>Open Visual Deep-Dive</span>
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>Full Breakdown</span>
               </button>
             </div>
             <p className="text-xs text-stone-200 leading-relaxed">{guideAnswer.plainAnswer}</p>
-            <p className="text-xs text-stone-300 leading-relaxed">
-              <span className="font-mono font-semibold text-emerald-300">Key Takeaway: </span>
-              {guideAnswer.whyItMatters}
-            </p>
+            {guideAnswer.referencedSymbols.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono pt-1">
+                <span className="text-stone-500">Mentioned:</span>
+                {guideAnswer.referencedSymbols.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => onOpenChart(sym)}
+                    className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
-      </section>
+      </div>
+
+      {/* Section Navigation + Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-stone-950 border border-stone-800 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setActiveTab('MOVERS')}
+            className={`px-3 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'MOVERS'
+                ? 'bg-sky-500 text-black font-bold'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Predicted Movers &amp; Picks</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('SECTOR_FLOW')}
+            className={`px-3 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'SECTOR_FLOW'
+                ? 'bg-sky-500 text-black font-bold'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Sector Rotation &amp; Broker Flow</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('WATCHLIST_NEWS')}
+            className={`px-3 py-1.5 rounded-md text-xs font-mono transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'WATCHLIST_NEWS'
+                ? 'bg-sky-500 text-black font-bold'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <Star className="w-3.5 h-3.5" />
+            <span>Watchlist Alerts &amp; Updates</span>
+          </button>
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="w-3.5 h-3.5 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Filter ticker, sector, catalyst..."
+            className="w-full pl-8 pr-3 py-1.5 rounded-md bg-stone-950 border border-stone-800 focus:border-sky-500 text-xs font-mono text-white placeholder-stone-500 outline-none"
+          />
+        </div>
+      </div>
+
+      {isLoading && !briefing ? (
+        <div className="bg-stone-900/60 border border-stone-800 rounded-lg p-12 flex flex-col items-center justify-center gap-2 text-stone-400 text-xs font-mono">
+          <Loader2 className="w-6 h-6 text-sky-400 animate-spin" />
+          <span>Running multi-engine market signal synthesis...</span>
+        </div>
+      ) : null}
+
+      {/* TAB 1: PREDICTED MOVERS & DAILY TOP PICKS */}
+      {briefing && activeTab === 'MOVERS' && (
+        <div className="space-y-4">
+          {/* Daily Top Picks Strip */}
+          <div className="bg-stone-900/75 border border-stone-800 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
+              <div>
+                <h2 className="text-sm font-bold text-white">Today&apos;s High-Clarity Top Picks</h2>
+                <p className="text-[11px] text-stone-400">
+                  Highest-liquidity NEPSE stocks combining regime momentum, peer positioning, and sector operating tailwinds
+                </p>
+              </div>
+              <span className="text-[11px] font-mono text-stone-400 tabular-nums">
+                {dailyPicks.length} curated setups
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {dailyPicks.map((pick) => (
+                <div
+                  key={pick.symbol}
+                  className="bg-stone-950/90 border border-stone-800 rounded-lg p-3.5 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-mono font-bold text-white">{pick.symbol}</span>
+                          <span className="text-[11px] font-mono text-emerald-400 font-semibold tabular-nums">
+                            {pick.convictionScore}% conv
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-stone-400 truncate max-w-[200px]">
+                          {pick.name} · {pick.sector}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <div className="text-xs font-bold text-white">रू {pick.ltp.toLocaleString('en-NP')}</div>
+                        <div
+                          className={`text-[11px] ${
+                            pick.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {pick.changePercent >= 0 ? '+' : ''}
+                          {pick.changePercent.toFixed(2)}%
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs font-semibold text-sky-300">{pick.primaryCatalyst}</div>
+                    <p className="text-[11px] text-stone-300 leading-relaxed">{pick.catalystDetail}</p>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-stone-800/80">
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                      <span className="text-stone-400">{pick.expectedHorizon} Target</span>
+                      <span className="text-emerald-400 font-semibold">{pick.expectedMoveRangePct}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                      <span className="text-stone-400">Entry Zone</span>
+                      <span className="text-stone-200">{pick.entryZoneLabel}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openDeepDive(pick.deepDive)}
+                        className="flex-1 py-1.5 px-2 rounded bg-stone-900 hover:bg-stone-800 border border-stone-800 text-[11px] font-mono text-stone-200 cursor-pointer"
+                      >
+                        Why It Moves
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenChart(pick.symbol)}
+                        className="py-1.5 px-2.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-[11px] font-mono text-sky-300 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <CandlestickChart className="w-3 h-3" />
+                        <span>Chart</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onInspectTicker(pick.symbol)}
+                        className="py-1.5 px-2 rounded bg-stone-900 hover:bg-stone-800 border border-stone-800 text-[11px] font-mono text-stone-300 cursor-pointer"
+                      >
+                        <Building2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Two-Column Ranked Movers: Bullish Catalysts vs Caution Risks */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            {/* Ranked Bullish Movement Signals */}
+            <div className="bg-stone-900/75 border border-stone-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-semibold text-white">Upside Movement Candidates</h3>
+                </div>
+                <span className="text-[11px] font-mono text-stone-400">Sorted by Multi-Factor Conviction</span>
+              </div>
+              <div className="divide-y divide-stone-800/80">
+                {bullishMovers.map((m) => (
+                  <div key={m.symbol} className="p-3.5 hover:bg-stone-900/90 transition-colors space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                        <span className="text-sm font-bold text-white">{m.symbol}</span>
+                        <span className="text-stone-400">{m.sector}</span>
+                        <span className="text-stone-600">·</span>
+                        <span className="text-emerald-400 font-semibold tabular-nums">
+                          {m.convictionScore}% Conv ({m.expectedHorizon}: {m.expectedMoveRangePct})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                        <span className="text-white font-semibold">रू {m.ltp.toLocaleString('en-NP')}</span>
+                        <span className={m.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {m.changePercent >= 0 ? '+' : ''}
+                          {m.changePercent.toFixed(2)}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-stone-200 font-medium">{m.primaryCatalyst}</div>
+                    <p className="text-[11px] text-stone-400 leading-relaxed">{m.catalystDetail}</p>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] font-mono">
+                      <span className="text-stone-400 tabular-nums">
+                        Zone: <strong className="text-stone-200">{m.entryZoneLabel}</strong> · ADTV {formatAdtvCompact(m.adtv20dNpr)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openDeepDive(m.deepDive)}
+                          className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                        >
+                          Explain
+                        </button>
+                        <span className="text-stone-700">|</span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenChart(m.symbol)}
+                          className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                        >
+                          Chart
+                        </button>
+                        <span className="text-stone-700">|</span>
+                        <button
+                          type="button"
+                          onClick={() => onInspectTicker(m.symbol)}
+                          className="text-stone-300 hover:text-white underline cursor-pointer"
+                        >
+                          Inspect
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Downside / Overextension Caution List */}
+            <div className="bg-stone-900/75 border border-stone-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <TrendingDown className="w-4 h-4 text-rose-400" />
+                  <h3 className="text-sm font-semibold text-white">Downside &amp; Thin-Liquidity Caution</h3>
+                </div>
+                <span className="text-[11px] font-mono text-stone-400">Selling Pressure &amp; Slippage</span>
+              </div>
+              <div className="divide-y divide-stone-800/80">
+                {bearishMovers.map((m) => (
+                  <div key={m.symbol} className="p-3.5 hover:bg-stone-900/90 transition-colors space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                        <span className="text-sm font-bold text-white">{m.symbol}</span>
+                        <span className="text-stone-400">{m.sector}</span>
+                        <span className="text-stone-600">·</span>
+                        <span className="text-rose-400 font-semibold tabular-nums">
+                          {m.expectedHorizon}: {m.expectedMoveRangePct}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                        <span className="text-white font-semibold">रू {m.ltp.toLocaleString('en-NP')}</span>
+                        <span className={m.changePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {m.changePercent >= 0 ? '+' : ''}
+                          {m.changePercent.toFixed(2)}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-rose-300 font-medium">{m.primaryCatalyst}</div>
+                    <p className="text-[11px] text-stone-400 leading-relaxed">{m.catalystDetail}</p>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] font-mono">
+                      <span className="text-stone-400 tabular-nums">
+                        {m.entryZoneLabel} · ADTV {formatAdtvCompact(m.adtv20dNpr)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openDeepDive(m.deepDive)}
+                          className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                        >
+                          Explain Risk
+                        </button>
+                        <span className="text-stone-700">|</span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenChart(m.symbol)}
+                          className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                        >
+                          Chart
+                        </button>
+                        <span className="text-stone-700">|</span>
+                        <button
+                          type="button"
+                          onClick={() => onInspectTicker(m.symbol)}
+                          className="text-stone-300 hover:text-white underline cursor-pointer"
+                        >
+                          Inspect
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: SECTOR ROTATION & BROKER FLOW */}
+      {briefing && activeTab === 'SECTOR_FLOW' && (
+        <div className="space-y-4">
+          <div className="bg-stone-900/75 border border-stone-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-white">Sector Rotation &amp; Capital Flow</h2>
+                <p className="text-[11px] text-stone-400">
+                  Real-time ranking of NEPSE sectors by net accumulation, breadth, and relative momentum
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-stone-800 text-[11px] font-mono text-stone-400 bg-stone-950/60">
+                    <th className="py-2.5 px-4">Sector</th>
+                    <th className="py-2.5 px-3">Flow Stance</th>
+                    <th className="py-2.5 px-3 text-right">Breadth</th>
+                    <th className="py-2.5 px-3 text-right">Avg Move</th>
+                    <th className="py-2.5 px-3 text-right">Turnover</th>
+                    <th className="py-2.5 px-3">Leaders</th>
+                    <th className="py-2.5 px-4">Driver Summary</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-800/70">
+                  {briefing.sectorRotationSignals.map((sec) => (
+                    <tr key={sec.sector} className="hover:bg-stone-900/90 transition-colors">
+                      <td className="py-2.5 px-4 font-semibold text-white whitespace-nowrap">{sec.sector}</td>
+                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                        <span
+                          className={
+                            sec.flowDirection === 'INFLOW'
+                              ? 'text-emerald-400 font-semibold'
+                              : sec.flowDirection === 'OUTFLOW'
+                              ? 'text-rose-400 font-semibold'
+                              : 'text-amber-300 font-semibold'
+                          }
+                        >
+                          {sec.flowDirection} ({sec.momentumScore >= 0 ? '+' : ''}
+                          {sec.momentumScore})
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-stone-200">
+                        {sec.breadthPct}% up
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                          sec.avgChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {sec.avgChangePct >= 0 ? '+' : ''}
+                        {sec.avgChangePct.toFixed(2)}%
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-sky-300">
+                        रू {sec.turnoverCr.toFixed(2)} Cr
+                      </td>
+                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          {sec.leaderSymbols.map((sym) => (
+                            <button
+                              key={sym}
+                              type="button"
+                              onClick={() => onOpenChart(sym)}
+                              className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                            >
+                              {sym}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 text-[11px] text-stone-300 min-w-[260px]">
+                        {sec.plainDriver}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Institutional Broker Clearing Flow */}
+          <div className="bg-stone-900/75 border border-stone-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-semibold text-white">Notable Clearing Broker Accumulation</h3>
+              </div>
+              <span className="text-[11px] font-mono text-stone-400">Recent NEPSE Floorsheets</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 p-4">
+              {briefing.notableBrokerActivity.map((br) => (
+                <div
+                  key={br.brokerNo}
+                  className="bg-stone-950 border border-stone-800 rounded-lg p-3.5 flex flex-col justify-between gap-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                      <span className="font-bold text-white">
+                        Broker #{br.brokerNo} · {br.activityLabel}
+                      </span>
+                      <span className="text-emerald-400 font-semibold tabular-nums">
+                        रू {Math.abs(br.netFlowCrores).toFixed(2)} Cr
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-400 truncate">
+                      {br.brokerName} · {br.location}
+                    </div>
+                    <p className="text-[11px] text-stone-300 leading-relaxed pt-1">{br.plainTakeaway}</p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-800/80 text-[11px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => openDeepDive(br.deepDive)}
+                      className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                    >
+                      View Evidence
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenBroker(br.brokerNo)}
+                      className="text-stone-300 hover:text-white underline cursor-pointer"
+                    >
+                      Open Floorsheet
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: WATCHLIST ALERTS & VERIFIED MARKET UPDATES */}
+      {briefing && activeTab === 'WATCHLIST_NEWS' && (
+        <div className="space-y-4">
+          {/* Watchlist Opportunity Alerts */}
+          <div className="bg-stone-900/75 border border-stone-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-stone-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Star className="w-4 h-4 text-amber-400" />
+                <h2 className="text-sm font-bold text-white">Watchlist &amp; Holdings Alerts</h2>
+              </div>
+              <span className="text-[11px] font-mono text-stone-400">
+                Tailored to your pinned tickers
+              </span>
+            </div>
+
+            {briefing.watchlistAlerts.length === 0 ? (
+              <div className="p-6 text-center text-xs text-stone-400">
+                Pin stocks to your Watchlist in Market to track customized alerts here.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-4">
+                {briefing.watchlistAlerts.map((al) => (
+                  <div
+                    key={al.symbol}
+                    className="bg-stone-950 border border-stone-800 rounded-lg p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-white">{al.symbol}</span>
+                        <span
+                          className={`font-semibold ${
+                            al.alertType === 'CAUTION'
+                              ? 'text-rose-400'
+                              : al.alertType === 'ACCUMULATION' || al.alertType === 'OPPORTUNITY'
+                              ? 'text-emerald-400'
+                              : 'text-amber-300'
+                          }`}
+                        >
+                          {al.alertType}
+                        </span>
+                      </div>
+                      <span className="text-stone-300 tabular-nums">
+                        रू {al.ltp.toLocaleString('en-NP')} ({al.changePercent >= 0 ? '+' : ''}
+                        {al.changePercent.toFixed(2)}%)
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold text-white">{al.headline}</div>
+                    <p className="text-[11px] text-stone-400 leading-relaxed">{al.actionNote}</p>
+                    <div className="flex items-center gap-3 pt-1 text-[11px] font-mono">
+                      <button
+                        type="button"
+                        onClick={() => openDeepDive(al.deepDive)}
+                        className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                      >
+                        Explain Signal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenChart(al.symbol)}
+                        className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                      >
+                        Open Chart
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onInspectTicker(al.symbol)}
+                        className="text-stone-300 hover:text-white underline cursor-pointer"
+                      >
+                        Fundamentals
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Verified Market Updates */}
+          <div className="bg-stone-900/75 border border-stone-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-stone-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
+                <h3 className="text-sm font-semibold text-white">Verified NEPSE Filings &amp; Corporate Updates</h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {NEWS_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setNewsFilter(f.id)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer transition-colors ${
+                      newsFilter === f.id
+                        ? 'bg-sky-500 text-black font-bold'
+                        : 'text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="divide-y divide-stone-800/70">
+              {filteredDiscoveries.slice(0, 14).map((disc) => (
+                <div key={disc.id} className="p-3.5 hover:bg-stone-900/90 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={
+                          disc.sentiment === 'BULLISH'
+                            ? 'text-emerald-400 font-semibold'
+                            : disc.sentiment === 'BEARISH'
+                            ? 'text-rose-400 font-semibold'
+                            : 'text-stone-400'
+                        }
+                      >
+                        {disc.sentiment}
+                      </span>
+                      <span className="text-stone-600">·</span>
+                      <span className="text-stone-400">{disc.sector}</span>
+                      <span className="text-stone-600">·</span>
+                      <span className="text-stone-400">{disc.corroboratingSources.join(', ')}</span>
+                    </div>
+                    <span className="text-stone-500 tabular-nums">{disc.publishedAt.slice(0, 10)}</span>
+                  </div>
+                  <div className="text-xs font-semibold text-white">{disc.title}</div>
+                  <p className="text-[11px] text-stone-400 leading-relaxed">{disc.plainSummary}</p>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => openDeepDive(disc.deepDive)}
+                      className="text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                    >
+                      Read Breakdown
+                    </button>
+                    {disc.symbols.slice(0, 3).map((sym) => (
+                      <button
+                        key={sym}
+                        type="button"
+                        onClick={() => onOpenChart(sym)}
+                        className="text-stone-300 hover:text-white underline cursor-pointer"
+                      >
+                        Chart {sym}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

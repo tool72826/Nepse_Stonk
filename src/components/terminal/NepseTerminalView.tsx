@@ -24,7 +24,6 @@ import {
   History,
   Zap,
   Activity,
-  RotateCw,
   Bookmark,
   X,
   Flame,
@@ -32,10 +31,10 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Minus,
-  GitBranch
+  GitBranch,
+  RotateCw
 } from 'lucide-react';
 import { AppNavSection } from '../xr/TopMarketBar';
-import { TechnicalChartWorkspace } from './TechnicalChartWorkspace';
 import { AssetClass, NepseStock, NepseSector, NEPSE_SECTORS, MarketSummary, getNepseScheduleNpt } from '../../data/nepseData';
 import {
   classifyNepseSecurity,
@@ -55,17 +54,14 @@ import {
   useLiveChartPulse,
   useStreamTelemetry
 } from '../../services/marketDataService';
-import { SectorCorrelationMatrix } from '../brain/SectorCorrelationMatrix';
 import { BrokerFloorAlertTicker } from './BrokerFloorAlertTicker';
 import { NepseBrokerIntelligence } from './NepseBrokerIntelligence';
 import { NepseOrderBook } from './NepseOrderBook';
 import { NepseStockHistoryModal } from './NepseStockHistoryModal';
-import { SeasonalEarningsHeatmap } from './SeasonalEarningsHeatmap';
-import { VolatilityVoltmeter, computeStockVolatility } from './VolatilityVoltmeter';
 import { NepseFinancialNewsFeed } from './NepseFinancialNewsFeed';
-import { SectorRotationMonitor } from './SectorRotationMonitor';
 import { WatchlistTray } from './WatchlistTray';
 import { NepseMarketHeatmap } from './NepseMarketHeatmap';
+import { computeStockVolatility } from './VolatilityVoltmeter';
 import { FloorsheetExplanationPanel } from './FloorsheetExplanationPanel';
 import { RegimeAnalysisPanel } from './RegimeAnalysisPanel';
 import { RegimeProofModal } from './RegimeProofModal';
@@ -82,6 +78,7 @@ import { IntelligenceCoreWorkspace } from '../intelligence/IntelligenceCoreWorks
 import { OneClickTradeModal } from './OneClickTradeModal';
 import { StockContextMenu } from './StockContextMenu';
 import { useDeepDive } from '../../context/DeepDiveContext';
+import type { IntelligencePortfolioInput } from '../../types/intelligenceCore';
 
 interface Props {
   stocks: NepseStock[];
@@ -91,6 +88,8 @@ interface Props {
   onSelectSection: (section: AppNavSection) => void;
   chartTargetSymbol?: string | null;
   onSelectChartSymbol?: (symbol: string) => void;
+  onOpenChart?: (symbol: string) => void;
+  onSendBasketToRiskOs?: (portfolio: IntelligencePortfolioInput) => void;
   brokerJumpRequest?: { symbol?: string; brokerNo?: number; ts: number } | null;
   onSelectStock: (stock: NepseStock) => void;
   activeDrawerSymbol?: string | null;
@@ -101,13 +100,6 @@ interface Props {
 }
 
 type BrokerSubTab = 'floorsheet' | 'broker_flow';
-type AnalyticsSubTab =
-  | 'heatmap'
-  | 'correlation'
-  | 'volatility_voltmeter'
-  | 'sector_rotation'
-  | 'earnings_heatmap'
-  | 'movers';
 
 export const NepseTerminalView: React.FC<Props> = ({
   stocks,
@@ -117,6 +109,8 @@ export const NepseTerminalView: React.FC<Props> = ({
   onSelectSection,
   chartTargetSymbol = null,
   onSelectChartSymbol,
+  onOpenChart,
+  onSendBasketToRiskOs,
   brokerJumpRequest = null,
   onSelectStock,
   activeDrawerSymbol = null,
@@ -127,9 +121,9 @@ export const NepseTerminalView: React.FC<Props> = ({
 }) => {
   const { openBrokerClusterDeepDive, openFloorAlertDeepDive } = useDeepDive();
   const [brokerSubTab, setBrokerSubTab] = useState<BrokerSubTab>('floorsheet');
+  const [showHeatmap, setShowHeatmap] = useState(true);
   const [tradeModalStock, setTradeModalStock] = useState<NepseStock | null>(null);
   const [inspectorContextMenu, setInspectorContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const [analyticsSubTab, setAnalyticsSubTab] = useState<AnalyticsSubTab>('heatmap');
   const [searchQuery, setSearchQuery] = useState('');
   const [assetFilter, setAssetFilter] = useState<'ALL' | AssetClass>('ALL');
   const [selectedSector, setSelectedSector] = useState<string>('ALL');
@@ -147,11 +141,19 @@ export const NepseTerminalView: React.FC<Props> = ({
 
   const { syncStatus, regimeHistoryMap, history30dMap } = useMarketSnapshot();
   const streamTelemetry = useStreamTelemetry();
-  const [chartPulseMs, setChartPulseMs] = useState<number>(10_000);
-  const { pulsedStocks } = useLiveChartPulse(chartPulseMs);
+  const { pulsedStocks } = useLiveChartPulse(10_000);
   const effectiveChartStocks = pulsedStocks.length > 0 ? pulsedStocks : stocks;
   const schedule = syncStatus.schedule || getNepseScheduleNpt();
   const isMarketLive = Boolean(syncStatus.isLiveSession) || marketSummary.marketStatus === 'OPEN';
+
+  const openChartDrawer = useCallback(
+    (sym: string) => {
+      const clean = sym.trim().toUpperCase();
+      if (onSelectChartSymbol) onSelectChartSymbol(clean);
+      if (onOpenChart) onOpenChart(clean);
+    },
+    [onSelectChartSymbol, onOpenChart]
+  );
 
   const {
     trades: floorsheetTrades,
@@ -364,20 +366,6 @@ export const NepseTerminalView: React.FC<Props> = ({
     });
   }, [floorsheetTrades, fsSymbolFilter, fsBrokerFilter]);
 
-  // Movers calculation
-  const topGainers = useMemo(
-    () => [...stocks].sort((a, b) => b.changePercent - a.changePercent).slice(0, 8),
-    [stocks]
-  );
-  const topLosers = useMemo(
-    () => [...stocks].sort((a, b) => a.changePercent - b.changePercent).slice(0, 8),
-    [stocks]
-  );
-  const turnoverLeaders = useMemo(
-    () => [...stocks].sort((a, b) => b.turnover - a.turnover).slice(0, 8),
-    [stocks]
-  );
-
   const handleSort = (field: typeof sortField) => {
     if (sortField === field) {
       setSortAsc(!sortAsc);
@@ -513,21 +501,6 @@ export const NepseTerminalView: React.FC<Props> = ({
             <span className="text-stone-500">·</span>
             <span>{Object.keys(NEPSE_SECTORS).length} Sectors</span>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAnalyticsSubTab('volatility_voltmeter');
-              onSelectSection('analytics');
-            }}
-            className="hidden xl:flex items-center gap-2 border-l border-stone-800 pl-6 hover:opacity-80 transition-opacity text-left cursor-pointer"
-          >
-            <Zap className="w-3.5 h-3.5 text-amber-400" />
-            <span className="text-stone-400">Volatility Voltmeter</span>
-            <span className="font-mono tabular-nums font-bold text-amber-400 text-xs px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/30">
-              LIVE SCANNER
-            </span>
-          </button>
         </div>
 
         {/* Quick Search */}
@@ -625,47 +598,44 @@ export const NepseTerminalView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TECHNICAL CHART SECTION */}
-      {activeSection === 'technical_chart' && (() => {
-        const targetChartStock =
-          (chartTargetSymbol
-            ? stocks.find((s) => s.symbol.toUpperCase() === chartTargetSymbol.toUpperCase())
-            : null) ||
-          selectedPanelStock ||
-          stocks[0];
-        if (!targetChartStock) return null;
-        return (
-          <TechnicalChartWorkspace
-            activeStock={targetChartStock}
-            allStocks={stocks}
-            onSelectSymbol={(sym) => {
-              if (onSelectChartSymbol) onSelectChartSymbol(sym);
-              const found = stocks.find((s) => s.symbol === sym);
-              if (found) setSelectedPanelStock(found);
-            }}
-            onInspectStock={handleInspectDrawer}
-            watchlistSymbols={watchlistSymbols}
-            onToggleWatchlist={onToggleWatchlist}
-          />
-        );
-      })()}
-
       {/* Main Workspace Container */}
-      {activeSection !== 'technical_chart' && (
       <div className="max-w-[1780px] mx-auto px-4 pt-4">
         {/* HOME SECTION HEADER */}
         {activeSection === 'home' && (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3 mb-4">
-            <div>
+            <div className="flex flex-wrap items-center gap-3">
               <h1 className="text-sm font-bold text-white tracking-wide flex items-center gap-2">
-                <span>Stock Screener &amp; Single-Stock Floor Inspector</span>
+                <span>NEPSE Market Overview</span>
                 <span className="text-xs font-mono font-normal text-stone-400">
-                  ({filteredStocks.length} listed securities)
+                  · {filteredStocks.length} securities
                 </span>
               </h1>
             </div>
 
             <div className="flex items-center gap-2 text-xs text-stone-400 flex-wrap">
+              <button
+                type="button"
+                onClick={() => openChartDrawer(selectedPanelStock?.symbol || stocks[0]?.symbol || 'NABIL')}
+                className="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-black font-semibold flex items-center gap-1.5 transition-colors font-mono whitespace-nowrap shrink-0 cursor-pointer"
+                title="Open Slide-Over Candlestick Chart Drawer"
+              >
+                <CandlestickChart className="w-3.5 h-3.5" />
+                <span>Chart Drawer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHeatmap((v) => !v)}
+                aria-pressed={showHeatmap}
+                className={`px-2.5 py-1 rounded border flex items-center gap-1.5 transition-colors font-mono whitespace-nowrap shrink-0 cursor-pointer ${
+                  showHeatmap
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                    : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-white'
+                }`}
+                title="Toggle integrated Sector Heatmap panel above the screener"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>Heatmap: {showHeatmap ? 'Shown' : 'Hidden'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSentimentOverlayEnabled((v) => !v)}
@@ -762,63 +732,7 @@ export const NepseTerminalView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* ANALYTICS SECTION HEADER & SUB-TABS */}
-        {activeSection === 'analytics' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 pb-3 mb-4">
-            <div>
-              <h1 className="text-sm font-bold text-white tracking-wide">
-                Market Analytics
-              </h1>
-              <p className="text-[11px] font-mono text-stone-400">
-                Sector heatmaps, cross-asset correlations, volatility spikes, capital rotation &amp; earnings
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-1 bg-stone-950 border border-stone-800 rounded-lg overflow-x-auto no-scrollbar">
-                {(
-                  [
-                    { id: 'heatmap', label: 'Market Heatmap', icon: Flame },
-                    { id: 'correlation', label: 'Correlation Matrix', icon: Grid },
-                    { id: 'volatility_voltmeter', label: 'Volatility Voltmeter', icon: Zap },
-                    { id: 'sector_rotation', label: 'Sector Rotation', icon: RotateCw },
-                    { id: 'earnings_heatmap', label: 'Seasonal Earnings', icon: Sparkles },
-                    { id: 'movers', label: 'Market Movers', icon: BarChart3 }
-                  ] as const
-                ).map((sub) => {
-                  const SubIcon = sub.icon;
-                  const active = analyticsSubTab === sub.id;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => setAnalyticsSubTab(sub.id)}
-                      className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-sky-500 text-black font-bold shadow-sm'
-                          : 'text-stone-400 hover:text-stone-200'
-                      }`}
-                    >
-                      <SubIcon className="w-3.5 h-3.5" />
-                      <span>{sub.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <select
-                aria-label="Analytics snapshot pulse cadence"
-                value={chartPulseMs}
-                onChange={(e) => setChartPulseMs(Number(e.target.value))}
-                className="bg-stone-900 border border-stone-800 rounded px-2 py-1.5 text-[11px] font-mono text-sky-300 outline-none cursor-pointer"
-              >
-                <option value={5000}>Pulse: 5s</option>
-                <option value={10000}>Pulse: 10s</option>
-                <option value={15000}>Pulse: 15s</option>
-              </select>
-            </div>
-          </div>
-        )}
-
-        {/* HOME: 100+ STOCK SCREENER WITH WATCHLIST TRAY & BROKER FLOOR ACTIVITY SIDE-PANEL */}
+        {/* HOME: SCREENER + MARKET HEATMAP + WATCHLIST + INSIGHTS */}
         {activeSection === 'home' && (
           <div className="space-y-3">
             {/* Dedicated Selected Tickers Watchlist Tray */}
@@ -842,10 +756,7 @@ export const NepseTerminalView: React.FC<Props> = ({
                 const found = stocks.find((s) => s.symbol === sym);
                 if (found) handleInspectDrawer(found);
               }}
-              onOpenChart={(sym) => {
-                if (onSelectChartSymbol) onSelectChartSymbol(sym);
-                onSelectSection('technical_chart');
-              }}
+              onOpenChart={openChartDrawer}
               onOpenBroker={(brokerNo) => {
                 setBrokerSubTab('floorsheet');
                 setFsSymbolFilter('');
@@ -958,7 +869,20 @@ export const NepseTerminalView: React.FC<Props> = ({
               })}
             </div>
 
-            {/* Split Screen: Left Categorized Tables + Right Broker Activity Side-Panel */}
+            {/* Integrated Interactive Market Heatmap Synchronized With Screener Filters */}
+            {showHeatmap && (
+              <NepseMarketHeatmap
+                stocks={filteredStocks}
+                selectedSector={selectedSector}
+                onSectorChange={setSelectedSector}
+                onSelectStock={handleFocusInspector}
+                onOpenChart={openChartDrawer}
+                activeSymbol={showBrokerPanel && selectedPanelStock ? selectedPanelStock.symbol : null}
+                hideSectorBar
+              />
+            )}
+
+            {/* Split Screen: Left Categorized Inline Screener + Right Broker Activity Side-Panel */}
             <div className="flex flex-col xl:flex-row gap-4 items-start">
               {/* Left Categorized Collapsible Security Sections */}
               <div className="flex-1 w-full min-w-0 space-y-4">
@@ -1301,12 +1225,23 @@ export const NepseTerminalView: React.FC<Props> = ({
                                         <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                                           <div className="flex items-center justify-center gap-1.5">
                                             <button
+                                              type="button"
+                                              onClick={() => openChartDrawer(stock.symbol)}
+                                              className="px-2 py-0.5 text-[11px] rounded bg-sky-500/15 border border-sky-500/35 text-sky-300 hover:bg-sky-500/25 transition-colors font-mono inline-flex items-center gap-1 cursor-pointer"
+                                              title={`Open ${stock.symbol} Slide-Over Chart Drawer`}
+                                            >
+                                              <CandlestickChart className="w-3 h-3" />
+                                              <span>Chart</span>
+                                            </button>
+                                            <button
+                                              type="button"
                                               onClick={() => onSelectStock(stock)}
                                               className="px-2 py-0.5 text-[11px] rounded bg-stone-800 hover:bg-stone-700 text-stone-200 transition-colors cursor-pointer"
                                             >
                                               Inspect
                                             </button>
                                             <button
+                                              type="button"
                                               onClick={() => setHistoryModalStock(stock)}
                                               className="px-2 py-0.5 text-[11px] rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 transition-colors font-mono flex items-center gap-1 cursor-pointer"
                                               title="View Full Historical Charts & Dividends"
@@ -1743,10 +1678,7 @@ export const NepseTerminalView: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (onSelectChartSymbol) onSelectChartSymbol(selectedPanelStock.symbol);
-                        onSelectSection('technical_chart');
-                      }}
+                      onClick={() => openChartDrawer(selectedPanelStock.symbol)}
                       className="py-1.5 px-2 rounded bg-stone-900 hover:bg-stone-800 text-sky-300 border border-sky-500/30 text-xs transition-colors flex items-center justify-center gap-1 font-mono cursor-pointer"
                       title={`Open Technical Chart for ${selectedPanelStock.symbol}`}
                     >
@@ -2178,131 +2110,6 @@ export const NepseTerminalView: React.FC<Props> = ({
           </div>
         )}
 
-        {/* ANALYTICS SUB-TAB: SECTOR CORRELATION MATRIX */}
-        {activeSection === 'analytics' && analyticsSubTab === 'correlation' && (
-          <div className="space-y-4">
-            <SectorCorrelationMatrix
-              initialSelectedSymbol={selectedPanelStock?.symbol || 'NABIL'}
-              onSelectStock={(sym) => {
-                const s = stocks.find((x) => x.symbol === sym);
-                if (s) {
-                  setSelectedPanelStock(s);
-                  onSelectStock(s);
-                }
-              }}
-            />
-          </div>
-        )}
-
-        {/* ANALYTICS SUB-TAB: TOP MOVERS */}
-        {activeSection === 'analytics' && analyticsSubTab === 'movers' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Top Gainers */}
-            <div className="border border-stone-800 rounded-lg p-4 bg-stone-950/80">
-              <div className="flex items-center justify-between pb-3 border-b border-stone-800 mb-3">
-                <div className="flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-emerald-400" />
-                  <h3 className="font-semibold text-white text-sm">Top Gainers</h3>
-                </div>
-                <span className="text-xs text-stone-400 font-mono">By % Change</span>
-              </div>
-              <div className="space-y-2">
-                {topGainers.map((s) => (
-                  <div
-                    key={s.symbol}
-                    onClick={() => {
-                      setSelectedPanelStock(s);
-                      onSelectStock(s);
-                    }}
-                    className="p-2.5 bg-stone-900/50 hover:bg-stone-900 border border-stone-800/80 rounded flex items-center justify-between cursor-pointer transition-colors"
-                  >
-                    <div>
-                      <div className="font-mono font-bold text-white text-sm">{s.symbol}</div>
-                      <div className="text-[11px] text-stone-400 truncate max-w-[140px]">{s.name}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-mono tabular-nums text-white text-sm">{s.ltp.toFixed(1)}</div>
-                      <div className="font-mono tabular-nums text-emerald-400 font-bold text-xs">
-                        +{s.changePercent.toFixed(2)}%
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Top Losers */}
-            <div className="border border-stone-800 rounded-lg p-4 bg-stone-950/80">
-              <div className="flex items-center justify-between pb-3 border-b border-stone-800 mb-3">
-                <div className="flex items-center gap-2">
-                  <TrendingDown className="w-4 h-4 text-rose-400" />
-                  <h3 className="font-semibold text-white text-sm">Top Losers</h3>
-                </div>
-                <span className="text-xs text-stone-400 font-mono">By % Change</span>
-              </div>
-              <div className="space-y-2">
-                {topLosers.map((s) => (
-                  <div
-                    key={s.symbol}
-                    onClick={() => {
-                      setSelectedPanelStock(s);
-                      onSelectStock(s);
-                    }}
-                    className="p-2.5 bg-stone-900/50 hover:bg-stone-900 border border-stone-800/80 rounded flex items-center justify-between cursor-pointer transition-colors"
-                  >
-                    <div>
-                      <div className="font-mono font-bold text-white text-sm">{s.symbol}</div>
-                      <div className="text-[11px] text-stone-400 truncate max-w-[140px]">{s.name}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-mono tabular-nums text-white text-sm">{s.ltp.toFixed(1)}</div>
-                      <div className="font-mono tabular-nums text-rose-400 font-bold text-xs">
-                        {s.changePercent.toFixed(2)}%
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Turnover Leaders */}
-            <div className="border border-stone-800 rounded-lg p-4 bg-stone-950/80">
-              <div className="flex items-center justify-between pb-3 border-b border-stone-800 mb-3">
-                <div className="flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-sky-400" />
-                  <h3 className="font-semibold text-white text-sm">Turnover Leaders</h3>
-                </div>
-                <span className="text-xs text-stone-400 font-mono">Total Rupee Value</span>
-              </div>
-              <div className="space-y-2">
-                {turnoverLeaders.map((s) => (
-                  <div
-                    key={s.symbol}
-                    onClick={() => {
-                      setSelectedPanelStock(s);
-                      onSelectStock(s);
-                    }}
-                    className="p-2.5 bg-stone-900/50 hover:bg-stone-900 border border-stone-800/80 rounded flex items-center justify-between cursor-pointer transition-colors"
-                  >
-                    <div>
-                      <div className="font-mono font-bold text-white text-sm">{s.symbol}</div>
-                      <div className="text-[11px] text-stone-400 truncate max-w-[140px]">{s.name}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-mono tabular-nums text-sky-300 font-bold text-sm">
-                        रू {(s.turnover / 10000000).toFixed(2)} Cr
-                      </div>
-                      <div className="font-mono tabular-nums text-stone-400 text-xs">
-                        {s.volume.toLocaleString()} shares
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* NEWS SECTION: IN-APP FINANCIAL NEWSROOM */}
         {activeSection === 'news' && (
           <NepseNewsWorkspace
@@ -2311,10 +2118,7 @@ export const NepseTerminalView: React.FC<Props> = ({
               const found = stocks.find((s) => s.symbol === sym);
               if (found) handleInspectDrawer(found);
             }}
-            onOpenChart={(sym) => {
-              if (onSelectChartSymbol) onSelectChartSymbol(sym);
-              onSelectSection('technical_chart');
-            }}
+            onOpenChart={openChartDrawer}
           />
         )}
 
@@ -2327,27 +2131,23 @@ export const NepseTerminalView: React.FC<Props> = ({
                 const found = stocks.find((s) => s.symbol === sym);
                 if (found) handleInspectDrawer(found);
               }}
-              onOpenChart={(sym) => {
-                if (onSelectChartSymbol) onSelectChartSymbol(sym);
-                onSelectSection('technical_chart');
-              }}
+              onOpenChart={openChartDrawer}
             />
           </div>
         )}
 
-        {/* STRATEGY LAB SECTION: BLUEPRINT BACKTEST & WALK-FORWARD ENGINE */}
+        {/* INSTITUTIONAL STRATEGY DESK */}
         {activeSection === 'strategy_lab' && (
           <StrategyLabWorkspace
             stocks={stocks}
+            watchlistSymbols={watchlistSymbols}
             initialSymbol={chartTargetSymbol || selectedPanelStock?.symbol || null}
             onInspectTicker={(sym) => {
               const found = stocks.find((s) => s.symbol === sym);
               if (found) handleInspectDrawer(found);
             }}
-            onOpenChart={(sym) => {
-              if (onSelectChartSymbol) onSelectChartSymbol(sym);
-              onSelectSection('technical_chart');
-            }}
+            onOpenChart={openChartDrawer}
+            onSendBasketToRiskOs={onSendBasketToRiskOs}
           />
         )}
 
@@ -2360,10 +2160,7 @@ export const NepseTerminalView: React.FC<Props> = ({
               const found = stocks.find((s) => s.symbol === sym);
               if (found) handleInspectDrawer(found);
             }}
-            onOpenChart={(sym) => {
-              if (onSelectChartSymbol) onSelectChartSymbol(sym);
-              onSelectSection('technical_chart');
-            }}
+            onOpenChart={openChartDrawer}
             onOpenBroker={(brokerNo) => {
               setBrokerSubTab('floorsheet');
               setFsSymbolFilter('');
@@ -2373,45 +2170,7 @@ export const NepseTerminalView: React.FC<Props> = ({
             onOpenRiskOs={() => onSelectSection('risk_os')}
           />
         )}
-
-        {/* ANALYTICS SUB-TAB: SEASONAL EARNINGS HEATMAP (4 QUARTERS) */}
-        {activeSection === 'analytics' && analyticsSubTab === 'earnings_heatmap' && (
-          <SeasonalEarningsHeatmap stocks={effectiveChartStocks} onSelectStock={onSelectStock} />
-        )}
-
-        {/* ANALYTICS SUB-TAB: VOLATILITY VOLTMETER (REAL-TIME SURGE SCANNER) */}
-        {activeSection === 'analytics' && analyticsSubTab === 'volatility_voltmeter' && (
-          <VolatilityVoltmeter
-            stocks={effectiveChartStocks}
-            onSelectStock={onSelectStock}
-            onSelectVolatileStock={(s) => {
-              setSelectedPanelStock(s);
-              onSelectStock(s);
-            }}
-          />
-        )}
-
-        {/* ANALYTICS SUB-TAB: SECTOR ROTATION & CAPITAL FLOW MONITOR */}
-        {activeSection === 'analytics' && analyticsSubTab === 'sector_rotation' && (
-          <SectorRotationMonitor
-            stocks={effectiveChartStocks}
-            onSelectSector={(sec) => {
-              setSelectedSector(sec);
-              onSelectSection('home');
-            }}
-            onSelectStock={onSelectStock}
-          />
-        )}
-
-        {/* ANALYTICS SUB-TAB: SECTOR HEATMAP & 30D VOLATILITY RISK MAP */}
-        {activeSection === 'analytics' && analyticsSubTab === 'heatmap' && (
-          <NepseMarketHeatmap
-            stocks={effectiveChartStocks}
-            onSelectStock={handleInspectDrawer}
-          />
-        )}
       </div>
-      )}
 
       {/* Stock History & Corporate Actions Modal */}
       {historyModalStock && (
@@ -2462,10 +2221,7 @@ export const NepseTerminalView: React.FC<Props> = ({
             }
           }}
           onToggleWatchlist={onToggleWatchlist}
-          onOpenTechnicalChart={(sym) => {
-            if (onSelectChartSymbol) onSelectChartSymbol(sym);
-            onSelectSection('technical_chart');
-          }}
+          onOpenTechnicalChart={openChartDrawer}
         />
       )}
     </div>

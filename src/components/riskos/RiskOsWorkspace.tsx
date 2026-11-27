@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import type { NepseStock } from '../../data/nepseData';
 import type {
-  CommonDataLanguagePayload,
   FactorRiskDecompositionPayload,
   IntelligencePortfolioInput,
   LookbackWindowDays,
@@ -31,14 +30,12 @@ import type {
 import {
   buildWatchlistPortfolioInput,
   computePortfolioRisk,
-  fetchCommonDataLanguage,
   fetchProcessedMarketBriefing,
   fetchShockSensitivityMatrix,
   fetchWatchlistCorrelationMatrix,
   formatNprCompact,
   loadDematPortfolioInput,
   loadSavedCustomPortfolio,
-  refreshExogenousWorldContextClient,
   runStressSimulation,
   saveCustomPortfolioLocal
 } from '../../services/intelligenceCoreService';
@@ -63,6 +60,7 @@ import { RiskOsAnalyticsStage, type RiskOsStageTab } from './RiskOsAnalyticsStag
 interface Props {
   stocks: NepseStock[];
   watchlistSymbols: string[];
+  customPortfolioSeed?: { portfolio: IntelligencePortfolioInput; ts: number } | null;
   onToggleWatchlist?: (symbol: string) => void;
   onInspectTicker: (symbol: string) => void;
   onOpenChart: (symbol: string) => void;
@@ -73,6 +71,7 @@ type BookSourceMode = 'CLOUD' | 'DEMAT' | 'WATCHLIST' | 'CUSTOM';
 export const RiskOsWorkspace: React.FC<Props> = ({
   stocks,
   watchlistSymbols,
+  customPortfolioSeed = null,
   onToggleWatchlist,
   onInspectTicker,
   onOpenChart
@@ -133,16 +132,19 @@ export const RiskOsWorkspace: React.FC<Props> = ({
   const [isLoadingCorrelations, setIsLoadingCorrelations] = useState(false);
   const [correlationError, setCorrelationError] = useState<string | null>(null);
   const [marketBriefing, setMarketBriefing] = useState<ProcessedMarketBriefingPayload | null>(null);
-  const [commonData, setCommonData] = useState<CommonDataLanguagePayload | null>(null);
-  const [isLoadingCommonData, setIsLoadingCommonData] = useState(false);
-  const [commonDataError, setCommonDataError] = useState<string | null>(null);
-  const [isRefreshingExogenous, setIsRefreshingExogenous] = useState(false);
 
   const riskReqSeq = useRef(0);
   const stressReqSeq = useRef(0);
   const shockMatrixReqSeq = useRef(0);
   const corrReqSeq = useRef(0);
-  const cdlReqSeq = useRef(0);
+
+  useEffect(() => {
+    if (!customPortfolioSeed) return;
+    setCustomBook(customPortfolioSeed.portfolio);
+    setSourceMode('CUSTOM');
+    setEditorOpen(false);
+    setLoadedSnapshotLabel(null);
+  }, [customPortfolioSeed]);
 
   useEffect(() => {
     return subscribeAuthUser((user) => {
@@ -257,42 +259,6 @@ export const RiskOsWorkspace: React.FC<Props> = ({
       }
     }
   }, [activePortfolio, lookbackDays]);
-
-  const fetchCommonData = useCallback(async () => {
-    if (activePortfolio.positions.length === 0) {
-      setCommonData(null);
-      return;
-    }
-    const seq = ++cdlReqSeq.current;
-    setIsLoadingCommonData(true);
-    setCommonDataError(null);
-    try {
-      const res = await fetchCommonDataLanguage(activePortfolio, lookbackDays);
-      if (seq === cdlReqSeq.current) {
-        setCommonData(res);
-      }
-    } catch (e: any) {
-      if (seq === cdlReqSeq.current) {
-        setCommonDataError(e?.message || 'Common Data Language climate model unavailable.');
-      }
-    } finally {
-      if (seq === cdlReqSeq.current) {
-        setIsLoadingCommonData(false);
-      }
-    }
-  }, [activePortfolio, lookbackDays]);
-
-  const handleRefreshExogenousFeeds = useCallback(async () => {
-    setIsRefreshingExogenous(true);
-    try {
-      await refreshExogenousWorldContextClient();
-      await fetchCommonData();
-    } catch {
-      // ignore non-fatal sync refresh failure; panel retains prior data or surfaces fetchCommonData error
-    } finally {
-      setIsRefreshingExogenous(false);
-    }
-  }, [fetchCommonData]);
 
   const executeMonteCarlo = useCallback(async () => {
     if (activePortfolio.positions.length === 0) {
@@ -414,11 +380,10 @@ export const RiskOsWorkspace: React.FC<Props> = ({
     }
   }, [watchlistSymbols, lookbackDays]);
 
-  // Keep factor covariance & Common Data Language aligned with active book and selected lookback window
+  // Keep factor covariance aligned with active book and selected lookback window
   useEffect(() => {
     void fetchRisk();
-    void fetchCommonData();
-  }, [activeBookSignature, lookbackDays, fetchRisk, fetchCommonData]);
+  }, [activeBookSignature, lookbackDays, fetchRisk]);
 
   // Keep multi-scenario shock sensitivity heatmap aligned with book, lookback, studentTDof, horizon
   useEffect(() => {
@@ -1327,12 +1292,6 @@ export const RiskOsWorkspace: React.FC<Props> = ({
             activeStageTab={activeStageTab}
             onSelectStageTab={setActiveStageTab}
             activePortfolio={activePortfolio}
-            commonData={commonData}
-            isLoadingCommonData={isLoadingCommonData}
-            commonDataError={commonDataError}
-            onRetryCommonData={() => void fetchCommonData()}
-            onRefreshExogenous={() => void handleRefreshExogenousFeeds()}
-            isRefreshingExogenous={isRefreshingExogenous}
             risk={riskPayload}
             isLoadingRisk={isLoadingRisk}
             riskError={riskError}

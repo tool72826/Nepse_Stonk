@@ -8,10 +8,13 @@ import { Loader2, RefreshCw, Bell, Maximize2, Minimize2, PanelRightClose, Chevro
 import { spatialAudio } from './utils/spatialAudio';
 import { normalizeAndClassifyStock, partitionStocksByAssetClass } from './utils/securityClassifier';
 import { NepseTerminalView } from './components/terminal/NepseTerminalView';
+import { MarketChartDrawer } from './components/terminal/MarketChartDrawer';
 import { RiskOsWorkspace } from './components/riskos/RiskOsWorkspace';
 import { MarketAlertsModal } from './components/xr/MarketAlertsModal';
 import { DeepDiveProvider } from './context/DeepDiveContext';
 import { useEscapeToClose } from './hooks/useOverlayDismiss';
+import { saveCustomPortfolioLocal } from './services/intelligenceCoreService';
+import type { IntelligencePortfolioInput } from './types/intelligenceCore';
 import {
   ReportData,
   DocumentFinding,
@@ -53,6 +56,8 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [activeSection, setActiveSection] = useState<AppNavSection>('home');
   const [chartTargetSymbol, setChartTargetSymbol] = useState<string | null>(null);
+  const [chartDrawerOpen, setChartDrawerOpen] = useState(false);
+  const [customPortfolioSeed, setCustomPortfolioSeed] = useState<{ portfolio: IntelligencePortfolioInput; ts: number } | null>(null);
   const [brokerJumpRequest, setBrokerJumpRequest] = useState<{
     symbol?: string;
     brokerNo?: number;
@@ -100,7 +105,15 @@ export default function App() {
     setChartTargetSymbol(clean);
     setActiveTicker(clean);
     setSelectedStock(null);
-    setActiveSection('technical_chart');
+    setChartDrawerOpen(true);
+  };
+
+  const handleSendBasketToRiskOs = (portfolio: IntelligencePortfolioInput) => {
+    saveCustomPortfolioLocal(portfolio);
+    setCustomPortfolioSeed({ portfolio, ts: Date.now() });
+    setSelectedStock(null);
+    setChartDrawerOpen(false);
+    setActiveSection('risk_os');
   };
 
   // Hideable & Auto-Tucking Floating Quick Actions Aside
@@ -121,7 +134,7 @@ export default function App() {
     }
   }, [userAsideHidden]);
 
-  const hasBlockingOverlay = Boolean(selectedStock || marketAlertsOpen || settingsOpen);
+  const hasBlockingOverlay = Boolean(selectedStock || chartDrawerOpen || marketAlertsOpen || settingsOpen);
 
   useEffect(() => {
     // Auto-tuck whenever a drawer or modal opens so quick actions never cover drawer controls
@@ -272,7 +285,7 @@ export default function App() {
       spatialAudio.playSelect(found.changePercent >= 0);
       if (activeSection === 'brokers') {
         setBrokerJumpRequest({ symbol: found.symbol, ts: Date.now() });
-      } else if (activeSection !== 'technical_chart') {
+      } else {
         setSelectedStock(found);
       }
     } else {
@@ -392,6 +405,7 @@ export default function App() {
                   stocks={stocks}
                   watchlistSymbols={watchlistSymbols}
                   onToggleWatchlist={toggleWatchlist}
+                  customPortfolioSeed={customPortfolioSeed}
                   onInspectTicker={(sym) => {
                     const found = stocks.find((s) => s.symbol === sym);
                     if (found) {
@@ -417,6 +431,8 @@ export default function App() {
                 setChartTargetSymbol(sym);
                 setActiveTicker(sym);
               }}
+              onOpenChart={handleOpenTechnicalChart}
+              onSendBasketToRiskOs={handleSendBasketToRiskOs}
               brokerJumpRequest={brokerJumpRequest}
               onSelectStock={(stock) => {
                 setSelectedStock(stock);
@@ -449,6 +465,28 @@ export default function App() {
             onToggleWatchlist={toggleWatchlist}
           />
         )}
+
+        {/* Slide-Over Interactive Candlestick Chart Drawer */}
+        <MarketChartDrawer
+          isOpen={chartDrawerOpen}
+          symbol={chartTargetSymbol || activeTicker}
+          stocks={stocks}
+          watchlistSymbols={watchlistSymbols}
+          onClose={() => setChartDrawerOpen(false)}
+          onSelectSymbol={(sym) => {
+            setChartTargetSymbol(sym);
+            setActiveTicker(sym);
+          }}
+          onToggleWatchlist={toggleWatchlist}
+          onInspectTicker={(sym) => {
+            const found = stocks.find((s) => s.symbol === sym);
+            if (found) {
+              setSelectedStock(found);
+              setActiveTicker(found.symbol);
+            }
+          }}
+          onViewReport={handleViewReport}
+        />
 
         {/* Auto-Tucking & Hideable Right-Side Floating Quick Action Aside */}
         <aside

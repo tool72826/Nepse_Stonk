@@ -603,9 +603,7 @@ export interface PlainConnectionItem {
     | 'MOVING_TOGETHER'
     | 'BROKER_ACTIVITY'
     | 'POLICY_SENSITIVITY'
-    | 'SECTOR_EXPOSURE'
-    | 'WEATHER_HYDRO_IMPACT'
-    | 'DISASTER_RISK_LINK';
+    | 'SECTOR_EXPOSURE';
   headline: string;
   plainSummary: string;
   whyItMatters: string;
@@ -662,6 +660,49 @@ export interface DataFinderSummaryStats {
   lastSweepNote: string;
 }
 
+export interface PredictedMoverSignal {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  changePercent: number;
+  direction: 'BULLISH' | 'BEARISH';
+  convictionScore: number; // 0-100
+  expectedHorizon: '1D' | '5D' | '20D';
+  expectedMoveRangePct: string;
+  primaryCatalyst: string;
+  catalystDetail: string;
+  entryZoneLabel: string;
+  riskNote: string;
+  adtv20dNpr: number;
+  smartMoneyBias: number;
+  deepDive: DeepDiveContent;
+}
+
+export interface SectorRotationSignal {
+  sector: string;
+  momentumScore: number; // -100..+100
+  flowDirection: 'INFLOW' | 'ROTATING' | 'OUTFLOW';
+  breadthPct: number;
+  avgChangePct: number;
+  turnoverCr: number;
+  leaderSymbols: string[];
+  plainDriver: string;
+}
+
+export interface WatchlistAlertSignal {
+  symbol: string;
+  name: string;
+  sector: string;
+  ltp: number;
+  changePercent: number;
+  alertType: 'OPPORTUNITY' | 'ACCUMULATION' | 'CAUTION' | 'CATALYST';
+  headline: string;
+  actionNote: string;
+  convictionScore: number;
+  deepDive: DeepDiveContent;
+}
+
 export interface ProcessedMarketBriefingPayload {
   asOfDate: string;
   updatedAt: string;
@@ -678,14 +719,11 @@ export interface ProcessedMarketBriefingPayload {
   cautionWatch: ProcessedCautionItem[];
   notableBrokerActivity: ProcessedBrokerHighlight[];
   connections: PlainConnectionItem[];
-  exogenousHighlights?: ExogenousWorldEvent[];
-  hydrologyOverview?: {
-    summaryLabel: string;
-    basinCount: number;
-    floodAlertCount: number;
-    droughtAlertCount: number;
-    seismicEventsCount: number;
-  };
+  predictedMovers: PredictedMoverSignal[];
+  cautionMovers: PredictedMoverSignal[];
+  sectorRotationSignals: SectorRotationSignal[];
+  dailyTopPicks: PredictedMoverSignal[];
+  watchlistAlerts: WatchlistAlertSignal[];
 }
 
 export interface TickerPulseSummaryPayload {
