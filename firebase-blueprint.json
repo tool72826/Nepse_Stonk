@@ -1257,6 +1257,133 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PlaybookAuditSnapshot": {
+      "title": "PlaybookAuditSnapshot",
+      "description": "Compact Section H validation proof snapshot (DSR, PSR, Purged CV WFE, survivorship-free total-return alpha) saved to a user workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the snapshot owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID matching ownerId.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playbookId": {
+          "type": "string",
+          "description": "Institutional playbook identifier.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "description": "Playbook display title.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "auditedAt": {
+          "type": "string",
+          "description": "ISO timestamp of Section H validation audit.",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "universeMode": {
+          "type": "string",
+          "enum": ["SURVIVORSHIP_FREE_PIT"],
+          "description": "Point-in-time survivorship-free universe validation mode."
+        },
+        "universeIncludedCount": {
+          "type": "integer",
+          "description": "Total active + delisted/merged securities included."
+        },
+        "delistedMergedIncludedCount": {
+          "type": "integer",
+          "description": "Count of delisted/merged historical securities included."
+        },
+        "feeScheduleApplied": {
+          "type": "string",
+          "description": "Date-aware NEPSE fee and CGT schedule label.",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "deflatedSharpeRatio": {
+          "type": "number",
+          "description": "Bailey-Lopez de Prado Deflated Sharpe Ratio."
+        },
+        "probabilisticSharpePct": {
+          "type": "number",
+          "description": "Probabilistic Sharpe Ratio percentage."
+        },
+        "purgedCvMeanOosSharpe": {
+          "type": "number",
+          "description": "5-fold Purged & Embargoed CV mean OOS Sharpe."
+        },
+        "purgedCvMeanOosReturnPct": {
+          "type": "number",
+          "description": "5-fold Purged & Embargoed CV mean OOS return percentage."
+        },
+        "walkForwardEfficiencyPct": {
+          "type": "number",
+          "description": "Walk-forward efficiency ratio percentage."
+        },
+        "alphaVsTotalReturnPct": {
+          "type": "number",
+          "description": "Net alpha over survivorship-free NEPSE Total-Return Index."
+        },
+        "alphaVsPriceOnlyPct": {
+          "type": "number",
+          "description": "Net alpha over NEPSE Price-Only Index."
+        },
+        "auditVerdict": {
+          "type": "string",
+          "enum": ["VERIFIED_EDGE", "SELECTIVE_CAUTION", "OVERFIT_RISK"],
+          "description": "Statistical honest-validation verdict."
+        },
+        "auditSummary": {
+          "type": "string",
+          "description": "Concise quantitative summary of Section H validation results.",
+          "minLength": 2,
+          "maxLength": 800
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "playbookId",
+        "title",
+        "auditedAt",
+        "universeMode",
+        "universeIncludedCount",
+        "delistedMergedIncludedCount",
+        "feeScheduleApplied",
+        "deflatedSharpeRatio",
+        "probabilisticSharpePct",
+        "purgedCvMeanOosSharpe",
+        "purgedCvMeanOosReturnPct",
+        "walkForwardEfficiencyPct",
+        "alphaVsTotalReturnPct",
+        "alphaVsPriceOnlyPct",
+        "auditVerdict",
+        "auditSummary",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1291,6 +1418,10 @@
     "/users/{userId}/riskSimulations/{simulationId}": {
       "schema": "RiskMonteCarloSnapshot",
       "description": "Saved Risk OS Student-t Monte Carlo projections and macro shock snapshots belonging to the verified workspace owner."
+    },
+    "/users/{userId}/playbookAudits/{auditId}": {
+      "schema": "PlaybookAuditSnapshot",
+      "description": "Saved Section H honest validation proof snapshots belonging to the verified workspace owner."
     },
     "/tickerDossiers/{symbol}": {
       "schema": "CompanyDossierCache",

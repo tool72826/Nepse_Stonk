@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { NepseStock } from '../../src/data/nepseData.js';
 import type { ExogenousWorldContextPayload } from '../../src/types/intelligenceCore.js';
+import { getLatestPitFeatureBundle } from './nepseDataLake.ts';
 
 const CACHE_DIR = path.join(process.cwd(), 'server', 'cache');
 const MULTI_ENGINE_CACHE_PATH = path.join(CACHE_DIR, 'multi_engine_state_v1.json');
@@ -519,6 +520,22 @@ export function evaluateConfidentialMultiEngineEnsemble(params: {
     }
   }
 
+  const latestBenchDate = params.benchmarkSeries[params.benchmarkSeries.length - 1]?.date;
+  const pitBundle = getLatestPitFeatureBundle(latestBenchDate);
+  const cdRatioVal = pitBundle.macroByKey['NRB_CD_RATIO']?.value ?? 80.5;
+  const mfDiscountImpulse = clamp((-6.5 - pitBundle.avgMfDiscountPct) * 0.65, -8, 8);
+  const ipoLiquidityNetImpulse = clamp(
+    (pitBundle.recentRefundSurgeCrores - pitBundle.activeIpoFreezeCrores * 0.45) / 80,
+    -8,
+    10
+  );
+  const macroRegimeImpulse = cdRatioVal <= 81.5 ? 5 : cdRatioVal >= 86.5 ? -7 : 0;
+  const attentionScore =
+    pitBundle.macroByKey['GOOGLE_TRENDS_NP_FINANCE_ATTENTION']?.value ??
+    pitBundle.macroByKey['GOOGLE_TRENDS_NEPSE_SHARE_BAZAR']?.value ??
+    50;
+  const gdeltTone = pitBundle.macroByKey['GDELT_NEPAL_SENTIMENT_SCORE']?.value ?? 0;
+
   let entropySum = 0;
   let claritySum = 0;
   let spreadZAbsSum = 0;
@@ -548,13 +565,31 @@ export function evaluateConfidentialMultiEngineEnsemble(params: {
     const statArb = computeStatArbMeanReversion(bars, secMap, avgAdtv20);
     const exoScore = computeExogenousHazardImpactForStock(stock, params.exogenousContext);
 
+    // PIT Microstructure, Mutual Fund Sentiment, IPO Freeze/Refund & Geopolitical Attention Blending
+    const fsPit = pitBundle.floorsheetAnomalyBySymbol[stock.symbol];
+    const brokerPersistenceBoost = fsPit ? clamp(fsPit.persistenceScore * 0.28, -14, 14) : 0;
+    const preAnnAnomalyBump =
+      fsPit && fsPit.anomalyZ >= 1.5
+        ? clamp(fsPit.anomalyZ * 2.5 * (fsPit.persistenceScore >= 0 ? 1 : -1), -9, 9)
+        : 0;
+    const attentionTail = clamp((attentionScore - 50) * 0.12 + gdeltTone * 0.08, -6, 6);
+
     // Transaction-cost aware orthogonal blend
     const costDrag = avgAdtv20 >= 10_000_000 ? 0.96 : avgAdtv20 >= 2_500_000 ? 0.82 : 0.55;
     const clarityScale = clamp(signalClarityPct / 70, 0.55, 1.2);
     const hmmEdge = (bw.bullPosterior - 0.5) * 140;
 
     const costAdjustedEdgeScore = clamp(
-      round2((hmmEdge * 0.42 + statArb.statArbScore * 0.30 + exoScore * 0.28) * costDrag * clarityScale),
+      round2(
+        (hmmEdge * 0.39 +
+          statArb.statArbScore * 0.28 +
+          exoScore * 0.23 +
+          brokerPersistenceBoost +
+          preAnnAnomalyBump +
+          (mfDiscountImpulse + ipoLiquidityNetImpulse + macroRegimeImpulse + attentionTail) * 0.10) *
+          costDrag *
+          clarityScale
+      ),
       -95,
       95
     );

@@ -3,6 +3,10 @@ import path from 'path';
 import type { OrderBookLevel, OrderBookPayload } from '../../src/data/nepseData.ts';
 import type { NepseBroker, NepseFloorSheetTrade } from '../../src/data/floorsheetData.ts';
 import { nepseRealDataService } from './nepseRealDataService.ts';
+import {
+  recordFloorsheetHygieneToDataLake,
+  recordOrderBookDepthSnapshot
+} from './nepseDataLake.ts';
 
 const CACHE_DIR = path.join(process.cwd(), 'server', 'cache');
 
@@ -582,9 +586,16 @@ export async function analyzeFloorsheetAndOrderBook(params?: {
         // Active top session is always computed fresh from memory (in case live prints keep arriving)
         if (d === requestedDate || d === activeSessionDate) {
           const trades = await nepseRealDataService.getFloorsheetTradesForDate(d);
-          if (d === requestedDate) activeDayTrades = trades;
+          let effectiveTrades = trades;
           if (trades.length > 0) {
-            const sum = summarizeTrades(d, trades);
+            const hygiene = recordFloorsheetHygieneToDataLake({ tradeDate: d, trades });
+            if (hygiene.cleanedTrades.length > 0) {
+              effectiveTrades = hygiene.cleanedTrades;
+            }
+          }
+          if (d === requestedDate) activeDayTrades = effectiveTrades;
+          if (effectiveTrades.length > 0) {
+            const sum = summarizeTrades(d, effectiveTrades);
             summaries[d] = sum;
             if (!sum.brokersMasked) writeSummaryCache(sum);
           }
@@ -599,7 +610,9 @@ export async function analyzeFloorsheetAndOrderBook(params?: {
 
         const trades = await nepseRealDataService.getFloorsheetTradesForDate(d);
         if (trades.length > 0) {
-          const sum = summarizeTrades(d, trades);
+          const hygiene = recordFloorsheetHygieneToDataLake({ tradeDate: d, trades });
+          const effectiveTrades = hygiene.cleanedTrades.length > 0 ? hygiene.cleanedTrades : trades;
+          const sum = summarizeTrades(d, effectiveTrades);
           summaries[d] = sum;
           if (!sum.brokersMasked) writeSummaryCache(sum);
         }
@@ -648,6 +661,7 @@ export async function analyzeFloorsheetAndOrderBook(params?: {
   let orderBookPayload: OrderBookPayload;
   try {
     orderBookPayload = await nepseRealDataService.getOrderBook(focusOrderBookSymbol);
+    recordOrderBookDepthSnapshot(orderBookPayload, 'NEPSE_LIVE');
   } catch {
     const q = nepseRealDataService.getCachedStockQuote(focusOrderBookSymbol);
     orderBookPayload = {

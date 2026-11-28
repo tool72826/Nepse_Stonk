@@ -10,6 +10,8 @@ import type {
   StressScenarioPresetId
 } from '../../src/types/intelligenceCore.js';
 import { nepseRealDataService } from './nepseRealDataService.js';
+import { syncAllExternalAndMacroFeeds } from './macroAndExogenousConnectors.js';
+import { getLatestPitFeatureBundle } from './nepseDataLake.js';
 
 const CACHE_DIR = path.join(process.cwd(), 'server', 'cache');
 const EXOGENOUS_CACHE_PATH = path.join(CACHE_DIR, 'exogenous_world_context_v1.json');
@@ -491,11 +493,29 @@ function buildSectorHazardIndex(params: {
   const activeDisasterCount = params.events.filter(
     (e) => e.category === 'FLOOD_LANDSLIDE' || e.category === 'SEISMIC_DISASTER'
   ).length;
+  const pitBundle = getLatestPitFeatureBundle();
+  const ndrrmaIncidents = pitBundle.macroByKey['NDRRMA_ACTIVE_INCIDENT_COUNT']?.value ?? 0;
+  const hazePm25 = pitBundle.macroByKey['NEPAL_PM25_HAZE_INDEX']?.value ?? 28;
+  const wildfireHotspots = pitBundle.macroByKey['NEPAL_WILDFIRE_HOTSPOTS_3D']?.value ?? 0;
+  const gdeltTone = pitBundle.macroByKey['GDELT_NEPAL_SENTIMENT_SCORE']?.value ?? 0;
 
-  const baseFloodHazard = clamp(Math.round(floodBasins * 22 + (maxRain7d / 250) * 35 + activeDisasterCount * 8), 10, 95);
-  const baseDroughtHazard = clamp(Math.round(droughtBasins * 24 + (avgAnomaly < -10 ? Math.abs(avgAnomaly) * 0.9 : 8)), 10, 95);
+  const baseFloodHazard = clamp(
+    Math.round(floodBasins * 22 + (maxRain7d / 250) * 35 + activeDisasterCount * 8 + Math.min(18, ndrrmaIncidents * 0.8)),
+    10,
+    95
+  );
+  const baseDroughtHazard = clamp(
+    Math.round(droughtBasins * 24 + (avgAnomaly < -10 ? Math.abs(avgAnomaly) * 0.9 : 8) + (wildfireHotspots > 5 || hazePm25 > 65 ? 8 : 0)),
+    10,
+    95
+  );
   const baseSeismicHazard = clamp(Math.round(maxQuakeMag >= 5.0 ? 78 : maxQuakeMag >= 4.2 ? 48 : 22), 15, 95);
-  const rateTransitionBase = params.macroStance === 'TIGHTENING' ? 72 : params.macroStance === 'ACCOMMODATIVE' ? 28 : 48;
+  const geoTransitionDelta = gdeltTone < -20 ? 8 : gdeltTone > 15 ? -5 : 0;
+  const rateTransitionBase = clamp(
+    (params.macroStance === 'TIGHTENING' ? 72 : params.macroStance === 'ACCOMMODATIVE' ? 28 : 48) + geoTransitionDelta,
+    18,
+    95
+  );
 
   const hydroRisk = clamp(Math.round(Math.max(baseFloodHazard * 0.85, baseDroughtHazard * 0.95) + baseSeismicHazard * 0.35), 25, 96);
   const insurancePhysical = clamp(Math.round(baseFloodHazard * 0.75 + baseSeismicHazard * 0.65), 20, 94);
@@ -600,6 +620,7 @@ export async function refreshExogenousWorldContext(force = false): Promise<Exoge
   if (inFlightSync) return inFlightSync;
 
   inFlightSync = (async (): Promise<ExogenousWorldContextPayload> => {
+    void syncAllExternalAndMacroFeeds(force);
     const [hydroRes, seismicRes, disasterRes, macro] = await Promise.all([
       fetchBasinWeatherAndFlood(),
       fetchUsgsSeismicEvents(),

@@ -37,7 +37,16 @@ import {
   runBacktestServer,
   runWalkForwardServer
 } from "./server/services/backtestEngine.ts";
-import { generateInstitutionalPlaybooksServer } from "./server/services/institutionalStrategyEngine.ts";
+import {
+  auditSinglePlaybookServer,
+  generateInstitutionalPlaybooksServer
+} from "./server/services/institutionalStrategyEngine.ts";
+import {
+  getDataLakeHealthSummary,
+  ingestExternalBatchIntoDataLake,
+  initNepseDataLake
+} from "./server/services/nepseDataLake.ts";
+import { syncAllExternalAndMacroFeeds } from "./server/services/macroAndExogenousConnectors.ts";
 import type { PriceAdjustmentMode } from "./src/utils/priceAdjuster.ts";
 import {
   getIntelligenceLearningState,
@@ -107,9 +116,14 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
-  // Trigger non-blocking background cache check & upstream NEPSE sync on startup
+  initNepseDataLake();
+
+  // Trigger non-blocking background cache check & upstream NEPSE + exogenous PIT sync on startup
   void nepseRealDataService.ensureInitialized().catch((err) => {
     console.warn("[NepseRealData] Background warmup deferred:", err?.message || err);
+  });
+  void syncAllExternalAndMacroFeeds(false).catch((err) => {
+    console.warn("[MacroConnectors] Initial sync deferred:", err?.message || err);
   });
 
   app.post("/api/tts", async (req, res) => {
@@ -902,6 +916,55 @@ Return ONLY valid JSON.`;
     }
   });
 
+  app.post("/api/strategy/audit/:playbookId", async (req, res) => {
+    try {
+      const playbookId = String(req.params.playbookId || "").trim().toUpperCase();
+      if (!playbookId) {
+        return res.status(400).json({ error: "Missing playbookId parameter." });
+      }
+      const watchlistSymbols = Array.isArray(req.body?.watchlistSymbols)
+        ? req.body.watchlistSymbols.map((s: unknown) => String(s).trim().toUpperCase()).filter(Boolean)
+        : [];
+      const proof = await auditSinglePlaybookServer(playbookId, watchlistSymbols);
+      res.json(proof);
+    } catch (e: any) {
+      console.error("[StrategyDesk API] audit error:", e);
+      res.status(500).json({ error: e?.message || "Failed to execute Section H playbook audit." });
+    }
+  });
+
+  app.get("/api/datalake/health", (_req, res) => {
+    try {
+      res.json(getDataLakeHealthSummary());
+    } catch (e: any) {
+      console.error("[DataLake API] health error:", e);
+      res.status(500).json({ error: e?.message || "Failed to query PIT Data Lake health." });
+    }
+  });
+
+  app.post("/api/internal/ingest/:kind", (req, res) => {
+    try {
+      const expectedToken = (process.env.INGEST_ADMIN_TOKEN || "").trim();
+      if (expectedToken) {
+        const authHeader = String(req.headers.authorization || "");
+        const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const headerToken = String(req.headers["x-ingest-token"] || bearerToken || "").trim();
+        if (headerToken !== expectedToken) {
+          return res.status(401).json({ error: "Unauthorized internal ingestion token." });
+        }
+      }
+      const kind = String(req.params.kind || "").trim();
+      if (!kind) {
+        return res.status(400).json({ error: "Missing ingestion kind parameter." });
+      }
+      const result = ingestExternalBatchIntoDataLake(kind, req.body);
+      res.json(result);
+    } catch (e: any) {
+      console.error("[DataLake Ingest] error:", e);
+      res.status(400).json({ error: e?.message || "Ingestion batch rejected." });
+    }
+  });
+
   app.get("/api/pulse/ticker/:symbol", async (req, res) => {
     try {
       const symbol = String(req.params.symbol || "").trim().toUpperCase();
@@ -1368,8 +1431,14 @@ Return ONLY valid JSON.`;
   startIntelligenceLearningScheduler();
   startMarketDataFinderScheduler();
   startNewsBroadcastScheduler();
+  const macroConnectorTimer = setInterval(() => {
+    void syncAllExternalAndMacroFeeds(false).catch((err) => {
+      console.warn("[MacroConnectors] Scheduled sync warning:", err?.message || err);
+    });
+  }, 45 * 60 * 1000);
 
   const shutdown = () => {
+    clearInterval(macroConnectorTimer);
     stopNewsBroadcastScheduler();
     stopMarketDataFinderScheduler();
     stopIntelligenceLearningScheduler();

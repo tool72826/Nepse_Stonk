@@ -8,7 +8,9 @@ import type {
   BacktestResultPayload,
   WalkForwardConfig,
   WalkForwardResultPayload,
-  InstitutionalStrategyDeskPayload
+  InstitutionalStrategyDeskPayload,
+  PlaybookAuditProof,
+  DataLakeHealthSummary
 } from '../types/researchAndStrategy';
 
 export type TechnicalTimeFrame = '5M' | '1H' | '4H' | '1D' | '1W' | '1M_MONTH';
@@ -171,6 +173,32 @@ export async function fetchInstitutionalPlaybooks(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.error || `Failed to load Strategy Desk playbooks (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function runPlaybookSectionHAudit(
+  playbookId: string,
+  watchlistSymbols: string[] = [],
+  signal?: AbortSignal
+): Promise<PlaybookAuditProof> {
+  const res = await fetch(`/api/strategy/audit/${encodeURIComponent(playbookId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ watchlistSymbols }),
+    signal
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error || `Section H audit failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchDataLakeHealth(signal?: AbortSignal): Promise<DataLakeHealthSummary> {
+  const res = await fetch('/api/datalake/health', { signal });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Data Lake health (${res.status})`);
   }
   return res.json();
 }

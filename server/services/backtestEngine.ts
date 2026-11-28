@@ -1,5 +1,6 @@
 import { MarketSnapshotEngine } from './marketSnapshotEngine.ts';
 import { nepseRealDataService } from './nepseRealDataService.ts';
+import { computeDateAwareNepseCost } from './honestValidationEngine.ts';
 import { adjustHistoricalSeries } from '../../src/utils/priceAdjuster.ts';
 import type {
   BacktestCandleBar,
@@ -31,38 +32,29 @@ function round3(n: number): number {
 }
 
 /**
- * Authentic NEPSE Equity Commission + SEBON + रू 25 DP Fee Calculation
+ * Authentic NEPSE Equity Commission + SEBON + रू 25 DP Fee Calculation (Date-Aware Historical CGT & Brokerage Brackets)
  */
 export function computeNepseTransactionFee(
   grossAmountNpr: number,
   applyNepseFees: boolean,
   side: 'BUY' | 'SELL',
   holdingDays = 0,
-  grossProfitNpr = 0
+  grossProfitNpr = 0,
+  tradeDate?: string
 ): { commissionAndFeesNpr: number; cgtNpr: number } {
-  if (!applyNepseFees || grossAmountNpr <= 0) {
-    return { commissionAndFeesNpr: 0, cgtNpr: 0 };
-  }
-
-  let brokerRate = 0.0024;
-  if (grossAmountNpr <= 50_000) brokerRate = 0.0036;
-  else if (grossAmountNpr <= 500_000) brokerRate = 0.0033;
-  else if (grossAmountNpr <= 2_000_000) brokerRate = 0.0031;
-  else if (grossAmountNpr <= 10_000_000) brokerRate = 0.0027;
-
-  const brokerCommission = Math.max(10, grossAmountNpr * brokerRate);
-  const sebonFee = grossAmountNpr * 0.00015;
-  const dpFee = 25;
-  const commissionAndFeesNpr = round2(brokerCommission + sebonFee + dpFee);
-
-  let cgtNpr = 0;
-  if (side === 'SELL' && grossProfitNpr > 0) {
-    const netTaxableGain = Math.max(0, grossProfitNpr - commissionAndFeesNpr);
-    const cgtRate = holdingDays >= 365 ? 0.05 : 0.075;
-    cgtNpr = round2(netTaxableGain * cgtRate);
-  }
-
-  return { commissionAndFeesNpr, cgtNpr };
+  const res = computeDateAwareNepseCost(
+    grossAmountNpr,
+    applyNepseFees,
+    side,
+    tradeDate,
+    holdingDays,
+    grossProfitNpr,
+    'INDIVIDUAL'
+  );
+  return {
+    commissionAndFeesNpr: res.commissionAndFeesNpr,
+    cgtNpr: res.cgtNpr
+  };
 }
 
 function computeSmaArray(closes: number[], period: number): number[] {
@@ -540,7 +532,8 @@ function simulateWindow(
           risk.applyNepseFees,
           'SELL',
           heldDays,
-          grossPnl
+          grossPnl,
+          bar.time
         );
         const netProceeds = grossSell - sellFee - cgtNpr;
         cash += netProceeds;
@@ -587,7 +580,10 @@ function simulateWindow(
           const { commissionAndFeesNpr: buyFee } = computeNepseTransactionFee(
             grossBuy,
             risk.applyNepseFees,
-            'BUY'
+            'BUY',
+            0,
+            0,
+            bar.time
           );
           if (cash >= grossBuy + buyFee) {
             cash -= grossBuy + buyFee;

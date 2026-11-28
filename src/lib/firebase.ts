@@ -34,6 +34,7 @@ import type {
   CorporatePublication,
   EditorialNewsArticle,
   PodcastAudioBrief,
+  PlaybookAuditProof,
   StrategyBlueprint,
   VettedVideoBriefing,
   WalkForwardResultPayload,
@@ -1489,6 +1490,120 @@ export async function syncVerifiedMarketBriefingsToCloud(discoveries: VerifiedMa
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, docPath);
     }
+  }
+}
+
+// --- Institutional Strategy Desk Section H Audit Snapshots ---
+
+export async function savePlaybookAuditToCloud(
+  audit: PlaybookAuditProof & { title?: string }
+): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return null;
+
+  const uid = user.uid;
+  await ensureUserWorkspaceDoc(uid);
+
+  const auditId = sanitizeDocId(`audit_${audit.playbookId}`, 'audit_1');
+  const docPath = `users/${uid}/playbookAudits/${auditId}`;
+  const ref = doc(db, 'users', uid, 'playbookAudits', auditId);
+
+  const validVerdicts = new Set(['VERIFIED_EDGE', 'SELECTIVE_CAUTION', 'OVERFIT_RISK']);
+  const payload = {
+    ownerId: uid,
+    workspaceId: uid,
+    playbookId: String(audit.playbookId || 'INSTITUTIONAL_MOMENTUM').slice(0, 80),
+    title: String(audit.title || audit.playbookId || 'Institutional Playbook').slice(0, 140),
+    auditedAt: String(audit.auditedAt || new Date().toISOString()).slice(0, 64),
+    universeMode: 'SURVIVORSHIP_FREE_PIT',
+    universeIncludedCount: Math.max(0, Math.min(2000, Math.round(Number(audit.universeIncludedCount || 0)))),
+    delistedMergedIncludedCount: Math.max(
+      0,
+      Math.min(500, Math.round(Number(audit.delistedMergedIncludedCount || 0)))
+    ),
+    feeScheduleApplied: String(audit.feeScheduleApplied || 'NEPSE Current Fee Schedule').slice(0, 140),
+    deflatedSharpeRatio: Number(audit.deflatedSharpeRatio || 0),
+    probabilisticSharpePct: Number(audit.probabilisticSharpePct || 50),
+    purgedCvMeanOosSharpe: Number(audit.purgedCvMeanOosSharpe || 0),
+    purgedCvMeanOosReturnPct: Number(audit.purgedCvMeanOosReturnPct || 0),
+    walkForwardEfficiencyPct: Number(audit.walkForwardEfficiencyPct || 0),
+    alphaVsTotalReturnPct: Number(audit.alphaVsTotalReturnPct || 0),
+    alphaVsPriceOnlyPct: Number(audit.alphaVsPriceOnlyPct || 0),
+    auditVerdict: validVerdicts.has(audit.auditVerdict) ? audit.auditVerdict : 'SELECTIVE_CAUTION',
+    auditSummary: String(audit.auditSummary || 'Section H honest validation audit snapshot.').slice(0, 800),
+  };
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (!existingSnap.exists()) {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        title: payload.title,
+        auditedAt: payload.auditedAt,
+        universeIncludedCount: payload.universeIncludedCount,
+        delistedMergedIncludedCount: payload.delistedMergedIncludedCount,
+        feeScheduleApplied: payload.feeScheduleApplied,
+        deflatedSharpeRatio: payload.deflatedSharpeRatio,
+        probabilisticSharpePct: payload.probabilisticSharpePct,
+        purgedCvMeanOosSharpe: payload.purgedCvMeanOosSharpe,
+        purgedCvMeanOosReturnPct: payload.purgedCvMeanOosReturnPct,
+        walkForwardEfficiencyPct: payload.walkForwardEfficiencyPct,
+        alphaVsTotalReturnPct: payload.alphaVsTotalReturnPct,
+        alphaVsPriceOnlyPct: payload.alphaVsPriceOnlyPct,
+        auditVerdict: payload.auditVerdict,
+        auditSummary: payload.auditSummary,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return auditId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadPlaybookAuditsFromCloud(): Promise<
+  Array<{
+    id: string;
+    playbookId: string;
+    title: string;
+    auditedAt: string;
+    deflatedSharpeRatio: number;
+    walkForwardEfficiencyPct: number;
+    alphaVsTotalReturnPct: number;
+    auditVerdict: string;
+  }>
+> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return [];
+
+  const pathStr = `users/${user.uid}/playbookAudits`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'playbookAudits'),
+      where('ownerId', '==', user.uid),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        playbookId: String(data.playbookId || ''),
+        title: String(data.title || data.playbookId || ''),
+        auditedAt: String(data.auditedAt || ''),
+        deflatedSharpeRatio: Number(data.deflatedSharpeRatio || 0),
+        walkForwardEfficiencyPct: Number(data.walkForwardEfficiencyPct || 0),
+        alphaVsTotalReturnPct: Number(data.alphaVsTotalReturnPct || 0),
+        auditVerdict: String(data.auditVerdict || 'SELECTIVE_CAUTION'),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, pathStr);
   }
 }
 

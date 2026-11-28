@@ -542,6 +542,93 @@ export interface PlaybookRebalanceTrade {
   note: string;
 }
 
+export interface PurgedCvFoldResult {
+  foldIndex: number;
+  trainBars: number;
+  purgedBars: number;
+  embargoBars: number;
+  testStartDate: string;
+  testEndDate: string;
+  isSharpe: number;
+  oosSharpe: number;
+  oosNetReturnPct: number;
+  oosMaxDrawdownPct: number;
+  oosTrades: number;
+}
+
+export interface CapacityImpactTier {
+  tierId: '10L' | '50L' | '2CR' | '5CR';
+  label: string;
+  capitalNpr: number;
+  estimatedImpactBps: number;
+  daysToLiquidateMax: number;
+  advParticipationPct: number;
+  netCagrAfterImpactPct: number;
+  netSharpeAfterImpact: number;
+  capacityStatus: 'OPTIMAL' | 'MODERATE_IMPACT' | 'CAPACITY_CONSTRAINED';
+}
+
+export interface TotalReturnComparisonPoint {
+  date: string;
+  playbookNav: number;
+  totalReturnIndexNav: number;
+  priceOnlyIndexNav: number;
+}
+
+export interface RegimeConditionalSlice {
+  regimeDimension: 'MARKET_STATE' | 'NRB_LIQUIDITY' | 'HYDROLOGY_SEASON';
+  regimeLabel: string;
+  sessionsCount: number;
+  annualizedReturnPct: number;
+  sharpeRatio: number;
+  winRatePct: number;
+  maxDrawdownPct: number;
+}
+
+export interface PlaybookAuditProof {
+  playbookId: string;
+  auditedAt: string;
+  universeMode: 'SURVIVORSHIP_FREE_PIT';
+  universeIncludedCount: number;
+  delistedMergedIncludedCount: number;
+  tradingCalendarGapAware: boolean;
+  feeScheduleApplied: string;
+  deflatedSharpeRatio: number;
+  probabilisticSharpePct: number;
+  trialsTestedCount: number;
+  sampleSkewness: number;
+  excessKurtosis: number;
+  purgedCvMeanOosSharpe: number;
+  purgedCvMeanOosReturnPct: number;
+  walkForwardEfficiencyPct: number;
+  totalReturnBenchmarkReturnPct: number;
+  priceOnlyBenchmarkReturnPct: number;
+  alphaVsTotalReturnPct: number;
+  alphaVsPriceOnlyPct: number;
+  auditVerdict: 'VERIFIED_EDGE' | 'SELECTIVE_CAUTION' | 'OVERFIT_RISK';
+  auditSummary: string;
+  purgedFolds: PurgedCvFoldResult[];
+  capacityTiers: CapacityImpactTier[];
+  totalReturnComparison: TotalReturnComparisonPoint[];
+  regimeAttribution: RegimeConditionalSlice[];
+}
+
+export interface DataLakeHealthSummary {
+  initializedAt: string;
+  sqlitePath: string;
+  totalSecuritiesMaster: number;
+  delistedMergedCount: number;
+  corporateActionsCount: number;
+  calendarSessionsIndexed: number;
+  pitFundamentalsCount: number;
+  floorsheetHygieneDays: number;
+  orderBookSnapshotsCount: number;
+  macroExogenousPointsCount: number;
+  politicalEventCount: number;
+  totalReturnIndexBars: number;
+  activeConnectors: string[];
+}
+
 export interface InstitutionalPlaybookPayload {
   id: string;
   title: string;
@@ -568,6 +655,7 @@ export interface InstitutionalPlaybookPayload {
   allocations: PlaybookAllocationRow[];
   equityCurve: PlaybookEquityPoint[];
   recentTrades: PlaybookRebalanceTrade[];
+  auditProof?: PlaybookAuditProof;
 }
 
 export interface InstitutionalStrategyDeskPayload {
@@ -575,5 +663,7 @@ export interface InstitutionalStrategyDeskPayload {
   asOfDate: string;
   marketRegimeLabel: string;
   playbooks: InstitutionalPlaybookPayload[];
+  dataLakeHealth?: DataLakeHealthSummary;
 }
+
 

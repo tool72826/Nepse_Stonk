@@ -24,4 +24,5 @@ dist-ssr
 *.sw?
 server/cache/
 run_logs/
-
+db/engine/data/
+.nepse-cache/

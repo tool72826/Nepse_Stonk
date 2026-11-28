@@ -300,6 +300,63 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPlaybookAuditSnapshot(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceId', 'playbookId', 'title', 'auditedAt',
+          'universeMode', 'universeIncludedCount', 'delistedMergedIncludedCount',
+          'feeScheduleApplied', 'deflatedSharpeRatio', 'probabilisticSharpePct',
+          'purgedCvMeanOosSharpe', 'purgedCvMeanOosReturnPct', 'walkForwardEfficiencyPct',
+          'alphaVsTotalReturnPct', 'alphaVsPriceOnlyPct', 'auditVerdict',
+          'auditSummary', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workspaceId', 'playbookId', 'title', 'auditedAt',
+          'universeMode', 'universeIncludedCount', 'delistedMergedIncludedCount',
+          'feeScheduleApplied', 'deflatedSharpeRatio', 'probabilisticSharpePct',
+          'purgedCvMeanOosSharpe', 'purgedCvMeanOosReturnPct', 'walkForwardEfficiencyPct',
+          'alphaVsTotalReturnPct', 'alphaVsPriceOnlyPct', 'auditVerdict',
+          'auditSummary', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.workspaceId is string
+        && isValidId(data.workspaceId)
+        && data.workspaceId == userId
+        && data.playbookId is string
+        && data.playbookId.size() >= 1
+        && data.playbookId.size() <= 80
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.auditedAt is string
+        && data.auditedAt.size() >= 4
+        && data.auditedAt.size() <= 64
+        && data.universeMode == 'SURVIVORSHIP_FREE_PIT'
+        && data.universeIncludedCount is int
+        && data.universeIncludedCount >= 0
+        && data.universeIncludedCount <= 2000
+        && data.delistedMergedIncludedCount is int
+        && data.delistedMergedIncludedCount >= 0
+        && data.delistedMergedIncludedCount <= 500
+        && data.feeScheduleApplied is string
+        && data.feeScheduleApplied.size() >= 2
+        && data.feeScheduleApplied.size() <= 140
+        && (data.deflatedSharpeRatio is int || data.deflatedSharpeRatio is float)
+        && (data.probabilisticSharpePct is int || data.probabilisticSharpePct is float)
+        && (data.purgedCvMeanOosSharpe is int || data.purgedCvMeanOosSharpe is float)
+        && (data.purgedCvMeanOosReturnPct is int || data.purgedCvMeanOosReturnPct is float)
+        && (data.walkForwardEfficiencyPct is int || data.walkForwardEfficiencyPct is float)
+        && (data.alphaVsTotalReturnPct is int || data.alphaVsTotalReturnPct is float)
+        && (data.alphaVsPriceOnlyPct is int || data.alphaVsPriceOnlyPct is float)
+        && data.auditVerdict in ['VERIFIED_EDGE', 'SELECTIVE_CAUTION', 'OVERFIT_RISK']
+        && data.auditSummary is string
+        && data.auditSummary.size() >= 2
+        && data.auditSummary.size() <= 800
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCompanyDossierCache(data, symbolId) {
       return data.keys().hasAll([
           'symbol', 'companyName', 'sector', 'visibility', 'updatedBy',
@@ -883,6 +940,44 @@ service cloud.firestore {
         allow delete: if isVerified()
           && isValidId(userId)
           && isValidId(simulationId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // --- Subcollection: Section H Playbook Honest Audit Snapshots ---
+      match /playbookAudits/{auditId} {
+        allow get: if isValidId(userId) && isValidId(auditId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(auditId)
+          && isValidPlaybookAuditSnapshot(incoming(), userId)
+          && request.auth.uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceMasterGate(userId);
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(auditId)
+          && isValidPlaybookAuditSnapshot(incoming(), userId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().playbookId == existing().playbookId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'auditedAt', 'universeIncludedCount', 'delistedMergedIncludedCount',
+            'feeScheduleApplied', 'deflatedSharpeRatio', 'probabilisticSharpePct',
+            'purgedCvMeanOosSharpe', 'purgedCvMeanOosReturnPct', 'walkForwardEfficiencyPct',
+            'alphaVsTotalReturnPct', 'alphaVsPriceOnlyPct', 'auditVerdict',
+            'auditSummary', 'updatedAt'
+          ])
+          && hasWorkspaceMasterGate(userId);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(auditId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid;
       }

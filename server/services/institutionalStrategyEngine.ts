@@ -14,9 +14,18 @@ import type {
   InstitutionalPlaybookStatus,
   InstitutionalStrategyDeskPayload,
   PlaybookAllocationRow,
+  PlaybookAuditProof,
   PlaybookEquityPoint,
   PlaybookRebalanceTrade
 } from '../../src/types/researchAndStrategy.ts';
+import {
+  buildOrGetTotalReturnIndexSeries,
+  getDataLakeHealthSummary,
+  getLatestPitFeatureBundle,
+  savePlaybookAuditToCache,
+  syncSnapshotAndUniverseToDataLake
+} from './nepseDataLake.ts';
+import { buildSectionHPlaybookAuditProof } from './honestValidationEngine.ts';
 
 const ANNUAL_TRADING_DAYS = 240;
 
@@ -230,7 +239,7 @@ function simulateAuditedBasketBacktest(params: {
         if (diffVal > px * 5) {
           const buyShares = Math.floor(diffVal / px);
           const gross = buyShares * px;
-          const feeInfo = computeNepseTransactionFee(gross, true, 'BUY');
+          const feeInfo = computeNepseTransactionFee(gross, true, 'BUY', 0, 0, dt);
           if (cashNpr >= gross + feeInfo.commissionAndFeesNpr && buyShares > 0) {
             cashNpr -= gross + feeInfo.commissionAndFeesNpr;
             const prevCost = entryCostBasis.get(p.stock.symbol);
@@ -264,7 +273,7 @@ function simulateAuditedBasketBacktest(params: {
             const basis = entryCostBasis.get(p.stock.symbol);
             const holdDays = basis ? i - basis.entryIdx : params.rebalanceStepDays;
             const grossProfit = basis ? (px - basis.avgPrice) * sellShares : 0;
-            const feeInfo = computeNepseTransactionFee(gross, true, 'SELL', holdDays, grossProfit);
+            const feeInfo = computeNepseTransactionFee(gross, true, 'SELL', holdDays, grossProfit, dt);
             const totalDeduction = feeInfo.commissionAndFeesNpr + feeInfo.cgtNpr;
             cashNpr += Math.max(0, gross - totalDeduction);
             sharesHeld.set(p.stock.symbol, curShares - sellShares);
@@ -405,6 +414,18 @@ export async function generateInstitutionalPlaybooksServer(
     getExogenousWorldContext().catch(() => null)
   ]);
 
+  syncSnapshotAndUniverseToDataLake({
+    asOfDate: snapshot.date,
+    stocks: snapshot.stocks
+  });
+
+  const totalReturnSeries = buildOrGetTotalReturnIndexSeries({
+    benchmarkSeries: benchmark.series,
+    stocks: snapshot.stocks
+  });
+
+  const pitBundle = getLatestPitFeatureBundle(snapshot.date);
+
   const multiEngine = evaluateConfidentialMultiEngineEnsemble({
     stocks: snapshot.stocks,
     regimeHistories,
@@ -420,7 +441,9 @@ export async function generateInstitutionalPlaybooksServer(
   const activeStocks = snapshot.stocks.filter((s) => s.ltp > 0);
   const advancing = activeStocks.filter((s) => s.changePercent > 0).length;
   const breadthPct = activeStocks.length > 0 ? Math.round((advancing / activeStocks.length) * 100) : 50;
-  const cdRatio = Number((macro as any)?.cdRatioPercent ?? 80.5);
+  const cdRatio = Number(
+    (macro as any)?.cdRatioPercent ?? pitBundle.macroByKey['NRB_CD_RATIO']?.value ?? 80.5
+  );
   const stance: 'ACCOMMODATIVE' | 'BALANCED' | 'TIGHTENING' =
     cdRatio <= 81.5 ? 'ACCOMMODATIVE' : cdRatio >= 86.5 ? 'TIGHTENING' : 'BALANCED';
 
@@ -792,6 +815,19 @@ export async function generateInstitutionalPlaybooksServer(
       exogenousHydroScore: hydroHazard
     });
 
+    const auditProof = buildSectionHPlaybookAuditProof({
+      playbookId: spec.id,
+      equityCurve: backtest.equityCurve,
+      allocations,
+      totalReturnSeries,
+      baseAnnualReturnPct: backtest.metrics.netCagrPct,
+      baseSharpe: backtest.metrics.sharpeRatio,
+      rebalanceStepDays: spec.rebalanceStepDays,
+      universeActiveCount: activeStocks.length,
+      trialsTestedCount: specs.length * 4
+    });
+    savePlaybookAuditToCache(auditProof, snapshot.date);
+
     return {
       id: spec.id,
       title: spec.title,
@@ -805,7 +841,8 @@ export async function generateInstitutionalPlaybooksServer(
       metrics: backtest.metrics,
       allocations,
       equityCurve: backtest.equityCurve,
-      recentTrades: backtest.recentTrades
+      recentTrades: backtest.recentTrades,
+      auditProof
     };
   });
 
@@ -820,6 +857,19 @@ export async function generateInstitutionalPlaybooksServer(
     computedAt: new Date().toISOString(),
     asOfDate: snapshot.date,
     marketRegimeLabel,
-    playbooks
+    playbooks,
+    dataLakeHealth: getDataLakeHealthSummary()
   };
+}
+
+export async function auditSinglePlaybookServer(
+  playbookId: string,
+  watchlistSymbols: string[] = []
+): Promise<PlaybookAuditProof> {
+  const desk = await generateInstitutionalPlaybooksServer(watchlistSymbols);
+  const match = desk.playbooks.find((p) => p.id === playbookId) || desk.playbooks[0];
+  if (!match || !match.auditProof) {
+    throw new Error(`Unable to audit playbook "${playbookId}".`);
+  }
+  return match.auditProof;
 }

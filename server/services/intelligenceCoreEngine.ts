@@ -9,6 +9,7 @@ import { analyzeFloorsheetAndOrderBook } from './floorsheetIntelligenceEngine.ts
 import { getFinderLedgerState } from './marketDataFinderEngine.ts';
 import { getExogenousWorldContext } from './exogenousContextEngine.ts';
 import { evaluateConfidentialMultiEngineEnsemble } from './multiEngineQuantCore.ts';
+import { getLatestPitFeatureBundle, syncSnapshotAndUniverseToDataLake } from './nepseDataLake.ts';
 import { computeStockRegimeModel } from '../../src/utils/regimeMarkovModel.ts';
 import type { NepseStock } from '../../src/data/nepseData.ts';
 import type { CorporatePersonProfile } from '../../src/types/researchAndStrategy.ts';
@@ -1279,6 +1280,7 @@ export async function computePortfolioFactorRiskServer(
   const symbols = cleanPositions.map((p) => p.symbol.trim().toUpperCase());
   const covBundle = await buildEwmaCrisisCovariance(symbols, lookbackDays);
   const ledger = await getIntelligenceLearningState('5D');
+  const pitBundle = getLatestPitFeatureBundle(covBundle.asOfDate);
 
   const n = covBundle.symbols.length;
   const cashNpr = Math.max(0, Number(portfolio.cashNpr || 0));
@@ -1353,8 +1355,10 @@ export async function computePortfolioFactorRiskServer(
       portfolioDailyVar > 1e-12 ? ((eqWeight * sigmaW[i]) / portfolioDailyVar) * 100 : eqWeight * 100;
 
     const adtv = covBundle.adtvBySymbol[sym] || 100_000;
-    // Assume max 20% participation rate of 20D ADTV per trading session without excessive slippage
-    const daysToLiquidate = round2(valuesByIdx[i] / Math.max(50_000, adtv * 0.2));
+    const ipoFreezeRatio = pitBundle.activeIpoFreezeCrores > 0 ? clamp(pitBundle.activeIpoFreezeCrores / 1200, 0, 0.25) : 0;
+    // Assume max 20% participation rate of 20D ADTV per trading session, adjusted subtly for IPO liquidity lockups
+    const effectiveParticipation = adtv * 0.2 * (1 - ipoFreezeRatio);
+    const daysToLiquidate = round2(valuesByIdx[i] / Math.max(50_000, effectiveParticipation));
     const liquidityFlag: PositionRiskBreakdown['liquidityFlag'] =
       daysToLiquidate > 5 ? 'ILLIQUID' : daysToLiquidate > 1.5 ? 'TIGHT' : 'LIQUID';
 
@@ -3087,6 +3091,12 @@ export async function buildProcessedMarketBriefingServer(params?: {
       analyzeFloorsheetAndOrderBook({}).catch(() => null)
     ]);
 
+  syncSnapshotAndUniverseToDataLake({
+    asOfDate: snapshot.date,
+    stocks: snapshot.stocks
+  });
+  const pitBundle = getLatestPitFeatureBundle(snapshot.date);
+
   const multiEngine = evaluateConfidentialMultiEngineEnsemble({
     stocks: snapshot.stocks,
     regimeHistories,
@@ -3196,11 +3206,15 @@ export async function buildProcessedMarketBriefingServer(params?: {
     const realizedVolPct = round2(Math.sqrt(varDaily * ANNUAL_TRADING_DAYS) * 100);
 
     const q = multiEngine.bySymbol.get(stock.symbol);
+    const fsPit = pitBundle.floorsheetAnomalyBySymbol[stock.symbol];
     let smartMoneyBias = 0;
     if (fsAccumSet.has(stock.symbol)) smartMoneyBias += 38;
     if (fsDistSet.has(stock.symbol)) smartMoneyBias -= 38;
     if (stock.changePercent > 0.5 && stock.turnover > adtv20dNpr * 1.2) smartMoneyBias += 22;
     if (stock.changePercent < -0.8 && stock.turnover > adtv20dNpr * 1.2) smartMoneyBias -= 22;
+    if (fsPit) {
+      smartMoneyBias += clamp(Math.round(fsPit.persistenceScore * 0.35), -18, 18);
+    }
 
     const regimeRec = computeStockRegimeModel(stock, bars);
     const newsItem = discoveryBySym.get(stock.symbol);
