@@ -63,7 +63,7 @@ export function isTradingDayDate(s: string): boolean {
 
 /** NEPSE symbol grammar: uppercase alphanumerics plus '/' and '-'
  *  (e.g. GBILD86/87, MND84/85, HIDCLP). */
-const SYMBOL_RE = /^[A-Z0-9][A-Z0-9\/-]{0,19}$/;
+const SYMBOL_RE = /^[A-Z0-9][A-Z0-9\/\-]{0,19}$/;
 
 export function isValidSymbol(s: unknown): boolean {
   return typeof s === 'string' && SYMBOL_RE.test(s);
@@ -177,7 +177,7 @@ export interface FloorsheetTrade {
 /** amount ≈ qty × rate. NEPSE floorsheets compute amount exactly;
  *  tolerance covers paisa rounding on thin trades. */
 const AMOUNT_TOL_ABS = 0.01;
-const AMOUNT_TOL_AMT_TOL_REL = 0.005;
+const AMOUNT_TOL_REL = 0.005;
 
 export function validateFloorsheetTrade(raw: unknown): Validation<FloorsheetTrade> {
   const errs: string[] = [];
@@ -193,7 +193,7 @@ export function validateFloorsheetTrade(raw: unknown): Validation<FloorsheetTrad
 
   const businessDate = asTrimmedString(r.businessDate);
   if (!businessDate) errs.push('missing businessDate');
-  else if (!isIsoDate(businessDate)) errs.push(`bad businessDate format: ${businessDate}`);
+  else if (!isIsoDate(businessDate)) errs.push(`bad businessDate: ${businessDate}`);
 
   const qty = r.qty;
   const rate = r.rate;
@@ -204,7 +204,7 @@ export function validateFloorsheetTrade(raw: unknown): Validation<FloorsheetTrad
 
   if (isFiniteNumber(qty) && isFiniteNumber(rate) && isFiniteNumber(amount)) {
     const expected = qty * rate;
-    const tol = Math.max(AMOUNT_TOL_ABS, AMOUNT_TOL_AMT_TOL_REL * expected);
+    const tol = Math.max(AMOUNT_TOL_ABS, AMOUNT_TOL_REL * expected);
     if (Math.abs(amount - expected) > tol) {
       errs.push(`amount arithmetic: ${amount} vs qty*rate=${expected.toFixed(2)}`);
     }
@@ -445,7 +445,7 @@ export function validateSourceHealth(raw: unknown): Validation<SourceHealth> {
   if (!isFiniteNumber(r.consecutiveFailures) || (r.consecutiveFailures as number) < 0) {
     errs.push('bad consecutiveFailures');
   }
-  if (r.parseSuccessRate != null && (!isFiniteNumber(r.parseSuccessRate) || (r.parse.parseSuccessRate as number) < 0 || (r.parseSuccessRate as number) > 1)) {
+  if (r.parseSuccessRate != null && (!isFiniteNumber(r.parseSuccessRate) || (r.parseSuccessRate as number) < 0 || (r.parseSuccessRate as number) > 1)) {
     errs.push('parseSuccessRate must be in [0,1]');
   }
 
