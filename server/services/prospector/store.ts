@@ -56,7 +56,7 @@ export function writeText(relPath: string, text: string): string {
   const abs = path.join(dataDir(), relPath);
   ensureDir(path.dirname(abs));
   fs.writeFileSync(abs, text, 'utf8');
- return abs;
+  return abs;
 }
 
 export function readText(relPath: string): string | null {
