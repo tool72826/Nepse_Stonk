@@ -259,7 +259,7 @@ export function extractEventsFromCompanyNews(
     }
 
     const base = eventBase(row, retrievedAt);
-    const fiscal = fields.fiscalYear ? { fiscalYear: fields.fiscalYear } : {};
+    const fiscal: Record<string, string> = fields.fiscalYear ? { fiscalYear: fields.fiscalYear } : {};
     let emitted = false;
 
     if (fields.egmDate) {
