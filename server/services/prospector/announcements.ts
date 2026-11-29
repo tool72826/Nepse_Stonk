@@ -38,12 +38,16 @@ export interface AnnouncementsExtras {
   corpusTo?: string;
   eventsValid?: number;
   eventsQuarantined?: number;
+  eventsAppended?: number;
+  eventsAlreadyKnown?: number;
   extractionMatchRate?: number;
   quarantineReasons?: Record<string, number>;
   dateGrammar?: { mdyForced: number; dmyForced: number; ambiguous: number };
   unmatchedSample?: string[];
   exchangeEvents?: number;
   exchangeUnmatched?: number;
+  exchangeEventsAppended?: number;
+  exchangeEventsAlreadyKnown?: number;
   holidaysCollected?: number;
 }
 
