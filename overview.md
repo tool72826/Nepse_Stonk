@@ -1,29 +1,29 @@
-# TICKR Overview: Multi-Agent Financial Research System
+# Nepse Stonk Overview: Quantitative Research & Market Intelligence Workspace
 
 ## Core Architecture and Logic
 
-TICKR operates as a dynamic, agentic research committee, moving beyond monolithic, single-pass LLM queries to distribute complex financial intelligence gathering and synthesis tasks. It leverages a dual-agent configuration, allowing users to toggle between two distinct agent modes: `gemini-3.8-flash` (Antigravity) and `perseus` (a more advanced agent paradigm). 
+Nepse Stonk operates as an institutional-grade workspace for the Nepal Stock Exchange (NEPSE), moving beyond single-pass LLM queries to combine deterministic quantitative engines, a point-in-time (PIT) SQLite data lake, contract-gated collectors, and an agentic research pipeline.
 
-The logic flows across four sequential tiers of orchestration:
+The logic flows across four tiers of orchestration:
 
-1. **Tier 1 (Data Gathering & Domain Analysis)**: Specialized sub-agents analyze distinct facets of the asset in parallel. These include agents for fundamentals, technical analysis, options flow, and insider trading patterns. The agents are equipped with tools such as Google Search and code execution to extract up-to-date information dynamically.
-2. **Tier 2 (Case Construction & Impact Analysis)**: Agents synthesize the raw data into adversarial Bull (Upside), Bear (Downside), and Base cases. They simulate scenario impacts and conduct rigorous fact-checking against the retrieved SEC filings or broader web searches.
-3. **Tier 3 (Judgment & Synthesis)**: A final executive synthesis logic evaluates the competing cases, resolves tensions, and structures the findings into a strict JSON schema (`ReportData`).
-4. **Tier 4 (Media Production)**: A post-processing step converts the resulting debate script into a multi-speaker audio podcast briefing using the `gemini-3.1-flash-tts-preview` model, streaming audio directly to the user interface.
+1. **Tier 1 (Data Gathering & Domain Analysis)**: The Phase 1 prospector (`server/services/prospector/`) gathers the NEPSE company-news corpus, corporate actions, holiday calendars, and multi-year floorsheet archives through the WASM-Salter authed exchange client. Live market sync (quotes, indices, order books, floorsheet tape) flows through the real data service, while keyless connectors feed macro, hydrology, seismic, and geopolitics series into the 14-table PIT data lake.
+2. **Tier 2 (Quantitative Engines & Validation)**: Hidden multi-engine cores (`multiEngineQuantCore`, `institutionalStrategyEngine`, `floorsheetIntelligenceEngine`, `exogenousContextEngine`, `intelligenceCoreEngine`) synthesize signals, playbooks, risk matrices, and predicted movers. The honest validation engine applies Deflated/Probabilistic Sharpe, 5-fold purged & embargoed walk-forward CV, floorsheet capacity tiers, and total-return benchmarking to every strategy claim. The RL core adds registry-gated tabular Q-learning portfolio allocation under the same honesty discipline.
+3. **Tier 3 (Judgment & Synthesis)**: The `/api/analyze` agent pipeline assembles NEPSE-focused research instructions, grounds them with the live synchronized market baseline, and enforces a strict `ReportData` JSON schema for company dossiers. Trial registry governance (`engine-core/trial-registry.ts`) records every experiment decision — dead hypotheses stay dead.
+4. **Tier 4 (Media Production)**: A post-processing step converts briefings into multi-speaker audio podcasts and automated daily video broadcasts via the GenAI TTS models, streaming directly to the React workspace.
 
-The orchestration happens within a Node.js/Express server that constructs the context for the agent, commands the simulation of this multi-agent process, and streams the execution live to the React frontend. 
+The orchestration happens within a Node.js/Express unified server that constructs context for the engines, commands the simulation of quantitative processes, and streams execution live to the React frontend.
 
 ---
 
 ## Detailed Data Flow
 
 ### 1. Request Initiation & Agent Bootstrapping
-When a user initiates an analysis from the React frontend, they supply a stock ticker and optional custom instructions (currently disabled in the UI for consistent reporting). The frontend makes a POST request to `/api/analyze`. 
+When a user initiates an analysis from the React frontend, they supply a stock ticker and optional custom instructions. The frontend makes a POST request to `/api/analyze`.
 
 The Express server then:
-- Dynamically loads specific skill files (`.md`) from the `/agent/` directory, treating them as inline instruction context to inject specific logic (e.g., guidelines for strict fact-checking, overriding pre-training hallucination for recent SEC data, avoiding assumptions about ETF synthetic derivatives, etc.).
+- Dynamically loads specific skill files (`.md`) from the `/agent/` directory, treating them as inline instruction context to inject specific logic (e.g., guidelines for strict fact-checking of SEBON/NRB filings, prioritizing NEPSE disclosures, and searching with `filetype:pdf` for actual regulatory documents).
 - Assembles a rigid prompt enforcing the exact `ReportData` JSON output schema.
-- Uses `@google/genai` to initialize an interaction session with either the `gemini-3.8-flash` agent or `perseus` agent depending on the user's toggle state.
+- Uses `@google/genai` to initialize an interaction session with either the default agent or the `perseus` agent depending on the user's toggle state.
 
 ### 2. Live Execution via SSE (Server-Sent Events)
 The LLM interaction is handled as a stream. The agentClient maps raw managed agent stream events into frontend-friendly event types (`tool_call`, `tool_result`, `text`, `thinking`, `complete`).
@@ -37,18 +37,19 @@ Once the multi-agent reasoning completes, the agent formulates its final analysi
 
 ### 4. Frontend Rendering Components
 The React application utilizes the structured JSON to render various dynamic views:
-* **Executive Verdict**: Summary, Conviction Score, and Key Takeaways.
-* **Podcast Briefing**: An embedded audio player rendering the synthetic multi-speaker briefing.
-* **Case Analysis**: Side-by-side grids of Upside, Downside, and Base Case theses.
-* **Financial Charts**: Dynamic Recharts-based visualizers plotting price trends, fundamentals, sentiment trajectories, and options implied volatility.
-* **Findings Grid**: Granular, date-stamped insights extracted directly from specific SEC filings or news reports with source URL links.
+* **Market (`home`)**: Executive market overview with inline screener, heatmap, watchlist, and slide-over chart drawer.
+* **Brokers (`brokers`)**: Live floorsheet tape analytics with broker concentration and flow breakdowns.
+* **Strategy (`strategy_lab`)**: Audited quantitative playbooks with the Section H validation drawer (DSR/PSR, purged CV, capacity tiers, regime attribution).
+* **Pulse (`intelligence`)**: Zero-parameter predicted movers, sector rotation, and watchlist contagion alerts.
+* **Risk OS (`risk_os`)**: Multi-factor portfolio risk, shock sensitivity heatmaps, Monte Carlo stress, pre-trade compliance, and Risk Copilot.
+* **Research & Broadcast**: In-app NEPSE newsroom, entity-linked sentiment, and automated daily video/audio briefings.
 
 ## Safeguards and Fact-Checking Logic
 
 Because financial data requires high fidelity, specific guardrails are injected into the agent instructions:
-- **Strict Grounding**: The agent is explicitly commanded to leverage findings extracted from SEC filings alongside web searches.
-- **Differentiating Complex Assets**: The agent logic contains heuristics to avoid hallucinating mechanics about ETFs (e.g., distinguishing between physical replication like QQQ and synthetic/leveraged derivatives).
-- **Recency Bias**: Agents are instructed to prioritize the most current figure derived from recent corporate actions or SEC documents over pre-training knowledge.
+- **Strict Grounding**: The agent is explicitly commanded to leverage findings extracted from SEBON/NRB-compliant PDF filings alongside web searches.
+- **Recency Bias**: Agents are instructed to prioritize the most current figures derived from recent corporate actions or filings over pre-training knowledge.
+- **Deterministic Quant Core**: All quantitative claims (Sharpe, DSR, capacity, RL trial outcomes) are computed by zero-LLM deterministic engines, never the language model.
 - **UI Disclaimers**: The frontend actively displays warning disclaimers stating that the system can make mistakes and should not be used as direct financial advice.
 
-This multi-layered architecture ensures that TICKR operates as a transparent, trackable, and sophisticated financial intelligence engine, rather than just a simple chatbot wrapping an LLM.
+This multi-layered architecture ensures that Nepse Stonk operates as a transparent, trackable, and sophisticated financial intelligence engine, rather than just a simple chatbot wrapping an LLM.
