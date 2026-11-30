@@ -1412,6 +1412,11 @@ Return ONLY valid JSON.`;
   app.use('/run_logs', express.static(path.join(process.cwd(), 'run_logs')));
   app.use('/latest_log', express.static(process.cwd()));
 
+  // Ensure any unmatched /api/* request always returns JSON 404 rather than falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
+
   if (process.env.NODE_ENV !== "production" || !indexHtmlExists) {
     const vite = await createViteServer({
       server: { middlewareMode: true },

@@ -483,7 +483,7 @@ export function validateRows<T>(
   for (let i = 0; i < rows.length; i++) {
     const res = validator(rows[i]);
     if (res.ok) valid.push(res.value);
-    else rejected.push({ index: i, errors: res.errors, raw: rows[i] });
+    else rejected.push({ index: i, errors: 'errors' in res ? res.errors : [], raw: rows[i] });
   }
   const total = rows.length;
   return {

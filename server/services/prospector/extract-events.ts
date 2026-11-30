@@ -401,7 +401,7 @@ export function validateDrafts(drafts: EventDraft[]): { valid: CorporateEvent[];
   for (const d of drafts) {
     const res = validateCorporateEvent(d);
     if (res.ok) valid.push(res.value);
-    else quarantined.push({ draft: d, errors: res.errors });
+    else quarantined.push({ draft: d, errors: 'errors' in res ? res.errors : [] });
   }
   return { valid, quarantined };
 }

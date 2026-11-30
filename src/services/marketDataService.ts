@@ -372,7 +372,24 @@ class CentralMarketDataService {
     }
   }
 
-  public async bootstrapAll(): Promise<void> {
+  private async parseJsonSafe<T>(res: Response, endpoint: string): Promise<T> {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const raw = await res.text();
+    const trimmed = raw.trimStart();
+    if (
+      trimmed.startsWith('<') ||
+      (contentType.includes('text/html') && !contentType.includes('application/json'))
+    ) {
+      throw new Error(`Backend warmup/HTML response on ${endpoint} (HTTP ${res.status})`);
+    }
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      throw new Error(`Invalid JSON payload from ${endpoint} (HTTP ${res.status})`);
+    }
+  }
+
+  public async bootstrapAll(retryCount = 0): Promise<void> {
     this.isBootstrapping = true;
     this.errorMessage = null;
     this.notify();
@@ -390,7 +407,7 @@ class CentralMarketDataService {
       ]);
 
       if (currentRes.ok) {
-        const snap = (await currentRes.json()) as MarketSnapshotPayload;
+        const snap = await this.parseJsonSafe<MarketSnapshotPayload>(currentRes, '/api/market/snapshot/current');
         if (snap && Array.isArray(snap.stocks)) {
           this.activeSnapshot = {
             ...snap,
@@ -405,48 +422,61 @@ class CentralMarketDataService {
       }
 
       if (snapsRes.ok) {
-        const data = await snapsRes.json();
+        const data = await this.parseJsonSafe<{ snapshots?: SnapshotMetadata[] }>(snapsRes, '/api/market/snapshots');
         if (Array.isArray(data.snapshots)) {
           this.availableSnapshots = data.snapshots;
         }
       }
 
       if (histRes.ok) {
-        const data = await histRes.json();
+        const data = await this.parseJsonSafe<{ histories?: Record<string, Array<{ date: string; price: number }>> }>(
+          histRes,
+          '/api/market/histories/30d'
+        );
         if (data?.histories) {
           this.history30dMap = data.histories;
         }
       }
 
       if (regimeHistRes.ok) {
-        const data = await regimeHistRes.json();
+        const data = await this.parseJsonSafe<{
+          histories?: Record<string, Array<{ date: string; price: number; volume: number }>>;
+        }>(regimeHistRes, '/api/market/histories/regime');
         if (data?.histories) {
           this.regimeHistoryMap = data.histories;
         }
       }
 
       if (fsRes.ok) {
-        const data = (await fsRes.json()) as FloorsheetPayload;
+        const data = await this.parseJsonSafe<FloorsheetPayload>(fsRes, '/api/market/floorsheet');
         if (data && Array.isArray(data.trades)) {
           this.floorsheetPayload = data;
         }
       }
 
       if (macroRes.ok) {
-        this.macroRegulatory = (await macroRes.json()) as MacroRegulatoryPayload;
+        this.macroRegulatory = await this.parseJsonSafe<MacroRegulatoryPayload>(
+          macroRes,
+          '/api/market/macro-regulatory'
+        );
       }
 
       if (statusRes.ok) {
-        this.syncStatus = (await statusRes.json()) as SyncStatus;
+        this.syncStatus = await this.parseJsonSafe<SyncStatus>(statusRes, '/api/market/status');
       }
 
       if (subIdxRes.ok) {
-        const data = await subIdxRes.json();
+        const data = await this.parseJsonSafe<{ subIndices?: SubIndexItem[] }>(subIdxRes, '/api/market/subindices');
         if (Array.isArray(data?.subIndices)) {
           this.subIndices = data.subIndices;
         }
       }
     } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (retryCount < 2 && (msg.includes('HTML response') || msg.includes('Failed to fetch'))) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        return this.bootstrapAll(retryCount + 1);
+      }
       console.error('[MarketDataService] Bootstrap error:', err);
       this.errorMessage = err?.message || 'Unable to reach NEPSE backend sync service.';
     } finally {
@@ -611,6 +641,7 @@ class CentralMarketDataService {
     try {
       const res = await fetch('/api/market/sync', { method: 'POST' });
       if (!res.ok) throw new Error(`Upstream sync returned HTTP ${res.status}`);
+      await this.parseJsonSafe<{ success?: boolean }>(res, '/api/market/sync');
       await this.bootstrapAll();
       return true;
     } catch (err: any) {
