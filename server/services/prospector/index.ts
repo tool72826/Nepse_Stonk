@@ -8,6 +8,7 @@
 
 import type { CollectorReport, ProspectorApi } from './types';
 import { collectFloorsheetArchive } from './floorsheet-archive';
+import { collectOhlcvArchive } from './ohlc-archive';
 import { collectFloorsheetLive } from './floorsheet-live';
 import { collectAnnouncements } from './announcements';
 import { runAudit, type AuditReport } from './auditor';
@@ -15,6 +16,7 @@ import { runAudit, type AuditReport } from './auditor';
 export interface Phase1RunResult {
   announcements?: CollectorReport & { extras: Record<string, unknown> };
   floorsheetArchive?: CollectorReport;
+  ohlcvArchive?: CollectorReport;
   floorsheetLive?: CollectorReport;
   audit: AuditReport;
 }
@@ -23,6 +25,9 @@ export interface Phase1Options {
   floorsheetFrom?: string;
   floorsheetTo?: string;
   floorsheetLimit?: number;
+  ohlcvFrom?: string;
+  ohlcvTo?: string;
+  ohlcvLimit?: number;
   force?: boolean;
   includeLive?: boolean;
 }
@@ -36,15 +41,30 @@ export async function runPhase1(api: ProspectorApi, opts: Phase1Options = {}): P
     result.announcements = { ok: false, detail: `announcements crashed: ${e}`, extras: {} };
   }
 
-  try {
-    result.floorsheetArchive = await collectFloorsheetArchive({
-      from: opts.floorsheetFrom,
-      to: opts.floorsheetTo,
-      limit: opts.floorsheetLimit,
-      force: opts.force,
-    });
-  } catch (e) {
-    result.floorsheetArchive = { ok: false, detail: `floorsheet archive crashed: ${e}` };
+  if (opts.floorsheetLimit !== 0) {
+    try {
+      result.floorsheetArchive = await collectFloorsheetArchive({
+        from: opts.floorsheetFrom,
+        to: opts.floorsheetTo,
+        limit: opts.floorsheetLimit,
+        force: opts.force,
+      });
+    } catch (e) {
+      result.floorsheetArchive = { ok: false, detail: `floorsheet archive crashed: ${e}` };
+    }
+  }
+
+  if (opts.ohlcvLimit !== 0) {
+    try {
+      result.ohlcvArchive = await collectOhlcvArchive({
+        from: opts.ohlcvFrom,
+        to: opts.ohlcvTo,
+        limit: opts.ohlcvLimit,
+        force: opts.force,
+      });
+    } catch (e) {
+      result.ohlcvArchive = { ok: false, detail: `ohlcv archive crashed: ${e}` };
+    }
   }
 
   if (opts.includeLive) {

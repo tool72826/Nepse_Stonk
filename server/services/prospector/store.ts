@@ -8,20 +8,24 @@
  *
  * Layout:
  *   raw/floorsheet/YYYY-MM-DD.csv          — community archive download
+ *   raw/ohlcv/unadj/YYYY-MM-DD.csv         — community OHLC archive download
  *   raw/nepse/company-news.json            — corpus snapshot (overwritten; corpus is cumulative)
  *   raw/nepse/exchange-messages.json        — active window snapshot
  *   raw/nepse/holidays-YYYY.json            — holiday calendar per year
  *   parsed/floorsheet/YYYY-MM-DD.jsonl     — contract-valid trades
+ *   parsed/ohlcv/YYYY-MM-DD.jsonl          — contract-valid daily bars
  *   parsed/events/events.jsonl             — ontology events (append-only, dedupe by eventId)
  *   parsed/events/exchange-messages.jsonl   — ex-date adjustment events
  *   parsed/calendar/holidays.json          — merged holiday cache (all years)
  *   manifests/floorsheet-days.json          — per-day ingestion manifests
+ *   manifests/ohlcv-days.json              — per-day OHLC ingestion manifests
  *   audit/phase1-audit.json                — kill-criteria verdict
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { DayManifest } from './types';
+import type { OhlcvDayManifest } from './ohlc-archive';
 
 const DEFAULT_BASE = path.join(process.cwd(), 'db', 'engine', 'data');
 
@@ -161,6 +165,37 @@ export function floorsheetDayRows(date: string): unknown[] {
 
 export function parsedFloorsheetDates(): string[] {
   return listFiles('parsed/floorsheet')
+    .filter((f) => f.endsWith('.jsonl'))
+    .map((f) => f.replace(/\.jsonl$/, ''))
+    .sort();
+}
+
+/* ---------------- OHLCV day manifests ------------------------------------ */
+
+const OHLCV_MANIFEST_PATH = 'manifests/ohlcv-days.json';
+
+export function loadOhlcvDayManifests(): Record<string, OhlcvDayManifest> {
+  return readJson<Record<string, OhlcvDayManifest>>(OHLCV_MANIFEST_PATH) ?? {};
+}
+
+export function saveOhlcvDayManifest(entry: OhlcvDayManifest): void {
+  const all = loadOhlcvDayManifests();
+  all[entry.date] = entry;
+  writeJson(OHLCV_MANIFEST_PATH, all);
+}
+
+/* ---------------- parsed OHLCV helpers ------------------------------------ */
+
+export function ohlcvParsedPath(date: string): string {
+  return path.join('parsed', 'ohlcv', `${date}.jsonl`);
+}
+
+export function ohlcvRawPath(date: string): string {
+  return path.join('raw', 'ohlcv', 'unadj', `${date}.csv`);
+}
+
+export function parsedOhlcvDates(): string[] {
+  return listFiles('parsed/ohlcv')
     .filter((f) => f.endsWith('.jsonl'))
     .map((f) => f.replace(/\.jsonl$/, ''))
     .sort();
