@@ -4,13 +4,19 @@ import path from 'path';
 const NEPSE_BASE = 'https://www.nepalstock.com';
 const WASM_CACHE_PATH = path.join(process.cwd(), 'server', 'cache', 'nepse_css.wasm');
 
-// Verified NEPSE floorsheet & market-depth salt offset table from official web client bundle
+// Verified NEPSE floorsheet & market-depth salt offset table from official web client bundle.
+// Bundle-accurate (re-verified 2026-11-30 against the live production bundle
+// main.6ca32ef2df433b06ed55.js: `this.dummyData=[...]`): the last 10 entries
+// (indices 90-99) were stale in the previous revision of this file and have
+// been corrected to match the deployed bundle. A stale entry yields a wrong
+// pid and therefore a silently empty floorsheet response once the market-open
+// session id reaches an affected index (id 80 was live on 2026-11-30).
 const DUMMY_DATA = [
   147, 117, 239, 143, 157, 312, 161, 612, 512, 804, 411, 527, 170, 511, 421, 667, 764, 621, 301, 106, 133, 793, 411,
   511, 312, 423, 344, 346, 653, 758, 342, 222, 236, 811, 711, 611, 122, 447, 128, 199, 183, 135, 489, 703, 800, 745,
   152, 863, 134, 211, 142, 564, 375, 793, 212, 153, 138, 153, 648, 611, 151, 649, 318, 143, 117, 756, 119, 141, 717,
-  113, 112, 146, 162, 660, 693, 261, 362, 354, 251, 641, 157, 178, 631, 192, 734, 445, 192, 883, 187, 122, 599, 617,
-  304, 155, 152, 412, 765, 811, 212, 717
+  113, 112, 146, 162, 660, 693, 261, 362, 354, 251, 641, 157, 178, 631, 192, 734, 445, 192, 883, 187, 122, 591, 731,
+  852, 384, 565, 596, 451, 772, 624, 691
 ];
 
 interface NepseWasmExports {
@@ -163,7 +169,7 @@ export function getNepseScheduleNpt(nowMs = Date.now()): NepseScheduleInfo {
   };
 }
 
-class NepseLiveClient {
+export class NepseLiveClient {
   private wasmExports: NepseWasmExports | null = null;
   private wasmPromise: Promise<NepseWasmExports> | null = null;
 
@@ -465,8 +471,15 @@ class NepseLiveClient {
     const dummyVal = DUMMY_DATA[openInfo.id] ?? DUMMY_DATA[openInfo.id % DUMMY_DATA.length] ?? 147;
     const pid = dummyVal + openInfo.id + 2 * todayDayOfMonth;
 
+    // Bundle-accurate indexing (live A/B verified 2026-11-30 against the
+    // official POST /api/nots/nepse-data/floorsheet with isolated fresh
+    // Salter tokens): bodyId = pid + salts[idx] * day - salts[idx - 1]
+    // returns the tape (rows + totalElements). The previous
+    // salts[idx + 1] * day - salts[idx] variant returned HTTP 200 with an
+    // EMPTY body — a silent no-data failure on the whole live-tape path.
+    // Matches server/services/prospector/nepse-authed-client.ts.
     const idx = pid % 10 < 4 ? 1 : 3;
-    const finalId = pid + salts[idx + 1] * todayDayOfMonth - salts[idx];
+    const finalId = pid + salts[idx] * todayDayOfMonth - salts[idx - 1];
     return finalId;
   }
 
@@ -489,8 +502,17 @@ class NepseLiveClient {
       }
     );
 
-    const content: OfficialFloorsheetRecord[] = res?.floorsheets?.content || res?.content || [];
-    if (!Array.isArray(content)) return null;
+    // Recognized shapes ONLY: Spring pageable envelope (floorsheets.content
+    // or top-level content). A valid zero-trade session still arrives as a
+    // recognizable envelope with content: [] — that is returned as a legitimate
+    // empty tape. Anything else (missing content field, wrong shape, null) is a
+    // FAILED parse and MUST return null: never fabricate an empty tape as a
+    // "successful" floorsheet result.
+    const contentCandidate = res?.floorsheets?.content ?? res?.content;
+    if (!Array.isArray(contentCandidate)) {
+      return null;
+    }
+    const content: OfficialFloorsheetRecord[] = contentCandidate;
 
     return {
       trades: content,
