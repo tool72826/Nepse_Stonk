@@ -16,6 +16,8 @@
 export type SourceKind =
   | 'floorsheet-history'
   | 'floorsheet-live'
+  | 'daily-ohlcv'
+  | 'index-ohlcv'
   | 'event-calendar'
   | 'exchange-messages'
   | 'trading-calendar'
@@ -42,7 +44,7 @@ export const SOURCES: SourceSpec[] = [
     label: 'NEPSE floorsheet daily CSV archive',
     origin: 'github.com/socrateai-official/nepse-open-data (floorsheet/)',
     transport: 'github-csv-archive',
-    verifiedDepth: '2024-01-01 → present (~660 trading days, actively updated)',
+    verifiedDepth: '2024-01-01 → 2026-11-26 (actively updated; 2026-11-27 trading day absent at probe time 2026-11-30 — observed gap, official live tape cannot backfill it)',
     refresh: 'per-run',
     notes:
       'One CSV per trading day: transaction,symbol,buyer,seller,quantity,rate,amount,date. ' +
@@ -56,11 +58,54 @@ export const SOURCES: SourceSpec[] = [
     label: 'NEPSE official floorsheet tape',
     origin: 'nepalstock.com /api/nots/nepse-data/floorsheet (WASM-Salter POST)',
     transport: 'official-json-api',
-    verifiedDepth: 'today, full pagination (totalElements observed ~30-60k rows/day)',
+    verifiedDepth: 'today, full pagination (totalElements observed ~30-60k rows/day; re-verified live 2026-11-30 with 3.5k rows intraday)',
     refresh: 'daily',
     notes:
       'Broker IDs unmask after close — collect after ~15:30 NPT. Full pagination at ' +
       'size=500. Overwrites archive days when both exist (official wins).',
+  },
+  {
+    id: 'nepse-ohlcv-archive',
+    kind: 'daily-ohlcv',
+    tier: 'T1',
+    label: 'NEPSE daily OHLCV CSV archive (unadjusted)',
+    origin: 'github.com/socrateai-official/nepse-open-data (ohlc_unadjusted_stock/)',
+    transport: 'github-csv-archive',
+    verifiedDepth: '2007-01-02 → 2026-11-26 (per-date unadj_YYYY-MM-DD.csv; spot-verified 2010-10-27 and 2026-11-26 on 2026-11-30)',
+    refresh: 'per-run',
+    notes:
+      'Per-date CSV: date,close,open,high,low,volume,symbol. UNADJUSTED raw observations. ' +
+      'No turnover column — rows enter through the DailyBar CLOSE TIER (mirrors engine-core ' +
+      'datafloor.ts); strict-tier defects (turnover absent) are counted in the manifest, ' +
+      'never hidden. Collector: ohlc-archive.ts.',
+  },
+  {
+    id: 'nepse-ohlcv-archive-adjusted',
+    kind: 'daily-ohlcv',
+    tier: 'T1',
+    label: 'NEPSE daily OHLCV CSV archive (adjusted)',
+    origin: 'github.com/socrateai-official/nepse-open-data (ohlc_adjusted_stock/)',
+    transport: 'github-csv-archive',
+    verifiedDepth: 'files exist (adj_YYYY-MM-DD.csv, same header); adjustment basis UNDOCUMENTED — not verified, not collected',
+    refresh: 'on-demand',
+    notes:
+      'REGISTERED BUT NOT COLLECTED: an adjusted series must never be ingested without ' +
+      'knowing its adjustment basis and provenance. Reconcile against corporate-actions ' +
+      'evidence first, then collect if the basis checks out.',
+  },
+  {
+    id: 'nepse-index-ohlcv-archive',
+    kind: 'index-ohlcv',
+    tier: 'T1',
+    label: 'NEPSE index OHLCV CSV archive',
+    origin: 'github.com/socrateai-official/nepse-open-data (ohlc_index/)',
+    transport: 'github-csv-archive',
+    verifiedDepth: 'directory listing observed: adj_YYYY-MM-DD.csv from 2003-07-17 onward; per-file schema NOT yet inspected',
+    refresh: 'on-demand',
+    notes:
+      'REGISTERED BUT NOT COLLECTED: naming and coverage verified at listing level only; ' +
+      'inspect the file schema and reconcile with the official index-history API before ' +
+      'building a collector. Official /api/nots/index/history is the T0 alternative.',
   },
   {
     id: 'nepse-company-news',
@@ -97,7 +142,7 @@ export const SOURCES: SourceSpec[] = [
     label: 'NEPSE official holiday calendar',
     origin: 'nepalstock.com /api/nots/holiday/list?year=YYYY',
     transport: 'official-json-api',
-    verifiedDepth: '2007 → 2027 (years list from /api/nots/holiday/year)',
+    verifiedDepth: '2007 → 2027 (re-verified live 2026-11-30: 41 holidays in 2026, incl. Tihar 08-12 Nov, Chhath 15-16 Nov)',
     refresh: 'per-run',
     notes: 'Feeds the era-aware trading calendar (weekday rule + holidays).',
   },
@@ -124,7 +169,7 @@ export const SOURCES: SourceSpec[] = [
     label: 'NEPSE company registry',
     origin: 'nepalstock.com /api/nots/company/list',
     transport: 'official-json-api',
-    verifiedDepth: '652 securities at probe time',
+    verifiedDepth: '652 securities (re-verified live 2026-11-30)',
     refresh: 'per-run',
     notes: 'Symbol -> securityId -> companyName/sector. Symbol dictionary for the extractor.',
   },
